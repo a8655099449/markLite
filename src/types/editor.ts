@@ -1,0 +1,150 @@
+export type EditorMode = 'preview' | 'source' | 'split';
+
+export type ThemeId = 'pure' | 'paper' | 'mist' | 'obsidian' | 'pine';
+
+export type ProseFontMode = 'auto' | 'sans' | 'serif';
+
+export type CanvasWidthMode = 'narrow' | 'standard' | 'wide';
+
+export interface ThemeConfig {
+  id: ThemeId;
+  name: string;
+  subtitle: string;
+  isDark: boolean;
+  defaultFont: 'sans' | 'serif';
+}
+
+export interface MarkdownDocument {
+  id: string;
+  title: string;
+  content: string;
+  updatedAt: number;
+}
+
+export interface HeadingItem {
+  id: string;
+  level: number;
+  text: string;
+  line: number;
+}
+
+export type InlineToken =
+  | { type: 'text'; value: string }
+  | { type: 'bold'; children: InlineToken[] }
+  | { type: 'italic'; children: InlineToken[] }
+  | { type: 'strike'; children: InlineToken[] }
+  | { type: 'highlight'; children: InlineToken[] }
+  | { type: 'code'; value: string }
+  | { type: 'link'; label: InlineToken[]; href: string }
+  | { type: 'image'; alt: string; src: string };
+
+export interface CodeToken {
+  type: 'plain' | 'keyword' | 'string' | 'comment' | 'number';
+  value: string;
+}
+
+export interface ListItemNode {
+  lineIndex: number;
+  indent: number;
+  ordered: boolean;
+  orderNumber?: number;
+  isTask: boolean;
+  checked?: boolean;
+  tokens: InlineToken[];
+}
+
+export type TableAlign = 'left' | 'center' | 'right';
+
+export type ParsedBlock =
+  | {
+      id: string;
+      type: 'heading';
+      level: 1 | 2 | 3 | 4 | 5 | 6;
+      headingId: string;
+      text: string;
+      tokens: InlineToken[];
+      raw: string;
+      startLine: number;
+      endLine: number;
+    }
+  | {
+      id: string;
+      type: 'code';
+      language: string;
+      code: string;
+      codeTokens: CodeToken[];
+      raw: string;
+      startLine: number;
+      endLine: number;
+    }
+  | {
+      id: string;
+      type: 'blockquote';
+      paragraphs: InlineToken[][];
+      raw: string;
+      startLine: number;
+      endLine: number;
+    }
+  | {
+      id: string;
+      type: 'list';
+      ordered: boolean;
+      items: ListItemNode[];
+      raw: string;
+      startLine: number;
+      endLine: number;
+    }
+  | {
+      id: string;
+      type: 'table';
+      headers: InlineToken[][];
+      alignments: TableAlign[];
+      rows: InlineToken[][][];
+      raw: string;
+      startLine: number;
+      endLine: number;
+    }
+  | {
+      id: string;
+      type: 'hr';
+      raw: string;
+      startLine: number;
+      endLine: number;
+    }
+  | {
+      id: string;
+      type: 'paragraph';
+      lines: InlineToken[][];
+      raw: string;
+      startLine: number;
+      endLine: number;
+    };
+
+export interface DocumentStats {
+  cjkChars: number;
+  latinWords: number;
+  totalUnits: number;
+  charCount: number;
+  lineCount: number;
+  readingMinutes: number;
+  byteSize: number;
+  taskTotal: number;
+  taskDone: number;
+}
+
+export type FormatActionType =
+  | 'h1'
+  | 'h2'
+  | 'h3'
+  | 'bold'
+  | 'italic'
+  | 'strike'
+  | 'code'
+  | 'codeblock'
+  | 'quote'
+  | 'ul'
+  | 'ol'
+  | 'task'
+  | 'link'
+  | 'table'
+  | 'hr';

@@ -1,0 +1,6 @@
+{
+  "name": "MarkLite — 极简轻量 Markdown 编辑器",
+  "description": "专为 <2MB 轻量客户端打造的极简 Markdown 编辑器，支持直接预览、源代码与双屏对照三种模式及多款极简主题风格。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
