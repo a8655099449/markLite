@@ -1,0 +1,22 @@
+[package]
+name = "marklite"
+version = "0.1.0"
+description = "MarkLite — Ultra-lightweight minimalist Markdown editor (< 2MB)"
+edition = "2021"
+rust-version = "1.77.2"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Ultra-small binary size optimization (< 1.8 MB installer)
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

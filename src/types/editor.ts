@@ -6,6 +6,17 @@ export type ProseFontMode = 'auto' | 'sans' | 'serif';
 
 export type CanvasWidthMode = 'narrow' | 'standard' | 'wide';
 
+export type EngineChannel = 'lite' | 'compat';
+
+export interface EditorSettings {
+  proseFont: ProseFontMode;
+  canvasWidth: CanvasWidthMode;
+  showWordCount: boolean;
+  preferredEngine: EngineChannel;
+  githubRepo: string;
+  autoCheckUpdates: boolean;
+}
+
 export interface ThemeConfig {
   id: ThemeId;
   name: string;

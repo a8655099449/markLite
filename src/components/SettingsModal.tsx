@@ -1,0 +1,474 @@
+import React, { useEffect, useRef } from 'react';
+import {
+  ArrowUpRight,
+  Check,
+  Download,
+  RefreshCw,
+  X,
+} from 'lucide-react';
+import { MINIMALIST_THEMES } from '../constants/themes';
+import {
+  APP_VERSION,
+  detectRuntimeCarrier,
+  ENGINE_CHANNEL_OPTIONS,
+  getRuntimeCarrierLabel,
+} from '../constants/version';
+import type {
+  CanvasWidthMode,
+  EditorSettings,
+  ProseFontMode,
+  ThemeId,
+} from '../types/editor';
+import {
+  formatByteSize,
+  type ReleaseUpdateResult,
+} from '../utils/updater';
+
+interface SettingsModalProps {
+  open: boolean;
+  onClose: () => void;
+  theme: ThemeId;
+  onThemeChange: (nextTheme: ThemeId) => void;
+  settings: EditorSettings;
+  onUpdateSettings: (patch: Partial<EditorSettings>) => void;
+  checkingUpdate: boolean;
+  updateResult: ReleaseUpdateResult | null;
+  onCheckUpdates: () => void;
+  onExportMarkdown: () => void;
+  onExportHtml: () => void;
+}
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  open,
+  onClose,
+  theme,
+  onThemeChange,
+  settings,
+  onUpdateSettings,
+  checkingUpdate,
+  updateResult,
+  onCheckUpdates,
+  onExportMarkdown,
+  onExportHtml,
+}) => {
+  const updateResultRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [open, onClose]);
+
+  useEffect(() => {
+    if (open && updateResult && updateResultRef.current) {
+      updateResultRef.current.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest',
+      });
+    }
+  }, [open, updateResult]);
+
+  if (!open) return null;
+
+  const carrierLabel = getRuntimeCarrierLabel(detectRuntimeCarrier());
+
+  return (
+    <div
+      className="fixed inset-0 z-40 bg-black/35 flex items-center justify-center p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-modal-title"
+        className="w-full max-w-2xl max-h-[90vh] rounded-2xl bg-surface border border-hairline text-ink flex flex-col overflow-hidden"
+      >
+        {/* Clean Minimalist Header */}
+        <div className="px-6 py-3.5 border-b border-hairline flex items-center justify-between shrink-0">
+          <div className="min-w-0">
+            <h2
+              id="settings-modal-title"
+              className="text-base font-semibold text-ink tracking-tight"
+            >
+              偏好设置
+            </h2>
+            <p className="text-xs text-ink-muted mt-0.5 tabular-nums">
+              <span>MarkLite v{APP_VERSION}</span>
+              <span className="mx-1.5" aria-hidden="true">
+                ·
+              </span>
+              <span>{carrierLabel}</span>
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭设置"
+            className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        {/* Scrollable Body — Hairline Sections, No Nested Card Clutter */}
+        <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
+          {/* Section 1: Appearance & Reading */}
+          <section aria-labelledby="settings-appearance-heading" className="space-y-3">
+            <h3
+              id="settings-appearance-heading"
+              className="text-xs font-semibold text-ink-secondary"
+            >
+              外观与排版
+            </h3>
+
+            {/* 5 Minimalist Themes */}
+            <div className="space-y-1.5">
+              <div className="text-xs text-ink-muted">极简主题风格</div>
+              <div
+                role="group"
+                aria-label="选择主题风格"
+                className="grid grid-cols-5 gap-1.5"
+              >
+                {MINIMALIST_THEMES.map((item) => {
+                  const active = theme === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onThemeChange(item.id)}
+                      aria-pressed={active}
+                      title={item.subtitle}
+                      className={`px-2.5 py-2 rounded-lg border text-xs transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-accent ${
+                        active
+                          ? 'border-accent bg-accent-soft text-ink font-semibold'
+                          : 'border-hairline bg-canvas text-ink-secondary hover:text-ink hover:bg-subtle'
+                      }`}
+                    >
+                      {item.name}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-ink-muted">
+                {MINIMALIST_THEMES.find((t) => t.id === theme)?.subtitle}
+              </p>
+            </div>
+
+            {/* Prose Font & Canvas Width Row */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+              <div className="space-y-1.5">
+                <div className="text-xs text-ink-muted">预览正文字体</div>
+                <div
+                  role="group"
+                  aria-label="预览正文字体"
+                  className="flex items-center p-0.5 rounded-lg bg-subtle border border-hairline"
+                >
+                  {(
+                    [
+                      { id: 'auto', label: '跟随主题' },
+                      { id: 'sans', label: '无衬线' },
+                      { id: 'serif', label: '衬线体' },
+                    ] as ReadonlyArray<{ id: ProseFontMode; label: string }>
+                  ).map((opt) => {
+                    const active = settings.proseFont === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => onUpdateSettings({ proseFont: opt.id })}
+                        className={`flex-1 py-1.5 px-2 text-xs rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                          active
+                            ? 'bg-surface text-ink font-semibold'
+                            : 'text-ink-muted hover:text-ink'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-xs text-ink-muted">单页版面宽度</div>
+                <div
+                  role="group"
+                  aria-label="单页版面宽度"
+                  className="flex items-center p-0.5 rounded-lg bg-subtle border border-hairline"
+                >
+                  {(
+                    [
+                      { id: 'narrow', label: '窄版' },
+                      { id: 'standard', label: '标准' },
+                      { id: 'wide', label: '宽屏' },
+                    ] as ReadonlyArray<{ id: CanvasWidthMode; label: string }>
+                  ).map((opt) => {
+                    const active = settings.canvasWidth === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => onUpdateSettings({ canvasWidth: opt.id })}
+                        className={`flex-1 py-1.5 px-2 text-xs rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                          active
+                            ? 'bg-surface text-ink font-semibold'
+                            : 'text-ink-muted hover:text-ink'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Quiet Word Count Toggle & Export Actions */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={settings.showWordCount}
+                  onChange={(e) =>
+                    onUpdateSettings({ showWordCount: e.target.checked })
+                  }
+                  className="w-3.5 h-3.5 rounded accent-accent cursor-pointer"
+                />
+                <span>显示右下角字数统计</span>
+              </label>
+
+              <div className="flex items-center gap-3 text-xs">
+                <button
+                  type="button"
+                  onClick={onExportMarkdown}
+                  className="text-ink-secondary hover:text-ink underline underline-offset-4 cursor-pointer whitespace-nowrap"
+                >
+                  导出 .md
+                </button>
+                <span className="text-ink-muted" aria-hidden="true">
+                  ·
+                </span>
+                <button
+                  type="button"
+                  onClick={onExportHtml}
+                  className="text-ink-secondary hover:text-ink underline underline-offset-4 cursor-pointer whitespace-nowrap"
+                >
+                  导出独立 .html
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* Section 2: Dual-Engine Packaging Channel */}
+          <section
+            aria-labelledby="settings-engine-heading"
+            className="pt-4 border-t border-hairline space-y-2.5"
+          >
+            <div className="flex items-baseline justify-between gap-2">
+              <h3
+                id="settings-engine-heading"
+                className="text-xs font-semibold text-ink-secondary"
+              >
+                双引擎更新通道
+              </h3>
+              <span className="text-[11px] text-ink-muted">
+                检查更新时优先匹配所选安装包
+              </span>
+            </div>
+
+            <div
+              role="radiogroup"
+              aria-label="双引擎安装包通道"
+              className="grid grid-cols-1 sm:grid-cols-2 gap-2.5"
+            >
+              {ENGINE_CHANNEL_OPTIONS.map((eng) => {
+                const active = settings.preferredEngine === eng.id;
+                return (
+                  <button
+                    key={eng.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => onUpdateSettings({ preferredEngine: eng.id })}
+                    className={`text-left p-3 rounded-xl border transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
+                      active
+                        ? 'border-accent bg-accent-soft'
+                        : 'border-hairline bg-canvas hover:bg-subtle'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-ink">
+                        {eng.name}
+                      </span>
+                      {active && (
+                        <Check
+                          className="w-3.5 h-3.5 text-accent shrink-0"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </div>
+                    <p className="text-[11px] text-ink-muted mt-1 leading-relaxed">
+                      {eng.desc}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Section 3: GitHub Releases Update Check */}
+          <section
+            aria-labelledby="settings-update-heading"
+            className="pt-4 border-t border-hairline space-y-3"
+          >
+            <div className="flex items-baseline justify-between gap-2">
+              <h3
+                id="settings-update-heading"
+                className="text-xs font-semibold text-ink-secondary"
+              >
+                检查更新 (GitHub Releases)
+              </h3>
+              <span className="text-[11px] text-ink-muted tabular-nums">
+                当前版本 v{APP_VERSION}
+              </span>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="github-repo-input"
+                className="block text-xs text-ink-muted"
+              >
+                GitHub 公开仓库地址
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="github-repo-input"
+                  type="text"
+                  value={settings.githubRepo}
+                  onChange={(e) =>
+                    onUpdateSettings({ githubRepo: e.target.value })
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      onCheckUpdates();
+                    }
+                  }}
+                  placeholder="owner/repo（如 yourname/marklite）"
+                  spellCheck={false}
+                  className="flex-1 min-w-0 px-3 py-2 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent transition-colors"
+                />
+                <button
+                  type="button"
+                  onClick={onCheckUpdates}
+                  disabled={checkingUpdate}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-accent text-accent-fg hover:opacity-90 disabled:opacity-60 transition-opacity whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>{checkingUpdate ? '检查中...' : '检查更新'}</span>
+                </button>
+              </div>
+            </div>
+
+            <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={settings.autoCheckUpdates}
+                onChange={(e) =>
+                  onUpdateSettings({ autoCheckUpdates: e.target.checked })
+                }
+                className="w-3.5 h-3.5 rounded accent-accent cursor-pointer"
+              />
+              <span>启动应用时自动检查 GitHub Release 更新</span>
+            </label>
+
+            {/* Update Result Feedback Area */}
+            {updateResult && (
+              <div
+                ref={updateResultRef}
+                aria-live="polite"
+                className="rounded-xl border border-hairline bg-canvas p-3.5 space-y-2.5 text-xs"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <p
+                      className={`font-semibold ${
+                        updateResult.status === 'update-available'
+                          ? 'text-accent'
+                          : 'text-ink'
+                      }`}
+                    >
+                      {updateResult.message}
+                    </p>
+                    {updateResult.publishedAt && (
+                      <p className="text-[11px] text-ink-muted tabular-nums">
+                        发布时间：
+                        {new Date(updateResult.publishedAt).toLocaleDateString(
+                          'zh-CN'
+                        )}
+                      </p>
+                    )}
+                  </div>
+
+                  {updateResult.htmlUrl && (
+                    <a
+                      href={updateResult.htmlUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-xs text-ink-secondary hover:text-ink underline underline-offset-4 whitespace-nowrap shrink-0"
+                    >
+                      <span>查看 Release</span>
+                      <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+                    </a>
+                  )}
+                </div>
+
+                {updateResult.status === 'update-available' &&
+                  updateResult.notes && (
+                    <div className="text-xs text-ink-secondary whitespace-pre-line leading-relaxed max-h-32 overflow-y-auto pt-1 border-t border-hairline">
+                      {updateResult.notes}
+                    </div>
+                  )}
+
+                {updateResult.status === 'update-available' &&
+                  updateResult.matchedAsset && (
+                    <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
+                      <a
+                        href={updateResult.matchedAsset.browserDownloadUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-accent-fg text-xs font-medium hover:opacity-90 transition-opacity"
+                      >
+                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>下载 {updateResult.matchedAsset.name}</span>
+                        {updateResult.matchedAsset.size > 0 && (
+                          <span className="opacity-85 tabular-nums">
+                            ({formatByteSize(updateResult.matchedAsset.size)})
+                          </span>
+                        )}
+                      </a>
+                    </div>
+                  )}
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, ImageOff } from 'lucide-react';
-import type { InlineToken, ParsedBlock, TableAlign } from '../types/editor';
+import type {
+  CanvasWidthMode,
+  InlineToken,
+  ParsedBlock,
+  TableAlign,
+} from '../types/editor';
 import {
   parseMarkdownBlocks,
   replaceBlockLines,
@@ -14,6 +19,7 @@ interface DirectPreviewProps {
   imageAssets?: Record<string, string>;
   interactive: boolean;
   proseFontClass: string;
+  canvasWidth?: CanvasWidthMode;
   isSplitPane?: boolean;
   scrollRatio?: number;
 }
@@ -191,6 +197,7 @@ export const DirectPreview: React.FC<DirectPreviewProps> = ({
   imageAssets,
   interactive,
   proseFontClass,
+  canvasWidth = 'standard',
   isSplitPane = false,
   scrollRatio,
 }) => {
@@ -248,7 +255,13 @@ export const DirectPreview: React.FC<DirectPreviewProps> = ({
     onChange(toggleTaskAtLine(markdown, lineIndex));
   };
 
-  const maxWidthClass = isSplitPane ? 'max-w-none' : 'max-w-[740px]';
+  const maxWidthClass = isSplitPane
+    ? 'max-w-none'
+    : canvasWidth === 'narrow'
+      ? 'max-w-[620px]'
+      : canvasWidth === 'wide'
+        ? 'max-w-[920px]'
+        : 'max-w-[740px]';
 
   const renderBlockContent = (block: ParsedBlock) => {
     switch (block.type) {

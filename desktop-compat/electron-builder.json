@@ -1,0 +1,26 @@
+{
+  "appId": "app.marklite.editor.compat",
+  "productName": "MarkLite",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist/**/*",
+    "desktop-compat/main.cjs",
+    "desktop-compat/preload.cjs",
+    "package.json"
+  ],
+  "extraMetadata": {
+    "main": "desktop-compat/main.cjs"
+  },
+  "artifactName": "${productName}_${version}_${arch}_compat.${ext}",
+  "win": {
+    "target": ["nsis"]
+  },
+  "mac": {
+    "target": ["dmg"]
+  },
+  "linux": {
+    "target": ["AppImage"]
+  }
+}

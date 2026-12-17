@@ -1,5 +1,5 @@
 import React, { useImperativeHandle, useRef } from 'react';
-import type { FormatActionType } from '../types/editor';
+import type { CanvasWidthMode, FormatActionType } from '../types/editor';
 import {
   applyFormatAction,
   handleSmartEnter,
@@ -17,12 +17,23 @@ interface SourceEditorProps {
   value: string;
   onChange: (nextValue: string) => void;
   onPasteImages?: (files: File[]) => void;
+  canvasWidth?: CanvasWidthMode;
   isSplitPane?: boolean;
   onScrollRatio?: (ratio: number) => void;
 }
 
 export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorProps>(
-  ({ value, onChange, onPasteImages, isSplitPane = false, onScrollRatio }, ref) => {
+  (
+    {
+      value,
+      onChange,
+      onPasteImages,
+      canvasWidth = 'standard',
+      isSplitPane = false,
+      onScrollRatio,
+    },
+    ref
+  ) => {
     const textareaRef = useRef<HTMLTextAreaElement>(null);
 
     const runFormat = (action: FormatActionType) => {
@@ -148,7 +159,13 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
       }
     };
 
-    const maxWidthClass = isSplitPane ? 'max-w-none' : 'max-w-[740px]';
+    const maxWidthClass = isSplitPane
+      ? 'max-w-none'
+      : canvasWidth === 'narrow'
+        ? 'max-w-[620px]'
+        : canvasWidth === 'wide'
+          ? 'max-w-[920px]'
+          : 'max-w-[740px]';
 
     return (
       <div className="h-full min-h-0 min-w-0 bg-canvas flex justify-center overflow-hidden">
