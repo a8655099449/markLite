@@ -1,6 +1,7 @@
 {
   "appId": "app.marklite.editor.compat",
   "productName": "MarkLite",
+  "electronVersion": "33.3.1",
   "directories": {
     "output": "release"
   },
@@ -15,12 +16,15 @@
   },
   "artifactName": "${productName}_${version}_${arch}_compat.${ext}",
   "win": {
+    "icon": "src-tauri/icons/icon.ico",
     "target": ["nsis"]
   },
   "mac": {
+    "icon": "src-tauri/icons/icon.png",
     "target": ["dmg"]
   },
   "linux": {
+    "icon": "src-tauri/icons/icon.png",
     "target": ["AppImage"]
   }
 }

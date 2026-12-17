@@ -2,13 +2,15 @@
 /**
  * MarkLite 双引擎桌面客户端打包脚本 (Dual-Engine Desktop Packager)
  *
- * 支持两种桌面运行引擎共用同一套极简前端产物 (dist/)：
- *   1. lite   — 轻量引擎 (Tauri v2 + 系统原生 WebView，安装包约 1.3MB ~ 1.8MB)
- *   2. compat — 兼容引擎 (Electron + 内置独立 Chromium 内核，适配老旧/精简系统)
- *   3. dual   — 双引擎同时构建，自动归档至 release/ 并生成 SHA256SUMS.txt 供 GitHub Releases 发布
+ * 支持多种桌面分发包共用同一套极简前端产物 (dist/)：
+ *   1. lite     — 轻量引擎 (Tauri v2 + 系统原生 WebView，安装包约 1.3MB ~ 1.8MB)
+ *   2. compat   — 兼容引擎 (Electron + 内置独立 Chromium 内核，适配老旧/精简系统)
+ *   3. dual     — 双引擎同时构建，自动归档至 release/ 并生成 SHA256SUMS.txt 供 GitHub Releases 发布
+ *   4. portable — 免安装单文件离线便携包 (~520KB 独立 HTML 应用，双击即可在任意系统离线运行)
  *
  * 用法示例：
  *   npm run pack:doctor
+ *   npm run pack:portable
  *   npm run pack:lite -- --repo=yourname/marklite
  *   npm run pack:compat -- --repo=yourname/marklite
  *   npm run pack:dual -- --repo=yourname/marklite
@@ -20,11 +22,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import { ensureDesktopIcons } from './ensure-icons.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
+const PUBLIC_PORTABLE_PATH = path.join(ROOT_DIR, 'public', 'MarkLite_Portable.html');
 const RELEASE_DIR = path.join(ROOT_DIR, 'release');
 const TAURI_CONF_PATH = path.join(ROOT_DIR, 'src-tauri', 'tauri.conf.json');
 const CARGO_TOML_PATH = path.join(ROOT_DIR, 'src-tauri', 'Cargo.toml');
@@ -36,7 +40,7 @@ const ELECTRON_BUILDER_PATH = path.join(
 
 function parseArgs(argv) {
   const opts = {
-    engine: 'dual', // 'lite' | 'compat' | 'dual'
+    engine: 'dual', // 'lite' | 'compat' | 'dual' | 'portable'
     repo: process.env.VITE_GITHUB_REPO || '',
     doctor: false,
     skipWebBuild: false,
@@ -49,10 +53,17 @@ function parseArgs(argv) {
       opts.skipWebBuild = true;
     } else if (arg.startsWith('--engine=')) {
       const val = arg.split('=')[1]?.trim().toLowerCase();
-      if (val === 'lite' || val === 'compat' || val === 'dual') {
+      if (
+        val === 'lite' ||
+        val === 'compat' ||
+        val === 'dual' ||
+        val === 'portable'
+      ) {
         opts.engine = val;
       } else {
-        throw new Error(`未知的引擎参数: ${val}（可选值: lite | compat | dual）`);
+        throw new Error(
+          `未知的引擎参数: ${val}（可选值: lite | compat | dual | portable）`
+        );
       }
     } else if (arg.startsWith('--repo=')) {
       opts.repo = arg.split('=')[1]?.trim() || '';
@@ -99,7 +110,8 @@ function readAppVersion() {
 }
 
 function syncVersionAndRepoToConfigs(version, repoSlug) {
-  // 1. Sync src-tauri/tauri.conf.json
+  ensureDesktopIcons();
+
   if (fs.existsSync(TAURI_CONF_PATH)) {
     const conf = JSON.parse(fs.readFileSync(TAURI_CONF_PATH, 'utf8'));
     conf.version = version;
@@ -114,7 +126,6 @@ function syncVersionAndRepoToConfigs(version, repoSlug) {
     fs.writeFileSync(TAURI_CONF_PATH, JSON.stringify(conf, null, 2) + '\n', 'utf8');
   }
 
-  // 2. Sync src-tauri/Cargo.toml package version
   if (fs.existsSync(CARGO_TOML_PATH)) {
     const cargo = fs.readFileSync(CARGO_TOML_PATH, 'utf8');
     const updated = cargo.replace(
@@ -124,7 +135,6 @@ function syncVersionAndRepoToConfigs(version, repoSlug) {
     fs.writeFileSync(CARGO_TOML_PATH, updated, 'utf8');
   }
 
-  // 3. Sync desktop-compat/electron-builder.json publish repository if provided
   if (fs.existsSync(ELECTRON_BUILDER_PATH) && repoSlug) {
     const parts = repoSlug.split('/');
     if (parts.length === 2) {
@@ -162,7 +172,9 @@ function walkFiles(dir) {
 }
 
 function measureFrontendPayload() {
-  const files = walkFiles(DIST_DIR);
+  const files = walkFiles(DIST_DIR).filter(
+    (f) => path.basename(f) !== 'MarkLite_Portable.html'
+  );
   let rawBytes = 0;
   let gzipBytes = 0;
   for (const f of files) {
@@ -181,11 +193,25 @@ function formatBytes(bytes) {
 
 function buildWebFrontend(repoSlug) {
   logStep('WEB', '开始构建极简前端静态资源 (Vite)...');
-  const extraEnv = {};
-  if (repoSlug) {
-    extraEnv.VITE_GITHUB_REPO = repoSlug;
+  // Prevent public/MarkLite_Portable.html from duplicating inside dist/ during rebuilds
+  let savedPortable = null;
+  if (fs.existsSync(PUBLIC_PORTABLE_PATH)) {
+    savedPortable = fs.readFileSync(PUBLIC_PORTABLE_PATH);
+    fs.unlinkSync(PUBLIC_PORTABLE_PATH);
   }
-  runCommandOrThrow('npm', ['run', 'build'], extraEnv);
+
+  try {
+    const extraEnv = { DESKTOP_BUILD: 'true' };
+    if (repoSlug) {
+      extraEnv.VITE_GITHUB_REPO = repoSlug;
+    }
+    runCommandOrThrow('npm', ['run', 'build'], extraEnv);
+  } finally {
+    if (savedPortable) {
+      fs.mkdirSync(path.dirname(PUBLIC_PORTABLE_PATH), { recursive: true });
+      fs.writeFileSync(PUBLIC_PORTABLE_PATH, savedPortable);
+    }
+  }
 
   const stats = measureFrontendPayload();
   logStep(
@@ -195,7 +221,7 @@ function buildWebFrontend(repoSlug) {
     )}，Gzip 后仅 ${formatBytes(stats.gzipBytes)}`
   );
 
-  const MAX_FRONTEND_GZIP = 350 * 1024; // 350 KB strict budget so Tauri installer stays < 2MB
+  const MAX_FRONTEND_GZIP = 350 * 1024;
   if (stats.gzipBytes > MAX_FRONTEND_GZIP) {
     console.warn(
       `\x1b[33m[WARN]\x1b[0m 前端 Gzip 体积 (${formatBytes(
@@ -204,6 +230,61 @@ function buildWebFrontend(repoSlug) {
     );
   }
   return stats;
+}
+
+/**
+ * Bundles dist/index.html + CSS + JS into a single zero-dependency offline portable .html package.
+ */
+function buildPortableSingleFile(version) {
+  logStep('PORTABLE', '正在合成免安装单文件离线便携包...');
+  const indexHtmlPath = path.join(DIST_DIR, 'index.html');
+  if (!fs.existsSync(indexHtmlPath)) {
+    throw new Error('未找到 dist/index.html，请先执行前端构建。');
+  }
+
+  let html = fs.readFileSync(indexHtmlPath, 'utf8');
+  const assetsDir = path.join(DIST_DIR, 'assets');
+  const assetFiles = fs.existsSync(assetsDir) ? fs.readdirSync(assetsDir) : [];
+
+  const cssChunks = assetFiles
+    .filter((n) => n.endsWith('.css'))
+    .map((n) => fs.readFileSync(path.join(assetsDir, n), 'utf8'));
+
+  const jsChunks = assetFiles
+    .filter((n) => n.endsWith('.js'))
+    .map((n) => fs.readFileSync(path.join(assetsDir, n), 'utf8'));
+
+  // Remove external asset tags from dist/index.html
+  html = html.replace(/<link[^>]+rel="stylesheet"[^>]*>/gi, '');
+  html = html.replace(/<script[^>]+src="[^"]*assets\/[^"]+"[^>]*><\/script>/gi, '');
+
+  const inlineStyleTag = `<style>\n${cssChunks.join('\n')}\n</style>`;
+  // Escape "</script" inside JS bundle string literals so inline <script> never closes prematurely
+  const safeJs = jsChunks.join('\n').replace(/<\/script/gi, '<\\/script');
+  const inlineScriptTag = `<script type="module">\n${safeJs}\n</script>`;
+
+  html = html.replace('</head>', () => `${inlineStyleTag}\n</head>`);
+  html = html.replace('</body>', () => `${inlineScriptTag}\n</body>`);
+
+  fs.mkdirSync(RELEASE_DIR, { recursive: true });
+  const releaseTarget = path.join(
+    RELEASE_DIR,
+    `MarkLite_${version}_portable.html`
+  );
+  fs.writeFileSync(releaseTarget, html, 'utf8');
+
+  fs.mkdirSync(path.dirname(PUBLIC_PORTABLE_PATH), { recursive: true });
+  fs.writeFileSync(PUBLIC_PORTABLE_PATH, html, 'utf8');
+
+  const sizeBytes = Buffer.byteLength(html, 'utf8');
+  const gzipBytes = gzipSync(Buffer.from(html, 'utf8')).length;
+  logStep(
+    'PORTABLE',
+    `单文件离线便携包已生成: release/MarkLite_${version}_portable.html (${formatBytes(
+      sizeBytes
+    )}, Gzip: ${formatBytes(gzipBytes)})`
+  );
+  return [releaseTarget];
 }
 
 function collectLiteArtifacts(version) {
@@ -243,7 +324,7 @@ function buildLiteEngine(version) {
   logStep('LITE', '启动 Lite 轻量引擎打包 (Tauri v2 + OS Native WebView, 目标 < 2MB)...');
   if (!commandExists('cargo')) {
     throw new Error(
-      '未检测到 Rust/Cargo 编译链。请先安装 Rust (https://rustup.rs) 后再执行 pack:lite。'
+      '未检测到 Rust/Cargo 编译链。请先安装 Rust (https://rustup.rs) 或推送至 GitHub 使用内置 GitHub Actions 云端自动构建。'
     );
   }
   runCommandOrThrow('npx', ['--yes', '@tauri-apps/cli@^2', 'build']);
@@ -292,7 +373,11 @@ function writeReleaseChecksums(version, engineMode, repoSlug) {
       name,
       size: buf.length,
       sizeFormatted: formatBytes(buf.length),
-      engine: /compat/i.test(name) ? 'compat' : 'lite',
+      engine: /compat/i.test(name)
+        ? 'compat'
+        : /portable/i.test(name)
+          ? 'portable'
+          : 'lite',
       sha256,
     });
   }
@@ -346,11 +431,11 @@ function runDoctor(version, repoSlug) {
     `  Lite 引擎环境   : ${
       hasCargo && hasRustc
         ? '就绪 (Rust + Cargo 已安装，支持 < 2MB 原生安装包构建)'
-        : '待安装 Rust 工具链 (https://rustup.rs)'
+        : '待安装本地 Rust 或使用 .github/workflows/release.yml 云端自动打包'
     }`
   );
   console.log(
-    `  Compat 引擎环境 : 就绪 (可通过 npx electron-builder 构建独立 Chromium 兼容包)`
+    `  Compat 引擎环境 : 就绪 (支持 electron-builder 构建独立 Chromium 兼容包)`
   );
   console.log('--------------------------------------------------\n');
 }
@@ -370,6 +455,10 @@ function main() {
     buildWebFrontend(opts.repo);
   }
 
+  if (opts.engine === 'portable' || opts.engine === 'dual') {
+    buildPortableSingleFile(version);
+  }
+
   if (opts.engine === 'lite' || opts.engine === 'dual') {
     buildLiteEngine(version);
   }
@@ -381,7 +470,7 @@ function main() {
   writeReleaseChecksums(version, opts.engine, opts.repo);
   logStep(
     'DONE',
-    `打包流程全部完成！请将 release/ 目录下的安装包上传至 GitHub Releases (Tag: v${version})。`
+    `打包流程全部完成！产物已归档至 release/ 目录 (Tag: v${version})。`
   );
 }
 

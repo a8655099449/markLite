@@ -1,0 +1,93 @@
+name: Build & Publish Dual-Engine Desktop Releases
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: '发布的版本号标签（例如 v0.1.0）'
+        required: true
+        default: 'v0.1.0'
+      engine_mode:
+        description: '打包引擎模式 (dual = 双引擎 | lite = 仅 <2MB 轻量包 | compat = 仅兼容包)'
+        required: true
+        default: 'dual'
+        type: choice
+        options:
+          - dual
+          - lite
+          - compat
+
+permissions:
+  contents: write
+
+jobs:
+  build-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+          - os: macos-latest
+            platform: macos
+          - os: ubuntu-22.04
+            platform: linux
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install Linux WebKitGTK dependencies (for Tauri Lite Engine)
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Setup Rust stable toolchain (for < 2MB Lite Engine)
+        if: (github.event.inputs.engine_mode || 'dual') != 'compat'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install frontend dependencies
+        run: npm install
+
+      - name: Build Desktop Packages (Dual / Lite / Compat)
+        env:
+          VITE_GITHUB_REPO: ${{ github.repository }}
+        run: |
+          ENGINE="${{ github.event.inputs.engine_mode || 'dual' }}"
+          node scripts/pack-desktop.mjs --engine="$ENGINE" --repo="${{ github.repository }}"
+
+      - name: Upload built installers as workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: marklite-packages-${{ matrix.platform }}
+          path: release/*
+
+  publish-release:
+    needs: build-desktop
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: collected-releases
+          merge-multiple: true
+
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag_name }}
+          name: MarkLite ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag_name }}
+          generate_release_notes: true
+          files: collected-releases/*

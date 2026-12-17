@@ -326,6 +326,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 );
               })}
             </div>
+
+            <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+              <span className="text-ink-muted">
+                免安装体验：单文件离线便携包（约 520 KB，双击直接运行）
+              </span>
+              <a
+                href="/MarkLite_Portable.html"
+                download={`MarkLite_v${APP_VERSION}_Portable.html`}
+                className="inline-flex items-center gap-1 text-ink-secondary hover:text-ink underline underline-offset-4 whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>下载离线便携包</span>
+              </a>
+            </div>
           </section>
 
           {/* Section 3: GitHub Releases Update Check */}

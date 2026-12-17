@@ -12,6 +12,7 @@
     "pack:lite": "node scripts/pack-desktop.mjs --engine=lite",
     "pack:compat": "node scripts/pack-desktop.mjs --engine=compat",
     "pack:dual": "node scripts/pack-desktop.mjs --engine=dual",
+    "pack:portable": "node scripts/pack-desktop.mjs --engine=portable",
     "pack:doctor": "node scripts/pack-desktop.mjs --doctor"
   },
   "dependencies": {
