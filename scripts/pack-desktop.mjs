@@ -333,6 +333,8 @@ function buildCompatEngine() {
     'electron-builder',
     '--config',
     'desktop-compat/electron-builder.json',
+    '--publish',
+    'never',
   ]);
   const files = walkFiles(RELEASE_DIR).filter(
     (f) =>

@@ -76,10 +76,11 @@ jobs:
         run: |
           node scripts/pack-desktop.mjs --engine="${{ github.event.inputs.engine_mode || 'dual' }}" --repo="${{ github.repository }}"
 
-      - name: Remove per-OS checksum manifests before artifact merge
+      - name: Remove per-OS checksum manifests and unpacked dirs before artifact merge
         shell: bash
         run: |
-          rm -f release/SHA256SUMS.txt release/release-manifest.json release/*.blockmap release/*.yml release/*.yaml
+          rm -rf release/win-unpacked release/linux-unpacked release/mac release/mac-arm64 release/mac-universal
+          rm -f release/SHA256SUMS.txt release/release-manifest.json release/*.blockmap release/*.yml release/*.yaml release/*.__uninstaller.exe
 
       - name: Upload built installers as workflow artifacts
         uses: actions/upload-artifact@v4
@@ -108,7 +109,9 @@ jobs:
           COUNT=$(ls -1 2>/dev/null | wc -l | tr -d ' ')
           echo "count=$COUNT" >> "$GITHUB_OUTPUT"
           if [ "$COUNT" -gt 0 ]; then
-            sha256sum * > SHA256SUMS.txt
+            for f in *; do
+              [ -f "$f" ] && sha256sum "$f"
+            done > SHA256SUMS.txt
             ls -lh
           fi
 
