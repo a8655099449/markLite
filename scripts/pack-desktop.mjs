@@ -19,6 +19,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
@@ -32,11 +33,6 @@ const PUBLIC_PORTABLE_PATH = path.join(ROOT_DIR, 'public', 'MarkLite_Portable.ht
 const RELEASE_DIR = path.join(ROOT_DIR, 'release');
 const TAURI_CONF_PATH = path.join(ROOT_DIR, 'src-tauri', 'tauri.conf.json');
 const CARGO_TOML_PATH = path.join(ROOT_DIR, 'src-tauri', 'Cargo.toml');
-const ELECTRON_BUILDER_PATH = path.join(
-  ROOT_DIR,
-  'desktop-compat',
-  'electron-builder.json'
-);
 
 function normalizeRepoSlug(raw) {
   const trimmed = (raw || '').trim().replace(/\.git$/i, '');
@@ -88,6 +84,17 @@ function logStep(tag, message) {
   console.log(`\x1b[36m[${tag}]\x1b[0m ${message}`);
 }
 
+function emitGitHubErrorAnnotation(title, message) {
+  if (process.env.GITHUB_ACTIONS === 'true') {
+    const escaped = String(message || '')
+      .replace(/%/g, '%25')
+      .replace(/\r/g, '%0D')
+      .replace(/\n/g, '%0A');
+    const cleanTitle = String(title || 'MarkLite Build Error').replace(/[\r\n:,]/g, ' ');
+    console.error(`::error title=${cleanTitle}::${escaped}`);
+  }
+}
+
 function commandExists(cmd, args = ['--version']) {
   const isWin = process.platform === 'win32';
   const result = spawnSync(cmd, args, {
@@ -98,20 +105,48 @@ function commandExists(cmd, args = ['--version']) {
   return result.status === 0;
 }
 
+/**
+ * Executes a command synchronously, streaming output and capturing stderr/stdout tail
+ * so CI failures always surface a clear diagnostic summary in GitHub Actions Annotations.
+ */
 function runCommandOrThrow(cmd, args, extraEnv = {}) {
   const isWin = process.platform === 'win32';
-  logStep('EXEC', `${cmd} ${args.join(' ')}`);
+  const cmdDisplay = `${cmd} ${args.join(' ')}`;
+  logStep('EXEC', cmdDisplay);
+
   const res = spawnSync(cmd, args, {
     cwd: ROOT_DIR,
-    stdio: 'inherit',
+    stdio: 'pipe',
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
     shell: isWin,
     env: {
       ...process.env,
       ...extraEnv,
     },
   });
+
+  if (res.stdout) {
+    process.stdout.write(res.stdout);
+  }
+  if (res.stderr) {
+    process.stderr.write(res.stderr);
+  }
+
+  if (res.error) {
+    throw new Error(`命令启动异常 (${cmdDisplay}): ${res.error.message}`);
+  }
+
   if (res.status !== 0) {
-    throw new Error(`命令执行失败 (exit ${res.status ?? 1}): ${cmd} ${args.join(' ')}`);
+    const combinedLines = `${res.stdout || ''}\n${res.stderr || ''}`
+      .split(/\r?\n/)
+      .map((l) => l.trimEnd())
+      .filter(Boolean);
+    const tail = combinedLines.slice(-18).join('\n');
+    const errMsg = `命令执行失败 (exit ${res.status ?? 1}): ${cmdDisplay}${
+      tail ? `\n--- 最近错误输出 ---\n${tail}` : ''
+    }`;
+    throw new Error(errMsg);
   }
 }
 
@@ -183,7 +218,6 @@ function formatBytes(bytes) {
 
 function buildWebFrontend(repoSlug) {
   logStep('WEB', '开始构建极简前端静态资源 (Vite)...');
-  // Prevent public/MarkLite_Portable.html from duplicating inside dist/ during rebuilds
   let savedPortable = null;
   if (fs.existsSync(PUBLIC_PORTABLE_PATH)) {
     savedPortable = fs.readFileSync(PUBLIC_PORTABLE_PATH);
@@ -248,12 +282,10 @@ function buildPortableSingleFile(version) {
     .filter((n) => n.endsWith('.js'))
     .map((n) => fs.readFileSync(path.join(assetsDir, n), 'utf8'));
 
-  // Remove external asset tags from dist/index.html
   html = html.replace(/<link[^>]+rel="stylesheet"[^>]*>/gi, '');
   html = html.replace(/<script[^>]+src="[^"]*assets\/[^"]+"[^>]*><\/script>/gi, '');
 
   const inlineStyleTag = `<style>\n${cssChunks.join('\n')}\n</style>`;
-  // Escape "</script" inside JS bundle string literals so inline <script> never closes prematurely
   const safeJs = jsChunks.join('\n').replace(/<\/script/gi, '<\\/script');
   const inlineScriptTag = `<script type="module">\n${safeJs}\n</script>`;
 
@@ -279,6 +311,45 @@ function buildPortableSingleFile(version) {
     )}, Gzip: ${formatBytes(gzipBytes)})`
   );
   return [releaseTarget];
+}
+
+function getLiteBundlesForCurrentOs() {
+  if (process.platform === 'win32') {
+    return 'nsis,msi';
+  }
+  if (process.platform === 'darwin') {
+    return 'app,dmg';
+  }
+  // On Linux, deb & rpm use OS WebKitGTK (< 1.8 MB pure-Rust bundle); Compat Engine provides standalone AppImage
+  return 'deb,rpm';
+}
+
+function createFallbackMacDmgIfNeeded(version) {
+  if (process.platform !== 'darwin') return;
+  const bundleRoot = path.join(ROOT_DIR, 'src-tauri', 'target', 'release', 'bundle');
+  const existingDmgs = walkFiles(bundleRoot).filter((f) => /\.dmg$/i.test(f));
+  if (existingDmgs.length > 0) return;
+
+  const appBundle = path.join(bundleRoot, 'macos', 'MarkLite.app');
+  if (!fs.existsSync(appBundle)) return;
+
+  const archLabel = os.arch() === 'arm64' ? 'aarch64' : 'x64';
+  const dmgDir = path.join(bundleRoot, 'dmg');
+  fs.mkdirSync(dmgDir, { recursive: true });
+  const dmgDest = path.join(dmgDir, `MarkLite_${version}_${archLabel}_lite.dmg`);
+
+  logStep('LITE', '使用 macOS 原生 hdiutil UDZO 直接生成免挂载 DMG 安装镜像...');
+  runCommandOrThrow('hdiutil', [
+    'create',
+    '-volname',
+    'MarkLite',
+    '-srcfolder',
+    appBundle,
+    '-ov',
+    '-format',
+    'UDZO',
+    dmgDest,
+  ]);
 }
 
 function collectLiteArtifacts(version) {
@@ -307,6 +378,10 @@ function collectLiteArtifacts(version) {
     copied.push(dest);
   }
 
+  if (copied.length === 0) {
+    throw new Error('Lite 引擎构建完成但未在 src-tauri/target/release/bundle 下找到安装包产物。');
+  }
+
   logStep(
     'LITE',
     `Lite 轻量引擎产物已归档 (${copied.length} 个文件, v${version})`
@@ -321,7 +396,44 @@ function buildLiteEngine(version) {
       '未检测到 Rust/Cargo 编译链。请先安装 Rust (https://rustup.rs) 或推送至 GitHub 使用内置 GitHub Actions 云端自动构建。'
     );
   }
-  runCommandOrThrow('npx', ['--yes', '@tauri-apps/cli@2', 'build']);
+
+  const bundles = getLiteBundlesForCurrentOs();
+  try {
+    runCommandOrThrow('npx', [
+      '--yes',
+      '@tauri-apps/cli@2',
+      'build',
+      '--no-sign',
+      '--bundles',
+      bundles,
+    ]);
+  } catch (err) {
+    // On headless macOS CI runners, Finder/Spotlight can occasionally fail create-dmg after MarkLite.app is already built
+    const macAppBuilt =
+      process.platform === 'darwin' &&
+      fs.existsSync(
+        path.join(
+          ROOT_DIR,
+          'src-tauri',
+          'target',
+          'release',
+          'bundle',
+          'macos',
+          'MarkLite.app'
+        )
+      );
+    if (macAppBuilt) {
+      logStep(
+        'LITE',
+        '检测到 MarkLite.app 已构建成功，正在通过 hdiutil 原子模式兜底封装 DMG...'
+      );
+      createFallbackMacDmgIfNeeded(version);
+    } else {
+      throw err;
+    }
+  }
+
+  createFallbackMacDmgIfNeeded(version);
   return collectLiteArtifacts(version);
 }
 
@@ -473,6 +585,8 @@ function main() {
 try {
   main();
 } catch (err) {
-  console.error(`\x1b[31m[ERROR]\x1b[0m ${err instanceof Error ? err.message : String(err)}`);
+  const message = err instanceof Error ? err.message : String(err);
+  emitGitHubErrorAnnotation('MarkLite Pack Failed', message);
+  console.error(`\x1b[31m[ERROR]\x1b[0m ${message}`);
   process.exit(1);
 }

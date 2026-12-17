@@ -22,10 +22,13 @@
   },
   "mac": {
     "icon": "src-tauri/icons/icon.icns",
-    "target": ["dmg"]
+    "identity": null,
+    "target": ["dmg", "zip"]
   },
   "linux": {
     "icon": "src-tauri/icons/icon.png",
+    "category": "Office",
+    "maintainer": "MarkLite Contributors <opensource@marklite.app>",
     "target": ["AppImage"]
   }
 }
