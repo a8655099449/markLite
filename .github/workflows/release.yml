@@ -1,4 +1,4 @@
-name: Build & Publish Dual-Engine Desktop Releases
+name: Build & Publish Windows Lite Release
 
 on:
   push:
@@ -11,13 +11,13 @@ on:
         required: true
         default: 'v0.1.0'
       engine_mode:
-        description: '打包引擎模式 (dual = 双引擎 | lite = 仅 <2MB 轻量包 | compat = 仅兼容包)'
+        description: '打包引擎模式 (默认仅 lite <2MB 轻量包)'
         required: true
-        default: 'dual'
+        default: 'lite'
         type: choice
         options:
-          - dual
           - lite
+          - dual
           - compat
 
 permissions:
@@ -31,10 +31,6 @@ jobs:
         include:
           - os: windows-latest
             platform: windows
-          - os: macos-latest
-            platform: macos
-          - os: ubuntu-22.04
-            platform: linux
 
     runs-on: ${{ matrix.os }}
 
@@ -47,18 +43,12 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install Linux WebKitGTK & FUSE dependencies
-        if: matrix.platform == 'linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf libfuse2
-
       - name: Setup Rust stable toolchain (for < 2MB Lite Engine)
-        if: (github.event.inputs.engine_mode || 'dual') != 'compat'
+        if: (github.event.inputs.engine_mode || 'lite') != 'compat'
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Rust Cargo build artifacts
-        if: (github.event.inputs.engine_mode || 'dual') != 'compat'
+        if: (github.event.inputs.engine_mode || 'lite') != 'compat'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: 'src-tauri -> target'
@@ -66,15 +56,13 @@ jobs:
       - name: Install frontend dependencies
         run: npm install --legacy-peer-deps
 
-      - name: Build Desktop Packages (Dual / Lite / Compat)
+      - name: Build Desktop Packages (Windows Lite)
         shell: bash
         env:
           VITE_GITHUB_REPO: ${{ github.repository }}
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-          APPIMAGE_EXTRACT_AND_RUN: '1'
-          NO_STRIP: 'true'
         run: |
-          node scripts/pack-desktop.mjs --engine="${{ github.event.inputs.engine_mode || 'dual' }}" --repo="${{ github.repository }}"
+          node scripts/pack-desktop.mjs --engine="${{ github.event.inputs.engine_mode || 'lite' }}" --repo="${{ github.repository }}"
 
       - name: Remove per-OS checksum manifests and unpacked dirs before artifact merge
         shell: bash
