@@ -1,6 +1,7 @@
 import React, { useRef } from 'react';
 import { Download, ImagePlus, PanelLeft, Settings } from 'lucide-react';
 import type { EditorMode } from '../types/editor';
+import { BrandMark } from './BrandMark';
 
 interface TopHeaderProps {
   title: string;
@@ -31,8 +32,15 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
   return (
     <header className="h-12 px-4 md:px-6 border-b border-hairline bg-canvas flex items-center justify-between gap-3 select-none shrink-0">
-      {/* Left: Quiet Drawer Toggle + Clean Inline Title */}
+      {/* Left: Brand Icon + Quiet Drawer Toggle + Clean Inline Title */}
       <div className="flex items-center gap-2 min-w-0 flex-1">
+        <span
+          title="MarkLite"
+          className="inline-flex items-center justify-center shrink-0"
+        >
+          <BrandMark className="w-5 h-5" />
+        </span>
+
         <button
           type="button"
           onClick={onToggleSidebar}

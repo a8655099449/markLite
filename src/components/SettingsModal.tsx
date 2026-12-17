@@ -26,6 +26,7 @@ import {
   parseGitHubRepo,
   type ReleaseUpdateResult,
 } from '../utils/updater';
+import { BrandMark } from './BrandMark';
 
 interface SettingsModalProps {
   open: boolean;
@@ -100,29 +101,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       >
         {/* Clean Minimalist Header */}
         <div className="px-6 py-3.5 border-b border-hairline flex items-center justify-between shrink-0">
-          <div className="min-w-0">
-            <h2
-              id="settings-modal-title"
-              className="text-base font-semibold text-ink tracking-tight"
-            >
-              偏好设置
-            </h2>
-            <p className="text-xs text-ink-muted mt-0.5 tabular-nums flex flex-wrap items-center gap-x-1.5">
-              <span>MarkLite v{APP_VERSION}</span>
-              <span aria-hidden="true">·</span>
-              <span>{carrierLabel}</span>
-              <span aria-hidden="true">·</span>
-              <span>{OPEN_SOURCE_LICENSE} 开源</span>
-              <span aria-hidden="true">·</span>
-              <a
-                href={`https://github.com/${activeRepoSlug}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-ink-secondary hover:text-ink underline underline-offset-4"
+          <div className="flex items-center gap-3 min-w-0">
+            <BrandMark className="w-8 h-8 shrink-0" />
+            <div className="min-w-0">
+              <h2
+                id="settings-modal-title"
+                className="text-base font-semibold text-ink tracking-tight"
               >
-                GitHub 仓库
-              </a>
-            </p>
+                偏好设置
+              </h2>
+              <p className="text-xs text-ink-muted mt-0.5 tabular-nums flex flex-wrap items-center gap-x-1.5">
+                <span>MarkLite v{APP_VERSION}</span>
+                <span aria-hidden="true">·</span>
+                <span>{carrierLabel}</span>
+                <span aria-hidden="true">·</span>
+                <span>{OPEN_SOURCE_LICENSE} 开源</span>
+                <span aria-hidden="true">·</span>
+                <a
+                  href={`https://github.com/${activeRepoSlug}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-ink-secondary hover:text-ink underline underline-offset-4"
+                >
+                  GitHub 仓库
+                </a>
+              </p>
+            </div>
           </div>
           <button
             type="button"

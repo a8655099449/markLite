@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./src-tauri/icons/128x128.png" width="88" height="88" alt="MarkLite Logo" />
+</p>
+
 # MarkLite
 
 **极简、超轻量级开源 Markdown 编辑器（桌面端安装包 `< 2 MB` · 双引擎架构）**
