@@ -321,7 +321,7 @@ function buildLiteEngine(version) {
       '未检测到 Rust/Cargo 编译链。请先安装 Rust (https://rustup.rs) 或推送至 GitHub 使用内置 GitHub Actions 云端自动构建。'
     );
   }
-  runCommandOrThrow('npx', ['--yes', '@tauri-apps/cli@^2', 'build']);
+  runCommandOrThrow('npx', ['--yes', '@tauri-apps/cli@2', 'build']);
   return collectLiteArtifacts(version);
 }
 

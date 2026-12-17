@@ -67,14 +67,14 @@ jobs:
         run: npm install --legacy-peer-deps
 
       - name: Build Desktop Packages (Dual / Lite / Compat)
+        shell: bash
         env:
           VITE_GITHUB_REPO: ${{ github.repository }}
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
           APPIMAGE_EXTRACT_AND_RUN: '1'
           NO_STRIP: 'true'
         run: |
-          ENGINE="${{ github.event.inputs.engine_mode || 'dual' }}"
-          node scripts/pack-desktop.mjs --engine="$ENGINE" --repo="${{ github.repository }}"
+          node scripts/pack-desktop.mjs --engine="${{ github.event.inputs.engine_mode || 'dual' }}" --repo="${{ github.repository }}"
 
       - name: Remove per-OS checksum manifests before artifact merge
         shell: bash
@@ -89,24 +89,31 @@ jobs:
 
   publish-release:
     needs: build-desktop
+    if: always() && !cancelled()
     runs-on: ubuntu-latest
     steps:
       - name: Download all platform artifacts
         uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
           path: collected-releases
           merge-multiple: true
 
       - name: Generate unified SHA256SUMS.txt
+        id: check_files
         run: |
+          mkdir -p collected-releases
           cd collected-releases
           rm -f MarkLite_*_portable.html
-          if ls * >/dev/null 2>&1; then
+          COUNT=$(ls -1 2>/dev/null | wc -l | tr -d ' ')
+          echo "count=$COUNT" >> "$GITHUB_OUTPUT"
+          if [ "$COUNT" -gt 0 ]; then
             sha256sum * > SHA256SUMS.txt
+            ls -lh
           fi
-          ls -lh
 
       - name: Publish to GitHub Releases
+        if: steps.check_files.outputs.count != '0'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag_name }}
