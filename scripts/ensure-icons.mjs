@@ -170,6 +170,25 @@ export function buildIcoFromPngs(entries) {
   ]);
 }
 
+/**
+ * Wraps PNG buffers into a standard Apple .icns file (macOS 10.7+ PNG-in-ICNS format).
+ */
+export function buildIcnsFromPngs(chunks) {
+  const encodedChunks = chunks.map(({ type, png }) => {
+    const chunkHeader = Buffer.alloc(8);
+    chunkHeader.write(type, 0, 4, 'ascii');
+    chunkHeader.writeUInt32BE(8 + png.length, 4);
+    return Buffer.concat([chunkHeader, png]);
+  });
+
+  const bodyLen = encodedChunks.reduce((acc, b) => acc + b.length, 0);
+  const fileHeader = Buffer.alloc(8);
+  fileHeader.write('icns', 0, 4, 'ascii');
+  fileHeader.writeUInt32BE(8 + bodyLen, 4);
+
+  return Buffer.concat([fileHeader, ...encodedChunks]);
+}
+
 export function ensureDesktopIcons() {
   fs.mkdirSync(ICONS_DIR, { recursive: true });
   const png32 = renderMarkLitePng(32);
@@ -187,6 +206,13 @@ export function ensureDesktopIcons() {
     { size: 256, png: png256 },
   ]);
   fs.writeFileSync(path.join(ICONS_DIR, 'icon.ico'), ico);
+
+  const icns = buildIcnsFromPngs([
+    { type: 'ic07', png: png128 },
+    { type: 'ic08', png: png256 },
+    { type: 'ic09', png: png512 },
+  ]);
+  fs.writeFileSync(path.join(ICONS_DIR, 'icon.icns'), icns);
 }
 
 if (process.argv[1] === __filename) {

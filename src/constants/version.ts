@@ -2,13 +2,15 @@ import type { EngineChannel } from '../types/editor';
 
 export const APP_NAME = 'MarkLite';
 export const APP_VERSION = '0.1.0';
+export const OPEN_SOURCE_LICENSE = 'MIT';
 
 /**
  * Default public GitHub repository ("owner/repo") for release update checks.
  * Can be customized by the user inside Settings or at build time via VITE_GITHUB_REPO.
  */
 export const DEFAULT_GITHUB_REPO: string =
-  (import.meta.env?.VITE_GITHUB_REPO as string | undefined)?.trim() || '';
+  (import.meta.env?.VITE_GITHUB_REPO as string | undefined)?.trim() ||
+  'a8655099449/markLite';
 
 export type RuntimeCarrier = 'lite-tauri' | 'compat-electron' | 'web';
 

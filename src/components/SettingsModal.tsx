@@ -9,9 +9,11 @@ import {
 import { MINIMALIST_THEMES } from '../constants/themes';
 import {
   APP_VERSION,
+  DEFAULT_GITHUB_REPO,
   detectRuntimeCarrier,
   ENGINE_CHANNEL_OPTIONS,
   getRuntimeCarrierLabel,
+  OPEN_SOURCE_LICENSE,
 } from '../constants/version';
 import type {
   CanvasWidthMode,
@@ -21,6 +23,7 @@ import type {
 } from '../types/editor';
 import {
   formatByteSize,
+  parseGitHubRepo,
   type ReleaseUpdateResult,
 } from '../utils/updater';
 
@@ -77,6 +80,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   if (!open) return null;
 
   const carrierLabel = getRuntimeCarrierLabel(detectRuntimeCarrier());
+  const activeRepoSlug =
+    parseGitHubRepo(settings.githubRepo)?.slug || DEFAULT_GITHUB_REPO;
 
   return (
     <div
@@ -102,12 +107,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             >
               偏好设置
             </h2>
-            <p className="text-xs text-ink-muted mt-0.5 tabular-nums">
+            <p className="text-xs text-ink-muted mt-0.5 tabular-nums flex flex-wrap items-center gap-x-1.5">
               <span>MarkLite v{APP_VERSION}</span>
-              <span className="mx-1.5" aria-hidden="true">
-                ·
-              </span>
+              <span aria-hidden="true">·</span>
               <span>{carrierLabel}</span>
+              <span aria-hidden="true">·</span>
+              <span>{OPEN_SOURCE_LICENSE} 开源</span>
+              <span aria-hidden="true">·</span>
+              <a
+                href={`https://github.com/${activeRepoSlug}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-ink-secondary hover:text-ink underline underline-offset-4"
+              >
+                GitHub 仓库
+              </a>
             </p>
           </div>
           <button

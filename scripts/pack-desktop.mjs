@@ -38,10 +38,22 @@ const ELECTRON_BUILDER_PATH = path.join(
   'electron-builder.json'
 );
 
+function normalizeRepoSlug(raw) {
+  const trimmed = (raw || '').trim().replace(/\.git$/i, '');
+  if (!trimmed) return '';
+  const urlMatch = trimmed.match(
+    /^https?:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)/i
+  );
+  if (urlMatch) {
+    return `${urlMatch[1]}/${urlMatch[2]}`;
+  }
+  return trimmed.replace(/^\/+|\/+$/g, '');
+}
+
 function parseArgs(argv) {
   const opts = {
     engine: 'dual', // 'lite' | 'compat' | 'dual' | 'portable'
-    repo: process.env.VITE_GITHUB_REPO || '',
+    repo: normalizeRepoSlug(process.env.VITE_GITHUB_REPO || ''),
     doctor: false,
     skipWebBuild: false,
   };
@@ -66,7 +78,7 @@ function parseArgs(argv) {
         );
       }
     } else if (arg.startsWith('--repo=')) {
-      opts.repo = arg.split('=')[1]?.trim() || '';
+      opts.repo = normalizeRepoSlug(arg.split('=')[1] || '');
     }
   }
   return opts;
@@ -109,19 +121,17 @@ function readAppVersion() {
   return pkg.version || '0.1.0';
 }
 
-function syncVersionAndRepoToConfigs(version, repoSlug) {
+function syncVersionAndRepoToConfigs(version) {
   ensureDesktopIcons();
 
   if (fs.existsSync(TAURI_CONF_PATH)) {
     const conf = JSON.parse(fs.readFileSync(TAURI_CONF_PATH, 'utf8'));
     conf.version = version;
-    if (repoSlug && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoSlug)) {
-      conf.plugins = conf.plugins || {};
-      conf.plugins.updater = {
-        endpoints: [
-          `https://github.com/${repoSlug}/releases/latest/download/latest.json`,
-        ],
-      };
+    if (conf.plugins && conf.plugins.updater && !conf.plugins.updater.pubkey) {
+      delete conf.plugins.updater;
+      if (Object.keys(conf.plugins).length === 0) {
+        delete conf.plugins;
+      }
     }
     fs.writeFileSync(TAURI_CONF_PATH, JSON.stringify(conf, null, 2) + '\n', 'utf8');
   }
@@ -133,26 +143,6 @@ function syncVersionAndRepoToConfigs(version, repoSlug) {
       `version = "${version}"`
     );
     fs.writeFileSync(CARGO_TOML_PATH, updated, 'utf8');
-  }
-
-  if (fs.existsSync(ELECTRON_BUILDER_PATH) && repoSlug) {
-    const parts = repoSlug.split('/');
-    if (parts.length === 2) {
-      const eb = JSON.parse(fs.readFileSync(ELECTRON_BUILDER_PATH, 'utf8'));
-      eb.publish = [
-        {
-          provider: 'github',
-          owner: parts[0],
-          repo: parts[1],
-          releaseType: 'release',
-        },
-      ];
-      fs.writeFileSync(
-        ELECTRON_BUILDER_PATH,
-        JSON.stringify(eb, null, 2) + '\n',
-        'utf8'
-      );
-    }
   }
 }
 
@@ -206,6 +196,10 @@ function buildWebFrontend(repoSlug) {
       extraEnv.VITE_GITHUB_REPO = repoSlug;
     }
     runCommandOrThrow('npm', ['run', 'build'], extraEnv);
+    const chatAttachmentsInDist = path.join(DIST_DIR, 'assets', 'aistudio');
+    if (fs.existsSync(chatAttachmentsInDist)) {
+      fs.rmSync(chatAttachmentsInDist, { recursive: true, force: true });
+    }
   } finally {
     if (savedPortable) {
       fs.mkdirSync(path.dirname(PUBLIC_PORTABLE_PATH), { recursive: true });

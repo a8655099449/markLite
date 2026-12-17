@@ -8,4 +8,6 @@ coverage/
 !.env.example
 release/
 src-tauri/target/
+public/assets/aistudio/
+
 

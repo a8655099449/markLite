@@ -2,6 +2,7 @@
   "appId": "app.marklite.editor.compat",
   "productName": "MarkLite",
   "electronVersion": "33.3.1",
+  "npmRebuild": false,
   "directories": {
     "output": "release"
   },
@@ -9,7 +10,7 @@
     "dist/**/*",
     "desktop-compat/main.cjs",
     "desktop-compat/preload.cjs",
-    "package.json"
+    "!node_modules/**/*"
   ],
   "extraMetadata": {
     "main": "desktop-compat/main.cjs"
@@ -20,7 +21,7 @@
     "target": ["nsis"]
   },
   "mac": {
-    "icon": "src-tauri/icons/icon.png",
+    "icon": "src-tauri/icons/icon.icns",
     "target": ["dmg"]
   },
   "linux": {

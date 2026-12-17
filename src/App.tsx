@@ -1,6 +1,6 @@
 /**
  * @license
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: MIT
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -87,7 +87,7 @@ function loadInitialSettings(): EditorSettings {
             ? parsed.preferredEngine
             : defaults.preferredEngine,
         githubRepo:
-          typeof parsed.githubRepo === 'string'
+          typeof parsed.githubRepo === 'string' && parsed.githubRepo.trim()
             ? parsed.githubRepo
             : defaults.githubRepo,
         autoCheckUpdates:
