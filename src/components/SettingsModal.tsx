@@ -20,6 +20,7 @@ import type {
   CanvasWidthMode,
   EditorSettings,
   ProseFontMode,
+  SaveMode,
   ThemeId,
 } from '../types/editor';
 import {
@@ -43,6 +44,8 @@ interface SettingsModalProps {
   onUpdateSettings: (patch: Partial<EditorSettings>) => void;
   onPickCustomImageDir: () => void;
   onResetCustomImageDir: () => void;
+  onPickDefaultDocDir: () => void;
+  onResetDefaultDocDir: () => void;
   updateController: DesktopUpdateController;
 }
 
@@ -63,6 +66,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onUpdateSettings,
   onPickCustomImageDir,
   onResetCustomImageDir,
+  onPickDefaultDocDir,
+  onResetDefaultDocDir,
   updateController,
 }) => {
   const { updateResult, checking: checkingUpdate, installer, check } =
@@ -274,68 +279,170 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
 
-            <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={settings.showWordCount}
-                onChange={(e) =>
-                  onUpdateSettings({ showWordCount: e.target.checked })
-                }
-                className="w-3.5 h-3.5 rounded accent-accent cursor-pointer"
-              />
-              <span>显示右下角字数统计</span>
-            </label>
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+              <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={settings.showWordCount}
+                  onChange={(e) =>
+                    onUpdateSettings({ showWordCount: e.target.checked })
+                  }
+                  className="w-3.5 h-3.5 rounded accent-accent cursor-pointer"
+                />
+                <span>显示右下角字数统计</span>
+              </label>
+
+              <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.typewriterScroll)}
+                  onChange={(e) =>
+                    onUpdateSettings({ typewriterScroll: e.target.checked })
+                  }
+                  className="w-3.5 h-3.5 rounded accent-accent cursor-pointer"
+                />
+                <span>打字机居中滚动</span>
+              </label>
+            </div>
           </section>
 
           {/* 2. Files & Images */}
           <section
             aria-labelledby="settings-files-heading"
-            className="pt-4 border-t border-hairline space-y-2.5"
+            className="pt-4 border-t border-hairline space-y-3"
           >
-            <div className="flex items-baseline justify-between gap-2">
-              <h3
-                id="settings-files-heading"
-                className="text-xs font-semibold text-ink-secondary"
-              >
-                图片与文件
-              </h3>
-              <span className="text-[11px] text-ink-muted">
-                {settings.customImageDir ? '自定义目录' : '同级 /images'}
-              </span>
+            <h3
+              id="settings-files-heading"
+              className="text-xs font-semibold text-ink-secondary"
+            >
+              文件与图片
+            </h3>
+
+            {/* Default New Document Save Directory */}
+            <div className="space-y-1">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-[11px] text-ink-muted">默认新文稿保存目录</span>
+                <span className="text-[10px] text-ink-muted">
+                  {settings.defaultDocDir ? '新文稿自动落盘' : '按 Ctrl+S 时选择路径'}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <div
+                  title={
+                    settings.defaultDocDir ||
+                    '未设置：新建文稿先存草稿，首次 Ctrl+S 时选择位置'
+                  }
+                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink-secondary truncate"
+                >
+                  {settings.defaultDocDir || '未设置（新建先暂存草稿）'}
+                </div>
+
+                {(isNative || hasBrowserDirectoryPicker()) && (
+                  <button
+                    type="button"
+                    onClick={onPickDefaultDocDir}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>选择</span>
+                  </button>
+                )}
+
+                {settings.defaultDocDir && (
+                  <button
+                    type="button"
+                    onClick={onResetDefaultDocDir}
+                    title="清除默认文稿目录"
+                    className="p-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-ink-secondary hover:text-ink transition-colors shrink-0 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <div
-                title={settings.customImageDir || '默认：保存在当前文档同级 /images 目录'}
-                className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink-secondary truncate"
-              >
-                {settings.customImageDir ||
-                  (isNative
-                    ? '默认：文档同级 /images 目录'
-                    : '默认：浏览器本地存储')}
+            {/* Image Save Directory */}
+            <div className="space-y-1">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-[11px] text-ink-muted">图片保存目录</span>
+                <span className="text-[10px] text-ink-muted">
+                  {settings.customImageDir ? '自定义目录' : '同级 /images'}
+                </span>
               </div>
-
-              {(isNative || hasBrowserDirectoryPicker()) && (
-                <button
-                  type="button"
-                  onClick={onPickCustomImageDir}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              <div className="flex items-center gap-1.5">
+                <div
+                  title={settings.customImageDir || '默认：保存在当前文档同级 /images 目录'}
+                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink-secondary truncate"
                 >
-                  <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>更改</span>
-                </button>
-              )}
+                  {settings.customImageDir ||
+                    (isNative
+                      ? '默认：文档同级 /images 目录'
+                      : '默认：浏览器本地存储')}
+                </div>
 
-              {settings.customImageDir && (
-                <button
-                  type="button"
-                  onClick={onResetCustomImageDir}
-                  title="恢复默认（文档同级 /images）"
-                  className="p-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-ink-secondary hover:text-ink transition-colors shrink-0 cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                </button>
-              )}
+                {(isNative || hasBrowserDirectoryPicker()) && (
+                  <button
+                    type="button"
+                    onClick={onPickCustomImageDir}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>更改</span>
+                  </button>
+                )}
+
+                {settings.customImageDir && (
+                  <button
+                    type="button"
+                    onClick={onResetCustomImageDir}
+                    title="恢复默认（文档同级 /images）"
+                    className="p-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-ink-secondary hover:text-ink transition-colors shrink-0 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-1.5 pt-1">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-[11px] text-ink-muted">
+                  本地保存方式{isNative ? '（客户端）' : '（已授权文件）'}
+                </span>
+                <span className="text-[10px] text-ink-muted">
+                  {(settings.saveMode || 'blur') === 'auto'
+                    ? '停顿约 1 秒自动落盘'
+                    : (settings.saveMode || 'blur') === 'manual'
+                      ? '仅 Ctrl+S 手动落盘'
+                      : '离开或失焦时自动落盘'}
+                </span>
+              </div>
+              <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-canvas border border-hairline">
+                {(
+                  [
+                    { id: 'auto', label: '自动保存' },
+                    { id: 'blur', label: '失去焦点保存' },
+                    { id: 'manual', label: '手动保存' },
+                  ] as ReadonlyArray<{ id: SaveMode; label: string }>
+                ).map((opt) => {
+                  const active = (settings.saveMode || 'blur') === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => onUpdateSettings({ saveMode: opt.id })}
+                      className={`flex-1 py-1 text-[11px] rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                        active
+                          ? 'bg-surface text-ink font-semibold'
+                          : 'text-ink-muted hover:text-ink'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {isWindowsNative && (

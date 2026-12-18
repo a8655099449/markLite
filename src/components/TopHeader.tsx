@@ -1,11 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Code2,
+  Columns2,
   Copy,
+  Eye,
+  FileCode,
   FileText,
   FolderOpen,
   Minus,
   Pencil,
   Plus,
+  Printer,
   Save,
   Square,
   X,
@@ -30,6 +35,11 @@ interface TopHeaderProps {
   onSaveDoc: (id: string) => void;
   onCopyDocPath: (doc: MarkdownDocument) => void;
   onRevealDoc: (filePath: string) => void;
+  onExportHtml: (doc: MarkdownDocument) => void;
+  onPrintPdf: (docId: string) => void;
+  onCopyRichText: (doc: MarkdownDocument) => void;
+  onReorderDocs: (fromId: string, toId: string) => void;
+  onRequestCloseWindow?: () => void;
   mode: EditorMode;
   onModeChange: (nextMode: EditorMode) => void;
 }
@@ -51,6 +61,11 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onSaveDoc,
   onCopyDocPath,
   onRevealDoc,
+  onExportHtml,
+  onPrintPdf,
+  onCopyRichText,
+  onReorderDocs,
+  onRequestCloseWindow,
   mode,
   onModeChange,
 }) => {
@@ -58,8 +73,11 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   const [draftTitle, setDraftTitle] = useState('');
   const [isMaximized, setIsMaximized] = useState(false);
   const [contextMenu, setContextMenu] = useState<TabContextMenuState | null>(null);
+  const [draggedTabId, setDraggedTabId] = useState<string | null>(null);
+  const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const tabListRef = useRef<HTMLDivElement>(null);
   const isNativeDesktop = isTauriNativeClient();
 
   useEffect(() => {
@@ -120,18 +138,25 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
     <>
       <header
         onContextMenu={(e) => e.preventDefault()}
-        className="h-11 pl-2.5 pr-0 border-b border-hairline bg-canvas flex items-center justify-between gap-2 select-none shrink-0"
+        className="no-print h-11 pl-2.5 pr-0 border-b border-hairline bg-canvas flex items-center justify-between gap-2 select-none shrink-0"
       >
         {/* Left: Multi-Document Tabs + Draggable Window Region */}
         <div className="flex-1 min-w-0 h-full flex items-center gap-1">
           <div
+            ref={tabListRef}
             role="tablist"
             aria-label="已打开文档标签页"
+            onWheel={(e) => {
+              if (tabListRef.current && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                tabListRef.current.scrollLeft += e.deltaY;
+              }
+            }}
             className="flex items-center gap-1 min-w-0 overflow-x-auto py-1"
           >
             {documents.map((doc) => {
               const isActive = doc.id === activeDocId;
               const isEditing = editingTabId === doc.id;
+              const isDragTarget = dragOverTabId === doc.id && draggedTabId !== doc.id;
               const displayTitle = doc.title || '无标题';
 
               return (
@@ -139,10 +164,38 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   key={doc.id}
                   role="tab"
                   aria-selected={isActive}
+                  draggable={!isEditing}
+                  onDragStart={(e) => {
+                    setDraggedTabId(doc.id);
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/plain', doc.id);
+                  }}
+                  onDragOver={(e) => {
+                    if (!draggedTabId || draggedTabId === doc.id) return;
+                    e.preventDefault();
+                    setDragOverTabId(doc.id);
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverTabId === doc.id) setDragOverTabId(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const fromId = draggedTabId || e.dataTransfer.getData('text/plain');
+                    setDraggedTabId(null);
+                    setDragOverTabId(null);
+                    if (fromId && fromId !== doc.id) {
+                      onReorderDocs(fromId, doc.id);
+                    }
+                  }}
+                  onDragEnd={() => {
+                    setDraggedTabId(null);
+                    setDragOverTabId(null);
+                  }}
                   title={
                     doc.filePath
-                      ? `${displayTitle} (${doc.filePath})\n右键可重命名或复制路径`
-                      : `${displayTitle}（双击或右键可重命名）`
+                      ? `${displayTitle} (${doc.filePath})\n可拖动排序 · 右键更多操作`
+                      : `${displayTitle}（可拖动排序 · 双击重命名）`
                   }
                   onClick={() => {
                     if (!isActive) onSelectDoc(doc.id);
@@ -152,7 +205,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                     e.preventDefault();
                     e.stopPropagation();
                     const menuWidth = 200;
-                    const menuHeight = 230;
+                    const menuHeight = 325;
                     const clampedX = Math.min(
                       e.clientX,
                       Math.max(8, window.innerWidth - menuWidth - 8)
@@ -177,7 +230,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                     isActive
                       ? 'bg-surface border-hairline text-ink font-medium'
                       : 'bg-transparent border-transparent text-ink-muted hover:text-ink hover:bg-subtle/70'
-                  }`}
+                  } ${isDragTarget ? 'ring-1 ring-accent' : ''}`}
                 >
                   <FileText
                     className={`w-3.5 h-3.5 shrink-0 ${
@@ -276,26 +329,29 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           >
             {(
               [
-                { id: 'preview', label: '直接预览' },
-                { id: 'source', label: '源代码' },
-                { id: 'split', label: '双屏' },
+                { id: 'preview', label: '直接预览', shortcut: 'Ctrl+1', Icon: Eye },
+                { id: 'source', label: '源代码', shortcut: 'Ctrl+2', Icon: Code2 },
+                { id: 'split', label: '双屏', shortcut: 'Ctrl+3', Icon: Columns2 },
               ] as const
             ).map((item) => {
               const active = mode === item.id;
+              const Icon = item.Icon;
               return (
                 <button
                   key={item.id}
                   type="button"
                   role="tab"
                   aria-selected={active}
+                  aria-label={item.label}
+                  title={`${item.label} (${item.shortcut})`}
                   onClick={() => onModeChange(item.id)}
-                  className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
+                  className={`w-7 h-7 flex items-center justify-center rounded-md transition-colors shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
                     active
-                      ? 'bg-surface text-ink font-semibold'
-                      : 'text-ink-muted hover:text-ink font-normal'
+                      ? 'bg-surface text-ink shadow-2xs'
+                      : 'text-ink-muted hover:text-ink'
                   }`}
                 >
-                  {item.label}
+                  <Icon className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
               );
             })}
@@ -329,7 +385,13 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
               <button
                 type="button"
-                onClick={() => void closeNativeWindow()}
+                onClick={() => {
+                  if (onRequestCloseWindow) {
+                    onRequestCloseWindow();
+                  } else {
+                    void closeNativeWindow();
+                  }
+                }}
                 aria-label="关闭窗口"
                 title="关闭"
                 className="w-10 h-full flex items-center justify-center text-ink-muted hover:bg-red-500 hover:text-white transition-colors cursor-pointer"
@@ -412,6 +474,47 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               <span>打开所在文件夹</span>
             </button>
           )}
+
+          <div className="my-1 h-px bg-hairline" aria-hidden="true" />
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setContextMenu(null);
+              onExportHtml(contextDoc);
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+          >
+            <FileCode className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+            <span>导出独立 HTML</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setContextMenu(null);
+              onPrintPdf(contextDoc.id);
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+          >
+            <Printer className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+            <span>打印 / 导出 PDF</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setContextMenu(null);
+              onCopyRichText(contextDoc);
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+          >
+            <Copy className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+            <span>复制为富文本格式</span>
+          </button>
 
           <div className="my-1 h-px bg-hairline" aria-hidden="true" />
 

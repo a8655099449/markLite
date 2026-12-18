@@ -1,11 +1,12 @@
 import React from 'react';
-import { PanelLeft, Settings } from 'lucide-react';
+import { Keyboard, PanelLeft, Settings } from 'lucide-react';
 import { BrandMark } from './BrandMark';
 
 interface LeftRailProps {
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   onOpenSettings: () => void;
+  onOpenShortcuts: () => void;
   hasUpdateAvailable?: boolean;
 }
 
@@ -13,12 +14,13 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   sidebarOpen,
   onToggleSidebar,
   onOpenSettings,
+  onOpenShortcuts,
   hasUpdateAvailable = false,
 }) => {
   return (
     <nav
       aria-label="主功能侧边栏"
-      className="w-12 border-r border-hairline bg-surface flex flex-col items-center justify-between py-2.5 select-none shrink-0 z-30"
+      className="no-print w-12 border-r border-hairline bg-surface flex flex-col items-center justify-between py-2.5 select-none shrink-0 z-30"
     >
       {/* Top: Brand Logo + Sidebar Drawer Toggle */}
       <div className="flex flex-col items-center gap-1.5 w-full">
@@ -48,21 +50,30 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         </button>
       </div>
 
-      {/* Bottom-left: Settings Button */}
-      <div className="flex flex-col items-center">
+      {/* Bottom-left: Shortcuts & Settings */}
+      <div className="flex flex-col items-center gap-1">
+        <button
+          type="button"
+          onClick={onOpenShortcuts}
+          aria-label="快捷键速查"
+          title="快捷键速查 (Ctrl+/)"
+          className="w-9 h-9 rounded-lg flex items-center justify-center text-ink-muted hover:text-ink hover:bg-subtle/80 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
+        >
+          <Keyboard className="w-4 h-4" aria-hidden="true" />
+        </button>
+
         <button
           type="button"
           onClick={onOpenSettings}
           aria-label="设置"
           title="偏好设置与图片路径 (Ctrl+,)"
-          className="relative w-10 py-1.5 rounded-lg flex flex-col items-center justify-center gap-0.5 text-ink-muted hover:text-ink hover:bg-subtle/80 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
+          className="relative w-9 h-9 rounded-lg flex items-center justify-center text-ink-muted hover:text-ink hover:bg-subtle/80 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
         >
           <Settings className="w-4 h-4" aria-hidden="true" />
-          <span className="text-[10px] leading-none">设置</span>
           {hasUpdateAvailable && (
             <span
               aria-hidden="true"
-              className="absolute top-1 right-2 w-1.5 h-1.5 rounded-full bg-accent"
+              className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-accent"
             />
           )}
         </button>

@@ -2,6 +2,7 @@ const DB_NAME = 'marklite_assets_db';
 const STORE_NAME = 'images';
 const HANDLE_STORE_NAME = 'dir_handles';
 const BROWSER_IMAGE_DIR_KEY = 'custom_image_dir_handle';
+const BROWSER_DEFAULT_DOC_DIR_KEY = 'default_doc_dir_handle';
 const DB_VERSION = 2;
 
 function openAssetDb(): Promise<IDBDatabase> {
@@ -64,12 +65,12 @@ export async function loadAllImageAssetsFromDb(): Promise<Record<string, string>
   }
 }
 
-export async function saveBrowserImageDirHandle(handle: unknown): Promise<void> {
+async function saveDirHandleByKey(key: string, handle: unknown): Promise<void> {
   try {
     const db = await openAssetDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(HANDLE_STORE_NAME, 'readwrite');
-      tx.objectStore(HANDLE_STORE_NAME).put(handle, BROWSER_IMAGE_DIR_KEY);
+      tx.objectStore(HANDLE_STORE_NAME).put(handle, key);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
@@ -79,12 +80,12 @@ export async function saveBrowserImageDirHandle(handle: unknown): Promise<void> 
   }
 }
 
-export async function loadBrowserImageDirHandle(): Promise<unknown | null> {
+async function loadDirHandleByKey(key: string): Promise<unknown | null> {
   try {
     const db = await openAssetDb();
     const result = await new Promise<unknown>((resolve, reject) => {
       const tx = db.transaction(HANDLE_STORE_NAME, 'readonly');
-      const req = tx.objectStore(HANDLE_STORE_NAME).get(BROWSER_IMAGE_DIR_KEY);
+      const req = tx.objectStore(HANDLE_STORE_NAME).get(key);
       req.onsuccess = () => resolve(req.result ?? null);
       req.onerror = () => reject(req.error);
     });
@@ -95,12 +96,12 @@ export async function loadBrowserImageDirHandle(): Promise<unknown | null> {
   }
 }
 
-export async function clearBrowserImageDirHandle(): Promise<void> {
+async function clearDirHandleByKey(key: string): Promise<void> {
   try {
     const db = await openAssetDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(HANDLE_STORE_NAME, 'readwrite');
-      tx.objectStore(HANDLE_STORE_NAME).delete(BROWSER_IMAGE_DIR_KEY);
+      tx.objectStore(HANDLE_STORE_NAME).delete(key);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
@@ -108,6 +109,30 @@ export async function clearBrowserImageDirHandle(): Promise<void> {
   } catch {
     // Ignore
   }
+}
+
+export function saveBrowserImageDirHandle(handle: unknown): Promise<void> {
+  return saveDirHandleByKey(BROWSER_IMAGE_DIR_KEY, handle);
+}
+
+export function loadBrowserImageDirHandle(): Promise<unknown | null> {
+  return loadDirHandleByKey(BROWSER_IMAGE_DIR_KEY);
+}
+
+export function clearBrowserImageDirHandle(): Promise<void> {
+  return clearDirHandleByKey(BROWSER_IMAGE_DIR_KEY);
+}
+
+export function saveBrowserDefaultDocDirHandle(handle: unknown): Promise<void> {
+  return saveDirHandleByKey(BROWSER_DEFAULT_DOC_DIR_KEY, handle);
+}
+
+export function loadBrowserDefaultDocDirHandle(): Promise<unknown | null> {
+  return loadDirHandleByKey(BROWSER_DEFAULT_DOC_DIR_KEY);
+}
+
+export function clearBrowserDefaultDocDirHandle(): Promise<void> {
+  return clearDirHandleByKey(BROWSER_DEFAULT_DOC_DIR_KEY);
 }
 
 export interface CompressedImageResult {

@@ -2,6 +2,7 @@ import type {
   CodeToken,
   DocumentStats,
   FormatActionType,
+  FrontmatterEntry,
   HeadingItem,
   InlineToken,
   ListItemNode,
@@ -386,6 +387,49 @@ export function parseMarkdownBlocks(markdown: string): ParsedBlock[] {
   let i = 0;
   let headingCounter = 0;
 
+  // 0. Optional YAML Frontmatter at start of document (--- ... ---)
+  if (lines.length >= 3 && lines[0].trim() === '---') {
+    let closeIdx = -1;
+    const maxScan = Math.min(lines.length - 1, 60);
+    for (let j = 1; j <= maxScan; j++) {
+      const trimmed = lines[j].trim();
+      if (trimmed === '---' || trimmed === '...') {
+        closeIdx = j;
+        break;
+      }
+    }
+    if (closeIdx > 1) {
+      const entries: FrontmatterEntry[] = [];
+      let validYaml = true;
+      for (let j = 1; j < closeIdx; j++) {
+        const rawLine = lines[j];
+        if (rawLine.trim() === '' || rawLine.trim().startsWith('#')) {
+          continue;
+        }
+        const kv = rawLine.match(/^\s*([A-Za-z0-9_.\-\u4e00-\u9fff]+)\s*:\s*(.*)$/);
+        if (!kv) {
+          validYaml = false;
+          break;
+        }
+        entries.push({
+          key: kv[1].trim(),
+          value: kv[2].trim().replace(/^["']|["']$/g, ''),
+        });
+      }
+      if (validYaml && entries.length > 0) {
+        blocks.push({
+          id: 'blk-0',
+          type: 'frontmatter',
+          entries,
+          raw: lines.slice(0, closeIdx + 1).join('\n'),
+          startLine: 0,
+          endLine: closeIdx,
+        });
+        i = closeIdx + 1;
+      }
+    }
+  }
+
   while (i < lines.length) {
     const prevI = i;
     const line = lines[i];
@@ -689,6 +733,140 @@ export interface TextEditResult {
   selectionEnd: number;
 }
 
+export interface TextMatch {
+  start: number;
+  end: number;
+}
+
+export function findTextMatches(
+  text: string,
+  query: string,
+  options?: { caseSensitive?: boolean }
+): TextMatch[] {
+  if (!query) return [];
+  const caseSensitive = Boolean(options?.caseSensitive);
+  const haystack = caseSensitive ? text : text.toLowerCase();
+  const needle = caseSensitive ? query : query.toLowerCase();
+  if (!needle) return [];
+
+  const matches: TextMatch[] = [];
+  let fromIndex = 0;
+  while (fromIndex <= haystack.length - needle.length) {
+    const idx = haystack.indexOf(needle, fromIndex);
+    if (idx === -1) break;
+    matches.push({ start: idx, end: idx + needle.length });
+    fromIndex = idx + Math.max(1, needle.length);
+  }
+  return matches;
+}
+
+export function replaceTextMatch(
+  text: string,
+  match: TextMatch,
+  replacement: string
+): TextEditResult {
+  const safeStart = Math.max(0, Math.min(match.start, text.length));
+  const safeEnd = Math.max(safeStart, Math.min(match.end, text.length));
+  const next = text.slice(0, safeStart) + replacement + text.slice(safeEnd);
+  const cursor = safeStart + replacement.length;
+  return {
+    value: next,
+    selectionStart: cursor,
+    selectionEnd: cursor,
+  };
+}
+
+export function replaceAllTextMatches(
+  text: string,
+  query: string,
+  replacement: string,
+  options?: { caseSensitive?: boolean }
+): { value: string; count: number } {
+  const matches = findTextMatches(text, query, options);
+  if (matches.length === 0) {
+    return { value: text, count: 0 };
+  }
+  let out = '';
+  let last = 0;
+  for (const m of matches) {
+    out += text.slice(last, m.start) + replacement;
+    last = m.end;
+  }
+  out += text.slice(last);
+  return { value: out, count: matches.length };
+}
+
+export function indentLines(
+  text: string,
+  selStart: number,
+  selEnd: number,
+  outdent: boolean = false,
+  unit: string = '  '
+): TextEditResult {
+  const hasSelection = selStart !== selEnd;
+  if (!hasSelection && !outdent) {
+    const next = text.slice(0, selStart) + unit + text.slice(selEnd);
+    const cursor = selStart + unit.length;
+    return { value: next, selectionStart: cursor, selectionEnd: cursor };
+  }
+
+  const blockStart = text.lastIndexOf('\n', Math.max(0, selStart - 1)) + 1;
+  const effectiveEnd =
+    hasSelection && selEnd > selStart && text[selEnd - 1] === '\n'
+      ? selEnd - 1
+      : selEnd;
+  const nextNl = text.indexOf('\n', effectiveEnd);
+  const blockEnd = nextNl === -1 ? text.length : nextNl;
+
+  const targetSlice = text.slice(blockStart, blockEnd);
+  const lines = targetSlice.split('\n');
+
+  let firstLineDelta = 0;
+  let totalDelta = 0;
+
+  const updatedLines = lines.map((line, idx) => {
+    if (!outdent) {
+      if (idx === 0) firstLineDelta = unit.length;
+      totalDelta += unit.length;
+      return unit + line;
+    }
+    let removed = 0;
+    if (line.startsWith(unit)) {
+      removed = unit.length;
+    } else if (line.startsWith('\t')) {
+      removed = 1;
+    } else {
+      const m = line.match(/^ +/);
+      if (m) {
+        removed = Math.min(unit.length, m[0].length);
+      }
+    }
+    if (idx === 0) firstLineDelta = -removed;
+    totalDelta -= removed;
+    return line.slice(removed);
+  });
+
+  const nextValue =
+    text.slice(0, blockStart) + updatedLines.join('\n') + text.slice(blockEnd);
+
+  if (!hasSelection) {
+    const nextCursor = Math.max(blockStart, selStart + firstLineDelta);
+    return {
+      value: nextValue,
+      selectionStart: nextCursor,
+      selectionEnd: nextCursor,
+    };
+  }
+
+  const nextStart = Math.max(blockStart, selStart + firstLineDelta);
+  const nextEnd = Math.max(nextStart, selEnd + totalDelta);
+  return {
+    value: nextValue,
+    selectionStart: nextStart,
+    selectionEnd: nextEnd,
+  };
+}
+
 export function applyFormatAction(
   text: string,
   selStart: number,
@@ -939,62 +1117,175 @@ function inlineTokensToSafeHtml(
     .join('');
 }
 
+export interface ListTreeNode {
+  item: ListItemNode;
+  children: ListTreeGroup[];
+}
+
+export interface ListTreeGroup {
+  ordered: boolean;
+  nodes: ListTreeNode[];
+}
+
+export function buildListTree(items: ListItemNode[]): ListTreeGroup[] {
+  if (items.length === 0) return [];
+  const rootGroups: ListTreeGroup[] = [];
+
+  const pushToGroups = (groups: ListTreeGroup[], node: ListTreeNode) => {
+    const lastGroup = groups[groups.length - 1];
+    if (lastGroup && lastGroup.ordered === node.item.ordered) {
+      lastGroup.nodes.push(node);
+    } else {
+      groups.push({ ordered: node.item.ordered, nodes: [node] });
+    }
+  };
+
+  // Stack tracks active ancestor nodes by indent level
+  const stack: Array<{ indent: number; node: ListTreeNode }> = [];
+
+  for (const item of items) {
+    const node: ListTreeNode = { item, children: [] };
+    while (stack.length > 0 && stack[stack.length - 1].indent >= item.indent) {
+      stack.pop();
+    }
+    if (stack.length === 0) {
+      pushToGroups(rootGroups, node);
+    } else {
+      pushToGroups(stack[stack.length - 1].node.children, node);
+    }
+    stack.push({ indent: item.indent, node });
+  }
+
+  return rootGroups;
+}
+
+function renderListGroupsHtml(
+  groups: ListTreeGroup[],
+  assets?: Record<string, string>,
+  docFilePath?: string,
+  inlineStyled: boolean = false
+): string {
+  return groups
+    .map((group) => {
+      const tag = group.ordered ? 'ol' : 'ul';
+      const itemsHtml = group.nodes
+        .map((node) => {
+          const item = node.item;
+          const childHtml =
+            node.children.length > 0
+              ? renderListGroupsHtml(node.children, assets, docFilePath, inlineStyled)
+              : '';
+          if (item.isTask) {
+            if (inlineStyled) {
+              const mark = item.checked ? '☑' : '☐';
+              return `<li style="list-style:none;">${mark} ${inlineTokensToSafeHtml(item.tokens, assets, docFilePath)}${childHtml}</li>`;
+            }
+            const checkedAttr = item.checked ? ' checked disabled' : ' disabled';
+            return `<li class="task-li"><input type="checkbox"${checkedAttr} /> ${inlineTokensToSafeHtml(item.tokens, assets, docFilePath)}${childHtml}</li>`;
+          }
+          return `<li>${inlineTokensToSafeHtml(item.tokens, assets, docFilePath)}${childHtml}</li>`;
+        })
+        .join('');
+      return `<${tag}>${itemsHtml}</${tag}>`;
+    })
+    .join('');
+}
+
+function renderMarkdownToBodyHtml(
+  markdown: string,
+  assets?: Record<string, string>,
+  docFilePath?: string,
+  inlineStyled: boolean = false
+): string {
+  const blocks = parseMarkdownBlocks(markdown);
+  const preStyle = inlineStyled
+    ? ' style="background:#f4f4f5;border:1px solid #e4e4e7;border-radius:8px;padding:14px;overflow-x:auto;font-family:monospace;font-size:13px;line-height:1.6;"'
+    : '';
+  const quoteStyle = inlineStyled
+    ? ' style="margin:14px 0;padding:10px 16px;background:#f3f4f6;border-left:3px solid #d4d4d8;border-radius:6px;color:#52525b;"'
+    : '';
+  const tableStyle = inlineStyled
+    ? ' style="width:100%;border-collapse:collapse;margin:14px 0;font-size:14px;"'
+    : '';
+  const thBaseStyle = inlineStyled
+    ? 'background:#f3f4f6;border:1px solid #e4e4e7;padding:8px 12px;font-weight:600;'
+    : '';
+  const tdBaseStyle = inlineStyled
+    ? 'border:1px solid #e4e4e7;padding:8px 12px;'
+    : '';
+
+  return blocks
+    .map((blk) => {
+      switch (blk.type) {
+        case 'frontmatter':
+          return '';
+        case 'heading': {
+          const idAttr = inlineStyled ? '' : ` id="${escapeHtml(blk.headingId)}"`;
+          return `<h${blk.level}${idAttr}>${inlineTokensToSafeHtml(blk.tokens, assets, docFilePath)}</h${blk.level}>`;
+        }
+        case 'paragraph':
+          return `<p>${blk.lines.map((l) => inlineTokensToSafeHtml(l, assets, docFilePath)).join('<br />')}</p>`;
+        case 'code':
+          return `<pre${preStyle}><code>${escapeHtml(blk.code)}</code></pre>`;
+        case 'blockquote':
+          return `<blockquote${quoteStyle}>${blk.paragraphs.map((p) => `<p>${inlineTokensToSafeHtml(p, assets, docFilePath)}</p>`).join('')}</blockquote>`;
+        case 'hr':
+          return '<hr />';
+        case 'list': {
+          return renderListGroupsHtml(
+            buildListTree(blk.items),
+            assets,
+            docFilePath,
+            inlineStyled
+          );
+        }
+        case 'table': {
+          const ths = blk.headers
+            .map((h, idx) => {
+              const align = blk.alignments[idx] || 'left';
+              const attr = inlineStyled
+                ? ` style="${thBaseStyle}text-align:${align};"`
+                : ` class="align-${align}"`;
+              return `<th${attr}>${inlineTokensToSafeHtml(h, assets, docFilePath)}</th>`;
+            })
+            .join('');
+          const trs = blk.rows
+            .map(
+              (row) =>
+                `<tr>${row
+                  .map((cell, idx) => {
+                    const align = blk.alignments[idx] || 'left';
+                    const attr = inlineStyled
+                      ? ` style="${tdBaseStyle}text-align:${align};"`
+                      : ` class="align-${align}"`;
+                    return `<td${attr}>${inlineTokensToSafeHtml(cell, assets, docFilePath)}</td>`;
+                  })
+                  .join('')}</tr>`
+            )
+            .join('');
+          return `<table${tableStyle}><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>`;
+        }
+      }
+    })
+    .join('\n');
+}
+
+export function exportRichTextHtml(
+  markdown: string,
+  assets?: Record<string, string>,
+  docFilePath?: string
+): string {
+  const bodyHtml = renderMarkdownToBodyHtml(markdown, assets, docFilePath, true);
+  return `<div style="font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;color:#18181b;line-height:1.75;font-size:15px;">${bodyHtml}</div>`;
+}
+
 export function exportStandaloneHtml(
   title: string,
   markdown: string,
   assets?: Record<string, string>,
   docFilePath?: string
 ): string {
-  const blocks = parseMarkdownBlocks(markdown);
-  const bodyHtml = blocks
-    .map((blk) => {
-      switch (blk.type) {
-        case 'heading':
-          return `<h${blk.level} id="${escapeHtml(blk.headingId)}">${inlineTokensToSafeHtml(blk.tokens, assets, docFilePath)}</h${blk.level}>`;
-        case 'paragraph':
-          return `<p>${blk.lines.map((l) => inlineTokensToSafeHtml(l, assets, docFilePath)).join('<br />')}</p>`;
-        case 'code':
-          return `<pre><code>${escapeHtml(blk.code)}</code></pre>`;
-        case 'blockquote':
-          return `<blockquote>${blk.paragraphs.map((p) => `<p>${inlineTokensToSafeHtml(p, assets, docFilePath)}</p>`).join('')}</blockquote>`;
-        case 'hr':
-          return '<hr />';
-        case 'list': {
-          const tag = blk.ordered ? 'ol' : 'ul';
-          const items = blk.items
-            .map((item) => {
-              if (item.isTask) {
-                const checkedAttr = item.checked ? ' checked disabled' : ' disabled';
-                return `<li class="task-li"><input type="checkbox"${checkedAttr} /> ${inlineTokensToSafeHtml(item.tokens, assets, docFilePath)}</li>`;
-              }
-              return `<li>${inlineTokensToSafeHtml(item.tokens, assets, docFilePath)}</li>`;
-            })
-            .join('');
-          return `<${tag}>${items}</${tag}>`;
-        }
-        case 'table': {
-          const ths = blk.headers
-            .map(
-              (h, idx) =>
-                `<th class="align-${blk.alignments[idx] || 'left'}">${inlineTokensToSafeHtml(h, assets, docFilePath)}</th>`
-            )
-            .join('');
-          const trs = blk.rows
-            .map(
-              (row) =>
-                `<tr>${row
-                  .map(
-                    (cell, idx) =>
-                      `<td class="align-${blk.alignments[idx] || 'left'}">${inlineTokensToSafeHtml(cell, assets, docFilePath)}</td>`
-                  )
-                  .join('')}</tr>`
-            )
-            .join('');
-          return `<table><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>`;
-        }
-      }
-    })
-    .join('\n');
+  const bodyHtml = renderMarkdownToBodyHtml(markdown, assets, docFilePath, false);
 
   return `<!doctype html>
 <html lang="zh-CN">
@@ -1003,11 +1294,11 @@ export function exportStandaloneHtml(
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>${escapeHtml(title)}</title>
 <style>
-  body { max-width: 760px; margin: 48px auto; padding: 0 24px; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; color: #18181b; line-height: 1.75; background: #fafafa; }
+  body { max-width: 760px; margin: 48px auto; padding: 0 24px; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; color: #18181b; line-height: 1.75; background: #fafafa; }
   h1, h2, h3 { line-height: 1.3; letter-spacing: -0.02em; }
   h1 { border-bottom: 1px solid #e4e4e7; padding-bottom: 10px; }
   pre { background: #f4f4f5; border: 1px solid #e4e4e7; border-radius: 10px; padding: 16px; overflow-x: auto; }
-  code { font-family: "JetBrains Mono", Menlo, monospace; font-size: 0.9em; background: #f4f4f5; padding: 2px 5px; border-radius: 4px; }
+  code { font-family: "JetBrains Mono", Menlo, Consolas, monospace; font-size: 0.9em; background: #f4f4f5; padding: 2px 5px; border-radius: 4px; }
   pre code { background: none; padding: 0; }
   blockquote { margin: 16px 0; padding: 12px 18px; background: #f3f4f6; border: 1px solid #e4e4e7; border-radius: 10px; color: #52525b; }
   table { width: 100%; border-collapse: collapse; margin: 16px 0; }
@@ -1018,10 +1309,287 @@ export function exportStandaloneHtml(
   .align-left { text-align: left; }
   .align-center { text-align: center; }
   .align-right { text-align: right; }
+  @media print {
+    @page { margin: 16mm; }
+    body { max-width: none; margin: 0; padding: 0; background: #ffffff; }
+    pre, blockquote, table, img { break-inside: avoid; }
+  }
 </style>
 </head>
 <body>
 ${bodyHtml}
 </body>
 </html>`;
+}
+
+export interface PreviewBlockMatch {
+  blockId: string;
+}
+
+export function findPreviewBlockMatches(
+  markdown: string,
+  query: string,
+  caseSensitive: boolean = false
+): PreviewBlockMatch[] {
+  if (!query) return [];
+  const blocks = parseMarkdownBlocks(markdown);
+  const out: PreviewBlockMatch[] = [];
+
+  const pushMatchesForText = (blockId: string, text: string) => {
+    const hits = findTextMatches(text, query, { caseSensitive });
+    for (let i = 0; i < hits.length; i++) {
+      out.push({ blockId });
+    }
+  };
+
+  const scanTokens = (blockId: string, tokens: InlineToken[]) => {
+    for (const tok of tokens) {
+      if (tok.type === 'text' || tok.type === 'code') {
+        pushMatchesForText(blockId, tok.value);
+      } else if (
+        tok.type === 'bold' ||
+        tok.type === 'italic' ||
+        tok.type === 'strike' ||
+        tok.type === 'highlight'
+      ) {
+        scanTokens(blockId, tok.children);
+      } else if (tok.type === 'link') {
+        scanTokens(blockId, tok.label);
+      }
+    }
+  };
+
+  for (const blk of blocks) {
+    switch (blk.type) {
+      case 'heading':
+        scanTokens(blk.id, blk.tokens);
+        break;
+      case 'paragraph':
+        blk.lines.forEach((l) => scanTokens(blk.id, l));
+        break;
+      case 'code':
+        blk.codeTokens.forEach((ct) => pushMatchesForText(blk.id, ct.value));
+        break;
+      case 'blockquote':
+        blk.paragraphs.forEach((p) => scanTokens(blk.id, p));
+        break;
+      case 'list':
+        blk.items.forEach((it) => scanTokens(blk.id, it.tokens));
+        break;
+      case 'table':
+        blk.headers.forEach((h) => scanTokens(blk.id, h));
+        blk.rows.forEach((row) => row.forEach((cell) => scanTokens(blk.id, cell)));
+        break;
+      case 'frontmatter':
+        blk.entries.forEach((entry) => {
+          pushMatchesForText(blk.id, entry.key);
+          pushMatchesForText(blk.id, entry.value);
+        });
+        break;
+    }
+  }
+
+  return out;
+}
+
+export function appendTableRow(
+  markdown: string,
+  startLine: number,
+  endLine: number
+): string {
+  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  if (startLine < 0 || endLine >= lines.length || endLine < startLine) {
+    return markdown;
+  }
+  const colCount = Math.max(1, stripTableOuterPipes(lines[startLine]).length);
+  const newRow = `| ${Array.from({ length: colCount }, () => '  ').join(' | ')} |`;
+  lines.splice(endLine + 1, 0, newRow);
+  return lines.join('\n');
+}
+
+export function appendTableColumn(
+  markdown: string,
+  startLine: number,
+  endLine: number
+): string {
+  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  if (startLine < 0 || endLine >= lines.length || endLine <= startLine) {
+    return markdown;
+  }
+  for (let idx = startLine; idx <= endLine; idx++) {
+    const trimmed = lines[idx].trim();
+    const base = trimmed.endsWith('|') ? trimmed : `${trimmed}|`;
+    if (idx === startLine) {
+      lines[idx] = `${base} 新列 |`;
+    } else if (idx === startLine + 1) {
+      lines[idx] = `${base} :--- |`;
+    } else {
+      lines[idx] = `${base}   |`;
+    }
+  }
+  return lines.join('\n');
+}
+
+export function navigateTableCell(
+  text: string,
+  cursorOffset: number,
+  backward: boolean
+): { selectionStart: number; selectionEnd: number } | null {
+  const lineStart = text.lastIndexOf('\n', Math.max(0, cursorOffset - 1)) + 1;
+  const nextNl = text.indexOf('\n', cursorOffset);
+  const lineEnd = nextNl === -1 ? text.length : nextNl;
+  const line = text.slice(lineStart, lineEnd);
+
+  if (!line.trim().startsWith('|') || !line.includes('|', 1)) {
+    return null;
+  }
+
+  // Find cell boundaries [innerStart, innerEnd] between pipes
+  const pipeIndices: number[] = [];
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === '|') pipeIndices.push(i);
+  }
+  if (pipeIndices.length < 2) return null;
+
+  const cells: Array<{ start: number; end: number }> = [];
+  for (let p = 0; p < pipeIndices.length - 1; p++) {
+    const rawStart = pipeIndices[p] + 1;
+    const rawEnd = pipeIndices[p + 1];
+    const slice = line.slice(rawStart, rawEnd);
+    const leadWs = slice.match(/^\s*/)?.[0].length ?? 0;
+    const trailWs = slice.match(/\s*$/)?.[0].length ?? 0;
+    const innerStart = lineStart + Math.min(rawEnd, rawStart + leadWs);
+    const innerEnd = lineStart + Math.max(rawStart + leadWs, rawEnd - trailWs);
+    cells.push({ start: innerStart, end: innerEnd });
+  }
+  if (cells.length === 0) return null;
+
+  const relCol = cursorOffset - lineStart;
+  let curCellIdx = cells.findIndex(
+    (c) => cursorOffset >= c.start - 1 && cursorOffset <= c.end + 1
+  );
+  if (curCellIdx === -1) {
+    curCellIdx = pipeIndices.findIndex((p, idx) => idx > 0 && relCol <= p) - 1;
+    if (curCellIdx < 0) curCellIdx = 0;
+  }
+
+  const targetIdx = curCellIdx + (backward ? -1 : 1);
+  if (targetIdx >= 0 && targetIdx < cells.length) {
+    return { selectionStart: cells[targetIdx].start, selectionEnd: cells[targetIdx].end };
+  }
+
+  // Jump across table rows when at start/end of row
+  if (!backward && nextNl !== -1) {
+    const nextLineEndIdx = text.indexOf('\n', nextNl + 1);
+    const nextLine = text.slice(
+      nextNl + 1,
+      nextLineEndIdx === -1 ? text.length : nextLineEndIdx
+    );
+    if (nextLine.trim().startsWith('|')) {
+      if (isTableSeparatorLine(nextLine)) {
+        const afterSepNl = text.indexOf('\n', nextNl + 1);
+        if (afterSepNl !== -1) {
+          return navigateTableCell(text, afterSepNl + 2, false);
+        }
+      } else {
+        return navigateTableCell(text, nextNl + 2, false);
+      }
+    }
+  }
+  if (backward && lineStart > 0) {
+    const prevLineEnd = lineStart - 1;
+    const prevLineStart = text.lastIndexOf('\n', Math.max(0, prevLineEnd - 1)) + 1;
+    const prevLine = text.slice(prevLineStart, prevLineEnd);
+    if (prevLine.trim().startsWith('|')) {
+      if (isTableSeparatorLine(prevLine) && prevLineStart > 0) {
+        return navigateTableCell(text, prevLineStart - 1, true);
+      }
+      return navigateTableCell(text, prevLineEnd - 1, true);
+    }
+  }
+
+  return null;
+}
+
+export function isRelativeMarkdownHref(href: string): boolean {
+  const trimmed = href.trim();
+  if (!trimmed || trimmed.startsWith('#')) return false;
+  if (/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(trimmed)) return false;
+  const clean = trimmed.split(/[?#]/)[0];
+  return /\.(md|markdown|txt)$/i.test(clean);
+}
+
+export function deriveDocumentFileStem(title: string, content: string): string {
+  const cleanTitle = title.trim();
+  const isGenericTitle =
+    !cleanTitle ||
+    cleanTitle === '无标题' ||
+    /^新文稿(?:\s+\d+)?$/.test(cleanTitle);
+
+  let candidate = cleanTitle;
+  if (isGenericTitle) {
+    const headings = extractHeadings(content);
+    const firstHeading = headings.find((h) => {
+      const t = h.text.trim();
+      return t && t !== '无标题' && !/^新文稿(?:\s+\d+)?$/.test(t);
+    });
+    if (firstHeading) {
+      candidate = firstHeading.text.trim();
+    }
+  }
+
+  const sanitized = candidate
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+    .replace(/\.+$/, '')
+    .trim()
+    .slice(0, 60);
+
+  return sanitized || '新文稿';
+}
+
+export function resolveRelativeMarkdownPath(
+  baseFilePath: string,
+  href: string
+): string | null {
+  const trimmedBase = baseFilePath.trim();
+  if (!trimmedBase) return null;
+  const cleanHref = decodeURIComponent(href.trim().split(/[?#]/)[0]);
+  if (!cleanHref) return null;
+
+  const isWin = trimmedBase.includes('\\') || /^[a-zA-Z]:/.test(trimmedBase);
+  const sep = isWin ? '\\' : '/';
+  const normBase = trimmedBase.replace(/\\/g, '/');
+  const lastSlash = normBase.lastIndexOf('/');
+  const baseDir = lastSlash >= 0 ? normBase.slice(0, lastSlash) : '';
+
+  const combined = cleanHref.startsWith('/')
+    ? cleanHref
+    : baseDir
+      ? `${baseDir}/${cleanHref}`
+      : cleanHref;
+
+  const parts = combined.split('/');
+  const stack: string[] = [];
+  let drivePrefix = '';
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (i === 0 && /^[a-zA-Z]:$/.test(p)) {
+      drivePrefix = p;
+      continue;
+    }
+    if (!p || p === '.') continue;
+    if (p === '..') {
+      if (stack.length > 0 && stack[stack.length - 1] !== '..') {
+        stack.pop();
+      }
+      continue;
+    }
+    stack.push(p);
+  }
+
+  if (drivePrefix) {
+    return `${drivePrefix}${sep}${stack.join(sep)}`;
+  }
+  const leading = combined.startsWith('/') ? '/' : '';
+  return `${leading}${stack.join(sep)}`;
 }

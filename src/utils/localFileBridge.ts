@@ -1,11 +1,15 @@
 import type { MarkdownDocument } from '../types/editor';
 import {
+  clearBrowserDefaultDocDirHandle,
   clearBrowserImageDirHandle,
+  loadBrowserDefaultDocDirHandle,
   loadBrowserImageDirHandle,
+  saveBrowserDefaultDocDirHandle,
   saveBrowserImageDirHandle,
   saveImageAssetToDb,
   type CompressedImageResult,
 } from './imageStore';
+import { deriveDocumentFileStem } from './markdown';
 
 interface TauriInvokeGlobal {
   core?: {
@@ -92,6 +96,7 @@ type BrowserPickerWindow = Window & {
 
 const browserDocFileHandles = new Map<string, BrowserFileHandleLike>();
 let cachedBrowserImageDirHandle: BrowserDirectoryHandleLike | null = null;
+let cachedBrowserDefaultDocDirHandle: BrowserDirectoryHandleLike | null = null;
 
 function getTauriInvoke(): (<T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>) | null {
   if (typeof window === 'undefined') return null;
@@ -159,6 +164,51 @@ export async function clearCustomImageDirectory(): Promise<void> {
   if (!isTauriNativeClient()) {
     await clearBrowserImageDirHandle();
   }
+}
+
+export async function hydrateBrowserDefaultDocDirHandle(): Promise<string | null> {
+  if (isTauriNativeClient()) return null;
+  const stored = (await loadBrowserDefaultDocDirHandle()) as BrowserDirectoryHandleLike | null;
+  if (stored && typeof stored.getFileHandle === 'function') {
+    cachedBrowserDefaultDocDirHandle = stored;
+    return stored.name || '已选择默认文稿目录';
+  }
+  return null;
+}
+
+export async function clearDefaultDocDirectory(): Promise<void> {
+  cachedBrowserDefaultDocDirHandle = null;
+  if (!isTauriNativeClient()) {
+    await clearBrowserDefaultDocDirHandle();
+  }
+}
+
+export async function pickDefaultDocDirectory(
+  currentDir?: string
+): Promise<string | null> {
+  const invoke = getTauriInvoke();
+  if (invoke) {
+    const selected = await invoke<string | null>('pick_image_directory', {
+      defaultDir: currentDir || null,
+    });
+    return selected || null;
+  }
+
+  const win = window as BrowserPickerWindow;
+  if (typeof win.showDirectoryPicker === 'function') {
+    try {
+      const dirHandle = await win.showDirectoryPicker({ mode: 'readwrite' });
+      cachedBrowserDefaultDocDirHandle = dirHandle;
+      await saveBrowserDefaultDocDirHandle(dirHandle);
+      return dirHandle.name || '默认文稿目录';
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        return null;
+      }
+      throw err;
+    }
+  }
+  return null;
 }
 
 export async function pickCustomImageDirectory(
@@ -324,10 +374,17 @@ async function materializePendingAssetImagesForDesktop(
   return { nextContent, migratedPreviewMap };
 }
 
+function joinDirPath(dir: string, fileName: string): string {
+  const trimmed = dir.trim().replace(/[\\/]+$/, '');
+  const sep = trimmed.includes('\\') || /^[a-zA-Z]:/.test(trimmed) ? '\\' : '/';
+  return `${trimmed}${sep}${fileName}`;
+}
+
 export async function saveMarkdownDocumentToLocal(
   doc: MarkdownDocument,
   options: {
     forceSaveAs?: boolean;
+    defaultDocDir?: string;
     customImageDir: string;
     imageAssets: Record<string, string>;
     onDownloadFallback: (filename: string, content: string) => void;
@@ -343,6 +400,26 @@ export async function saveMarkdownDocumentToLocal(
     let targetName = doc.title;
     let finalContent = doc.content;
     let migratedPreviewMap: Record<string, string> = {};
+
+    if (!targetPath && !options.forceSaveAs && options.defaultDocDir?.trim()) {
+      const dir = options.defaultDocDir.trim();
+      const baseStem = deriveDocumentFileStem(doc.title, doc.content);
+      let candidateStem = baseStem;
+      let candidatePath = joinDirPath(dir, `${candidateStem}.md`);
+
+      for (let idx = 1; idx <= 99; idx++) {
+        try {
+          await invoke<string>('read_local_text_file', { path: candidatePath });
+          candidateStem = `${baseStem}-${idx}`;
+          candidatePath = joinDirPath(dir, `${candidateStem}.md`);
+        } catch {
+          break;
+        }
+      }
+
+      targetPath = candidatePath;
+      targetName = candidateStem;
+    }
 
     if (targetPath) {
       const migrated = await materializePendingAssetImagesForDesktop(
@@ -372,7 +449,7 @@ export async function saveMarkdownDocumentToLocal(
 
     const picked = await invoke<TauriLocalFilePayload | null>('pick_save_markdown_file', {
       defaultName: doc.title || '新文稿',
-      defaultDir: doc.filePath || null,
+      defaultDir: doc.filePath || options.defaultDocDir || null,
       content: finalContent,
     });
 
@@ -428,6 +505,49 @@ export async function saveMarkdownDocumentToLocal(
     };
   }
 
+  if (
+    !options.forceSaveAs &&
+    options.defaultDocDir?.trim() &&
+    cachedBrowserDefaultDocDirHandle
+  ) {
+    const granted = await ensureDirectoryWritePermission(cachedBrowserDefaultDocDirHandle);
+    if (granted) {
+      const baseStem = deriveDocumentFileStem(doc.title, doc.content);
+      let candidateStem = baseStem;
+      let candidateFile = `${candidateStem}.md`;
+
+      for (let idx = 1; idx <= 99; idx++) {
+        try {
+          await cachedBrowserDefaultDocDirHandle.getFileHandle(candidateFile, {
+            create: false,
+          });
+          candidateStem = `${baseStem}-${idx}`;
+          candidateFile = `${candidateStem}.md`;
+        } catch {
+          break;
+        }
+      }
+
+      const handle = await cachedBrowserDefaultDocDirHandle.getFileHandle(candidateFile, {
+        create: true,
+      });
+      const writable = await handle.createWritable();
+      await writable.write(doc.content);
+      await writable.close();
+      browserDocFileHandles.set(doc.id, handle);
+
+      return {
+        result: {
+          saved: true,
+          path: `${cachedBrowserDefaultDocDirHandle.name}/${candidateFile}`,
+          name: candidateStem,
+          content: doc.content,
+        },
+        migratedPreviewMap: {},
+      };
+    }
+  }
+
   if (typeof win.showSaveFilePicker === 'function') {
     try {
       const safeName = (doc.title || '新文稿').replace(/[\\/:*?"<>|]/g, '_');
@@ -477,6 +597,44 @@ export async function saveMarkdownDocumentToLocal(
     },
     migratedPreviewMap: {},
   };
+}
+
+export async function exportHtmlDocumentToLocal(options: {
+  title: string;
+  htmlContent: string;
+  onDownloadFallback: (filename: string, content: string) => void;
+}): Promise<{ saved: boolean; fileName?: string }> {
+  const safeName = (options.title || '新文稿').replace(/[\\/:*?"<>|]/g, '_');
+  const suggested = /\.html?$/i.test(safeName) ? safeName : `${safeName}.html`;
+  const win = window as BrowserPickerWindow;
+
+  if (typeof win.showSaveFilePicker === 'function') {
+    try {
+      const handle = await win.showSaveFilePicker({
+        suggestedName: suggested,
+        types: [
+          {
+            description: 'HTML 网页文档',
+            accept: {
+              'text/html': ['.html', '.htm'],
+            },
+          },
+        ],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(options.htmlContent);
+      await writable.close();
+      return { saved: true, fileName: handle.name || suggested };
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        return { saved: false };
+      }
+      // Fallback to browser download if picker fails in restricted WebView contexts
+    }
+  }
+
+  options.onDownloadFallback(suggested, options.htmlContent);
+  return { saved: true, fileName: suggested };
 }
 
 async function ensureDirectoryWritePermission(
@@ -797,4 +955,91 @@ export async function openWindowsDefaultApps(): Promise<void> {
   const invoke = getTauriInvoke();
   if (!invoke) return;
   await invoke('open_windows_default_apps');
+}
+
+export interface WorkspaceTreeEntry {
+  name: string;
+  relativePath: string;
+  isDir: boolean;
+  children?: WorkspaceTreeEntry[];
+  handle?: unknown;
+}
+
+const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'target']);
+
+interface DirEntryHandleLike {
+  kind: 'file' | 'directory';
+  name: string;
+  getFile?: () => Promise<File>;
+  values?: () => AsyncIterable<DirEntryHandleLike>;
+}
+
+async function scanBrowserDir(
+  dirHandle: DirEntryHandleLike,
+  prefix: string,
+  depth: number
+): Promise<WorkspaceTreeEntry[]> {
+  if (depth > 4 || typeof dirHandle.values !== 'function') return [];
+  const dirs: WorkspaceTreeEntry[] = [];
+  const files: WorkspaceTreeEntry[] = [];
+
+  for await (const entry of dirHandle.values()) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.kind === 'directory') {
+      if (IGNORED_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
+      const children = await scanBrowserDir(entry, rel, depth + 1);
+      if (children.length > 0) {
+        dirs.push({ name: entry.name, relativePath: rel, isDir: true, children });
+      }
+    } else if (/\.(md|markdown|txt)$/i.test(entry.name)) {
+      files.push({
+        name: entry.name,
+        relativePath: rel,
+        isDir: false,
+        handle: entry,
+      });
+    }
+  }
+
+  dirs.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+  files.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+  return [...dirs, ...files];
+}
+
+export async function pickWorkspaceMarkdownFolder(): Promise<{
+  folderName: string;
+  entries: WorkspaceTreeEntry[];
+} | null> {
+  if (typeof window === 'undefined') return null;
+  const win = window as BrowserPickerWindow;
+  if (typeof win.showDirectoryPicker !== 'function') {
+    throw new Error('当前环境不支持直接浏览文件夹，请使用「打开本地」选择文稿');
+  }
+  try {
+    const dirHandle = (await win.showDirectoryPicker({
+      mode: 'readwrite',
+    })) as unknown as DirEntryHandleLike;
+    const entries = await scanBrowserDir(dirHandle, '', 0);
+    return { folderName: dirHandle.name || '工作区', entries };
+  } catch (err) {
+    if ((err as { name?: string })?.name === 'AbortError') {
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function openWorkspaceFileHandle(
+  handle: unknown
+): Promise<OpenedLocalFile | null> {
+  const fileHandle = handle as FileSystemFileHandle | undefined;
+  if (!fileHandle || typeof fileHandle.getFile !== 'function') return null;
+  const file = await fileHandle.getFile();
+  const content = await file.text();
+  return {
+    path: fileHandle.name || file.name,
+    name: file.name.replace(/\.(md|markdown|txt)$/i, '') || '无标题',
+    content,
+    browserHandle: fileHandle,
+  };
 }

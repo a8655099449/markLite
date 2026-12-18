@@ -201,4 +201,126 @@ test('local relative image paths resolve per document filePath and extractImageS
   assert.deepEqual(extractImageSources(md), ['images/pic.png', 'D:/Custom/b.webp']);
 });
 
+test('findTextMatches, replaceTextMatch, and replaceAllTextMatches handle case sensitivity and empty queries', async () => {
+  const { findTextMatches, replaceAllTextMatches, replaceTextMatch } = await import('./markdown');
+  const src = 'MarkLite is lite and MARKLITE works.';
+
+  const insensitive = findTextMatches(src, 'marklite');
+  assert.equal(insensitive.length, 2);
+  assert.deepEqual(insensitive[0], { start: 0, end: 8 });
+  assert.deepEqual(insensitive[1], { start: 21, end: 29 });
+
+  const sensitive = findTextMatches(src, 'MarkLite', { caseSensitive: true });
+  assert.equal(sensitive.length, 1);
+  assert.deepEqual(sensitive[0], { start: 0, end: 8 });
+
+  assert.deepEqual(findTextMatches(src, ''), []);
+
+  const one = replaceTextMatch(src, insensitive[0], 'Editor');
+  assert.equal(one.value, 'Editor is lite and MARKLITE works.');
+  assert.equal(one.selectionStart, 6);
+
+  const all = replaceAllTextMatches(src, 'marklite', 'ML', { caseSensitive: false });
+  assert.equal(all.count, 2);
+  assert.equal(all.value, 'ML is lite and ML works.');
+});
+
+test('indentLines indents and outdents single and multi-line selections cleanly', async () => {
+  const { indentLines } = await import('./markdown');
+
+  const single = indentLines('hello', 2, 2, false);
+  assert.equal(single.value, 'he  llo');
+  assert.equal(single.selectionStart, 4);
+
+  const doc = '- item 1\n- item 2\n- item 3';
+  const indented = indentLines(doc, 2, 14, false);
+  assert.equal(indented.value, '  - item 1\n  - item 2\n- item 3');
+
+  const outdented = indentLines(indented.value, indented.selectionStart, indented.selectionEnd, true);
+  assert.equal(outdented.value, doc);
+});
+
+test('exportRichTextHtml renders safe semantic HTML with inline formatting', async () => {
+  const { exportRichTextHtml } = await import('./markdown');
+  const html = exportRichTextHtml('# 标题\n\n> 引用\n\n| A | B |\n| :--- | ---: |\n| 1 | [x](javascript:alert(1)) |');
+  assert.ok(html.includes('<h1>标题</h1>'));
+  assert.ok(html.includes('<blockquote'));
+  assert.ok(html.includes('<table'));
+  assert.ok(!html.includes('javascript:'));
+});
+
+test('YAML frontmatter parses at document start and omits raw YAML in exported HTML', async () => {
+  const md = '---\ntitle: 测试文档\ntags: demo\n---\n\n# 正文标题';
+  const blocks = parseMarkdownBlocks(md);
+  assert.equal(blocks[0]?.type, 'frontmatter');
+  if (blocks[0]?.type === 'frontmatter') {
+    assert.deepEqual(blocks[0].entries, [
+      { key: 'title', value: '测试文档' },
+      { key: 'tags', value: 'demo' },
+    ]);
+  }
+  assert.equal(blocks[1]?.type, 'heading');
+
+  const html = exportStandaloneHtml('测试', md);
+  assert.ok(html.includes('正文标题'));
+  assert.ok(!html.includes('tags: demo'));
+});
+
+test('buildListTree nests mixed ordered and unordered lists cleanly', async () => {
+  const { buildListTree } = await import('./markdown');
+  const md = '- 外层无序\n  1. 内层有序A\n  2. 内层有序B\n- 外层第二';
+  const blocks = parseMarkdownBlocks(md);
+  assert.equal(blocks[0]?.type, 'list');
+  if (blocks[0]?.type === 'list') {
+    const tree = buildListTree(blocks[0].items);
+    assert.equal(tree.length, 1);
+    assert.equal(tree[0].ordered, false);
+    assert.equal(tree[0].nodes.length, 2);
+    assert.equal(tree[0].nodes[0].children.length, 1);
+    assert.equal(tree[0].nodes[0].children[0].ordered, true);
+    assert.equal(tree[0].nodes[0].children[0].nodes.length, 2);
+  }
+});
+
+test('table row/col helpers and cell Tab navigation work accurately', async () => {
+  const { appendTableColumn, appendTableRow, navigateTableCell } = await import('./markdown');
+  const tbl = '| A | B |\n| :--- | :--- |\n| 1 | 2 |';
+
+  const withRow = appendTableRow(tbl, 0, 2);
+  assert.equal(withRow.split('\n').length, 4);
+
+  const withCol = appendTableColumn(tbl, 0, 2);
+  assert.ok(withCol.includes('| A | B | 新列 |'));
+
+  const jump = navigateTableCell(tbl, 2, false);
+  assert.ok(jump !== null);
+  if (jump) {
+    assert.equal(tbl.slice(jump.selectionStart, jump.selectionEnd), 'B');
+  }
+});
+
+test('resolveRelativeMarkdownPath handles Windows and POSIX relative paths', async () => {
+  const { isRelativeMarkdownHref, resolveRelativeMarkdownPath } = await import('./markdown');
+  assert.equal(isRelativeMarkdownHref('./next.md'), true);
+  assert.equal(isRelativeMarkdownHref('https://example.com/a.md'), false);
+  assert.equal(isRelativeMarkdownHref('#heading'), false);
+
+  assert.equal(
+    resolveRelativeMarkdownPath('D:\\Notes\\guide\\intro.md', '../chapter2.md'),
+    'D:\\Notes\\chapter2.md'
+  );
+  assert.equal(
+    resolveRelativeMarkdownPath('/home/user/docs/a.md', './sub/b.md'),
+    '/home/user/docs/sub/b.md'
+  );
+});
+
+test('deriveDocumentFileStem prefers first meaningful heading for untitled drafts', async () => {
+  const { deriveDocumentFileStem } = await import('./markdown');
+  assert.equal(deriveDocumentFileStem('新文稿', '# 项目周报: Q4/总结\n\n内容'), '项目周报_ Q4_总结');
+  assert.equal(deriveDocumentFileStem('自定义名称', '# 其他标题\n\n内容'), '自定义名称');
+  assert.equal(deriveDocumentFileStem('新文稿 2', '# 新文稿 2\n\n正文'), '新文稿 2');
+});
+
+
 

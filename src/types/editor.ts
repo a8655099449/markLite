@@ -8,14 +8,25 @@ export type CanvasWidthMode = 'narrow' | 'standard' | 'wide';
 
 export type EngineChannel = 'lite' | 'compat';
 
+export type SaveMode = 'auto' | 'blur' | 'manual';
+
 export interface EditorSettings {
   proseFont: ProseFontMode;
   canvasWidth: CanvasWidthMode;
   showWordCount: boolean;
+  typewriterScroll?: boolean;
+  saveMode?: SaveMode;
+  defaultDocDir?: string;
   preferredEngine: EngineChannel;
   githubRepo: string;
   autoCheckUpdates: boolean;
   customImageDir: string;
+}
+
+export interface RecentFileEntry {
+  title: string;
+  filePath: string;
+  openedAt: number;
 }
 
 export interface ThemeConfig {
@@ -69,7 +80,20 @@ export interface ListItemNode {
 
 export type TableAlign = 'left' | 'center' | 'right';
 
+export interface FrontmatterEntry {
+  key: string;
+  value: string;
+}
+
 export type ParsedBlock =
+  | {
+      id: string;
+      type: 'frontmatter';
+      entries: FrontmatterEntry[];
+      raw: string;
+      startLine: number;
+      endLine: number;
+    }
   | {
       id: string;
       type: 'heading';
