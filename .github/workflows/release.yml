@@ -1,15 +1,19 @@
-name: Build & Publish Desktop Lite Releases
+name: Build & Auto-Publish Desktop Lite Releases
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.gitignore'
   workflow_dispatch:
     inputs:
-      tag_name:
-        description: '发布的版本号标签（例如 v0.4.0）'
+      version_override:
+        description: '版本号（填 auto 则按逢 10 进 1 自动递增；也可手动指定如 v1.0.0）'
         required: true
-        default: 'v0.4.0'
+        default: 'auto'
       platforms:
         description: '构建平台（Windows + macOS 双端或单端）'
         required: true
@@ -29,15 +33,43 @@ on:
           - dual
           - compat
 
+# 同一分支连续推送按顺序排队，避免并发争抢同一个自动版本号
+concurrency:
+  group: marklite-release-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
 jobs:
   prepare:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (!contains(github.event.head_commit.message, '[skip release]') &&
+       !contains(github.event.head_commit.message, '[skip ci]'))
     runs-on: ubuntu-latest
     outputs:
+      version: ${{ steps.calc_ver.outputs.version }}
+      tag: ${{ steps.calc_ver.outputs.tag }}
+      previous_tag: ${{ steps.calc_ver.outputs.previous_tag }}
       matrix: ${{ steps.set_matrix.outputs.matrix }}
     steps:
+      - name: Checkout repository with full tags
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Calculate next release version (Base-10 rollover)
+        id: calc_ver
+        run: |
+          OVERRIDE="${{ github.event.inputs.version_override || 'auto' }}"
+          node scripts/bump-version.mjs --from-git-tags --override="$OVERRIDE" --dry-run --github-output
+
       - name: Compute target OS matrix
         id: set_matrix
         run: |
@@ -69,6 +101,11 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Sync computed release version into project files
+        shell: bash
+        run: |
+          node scripts/bump-version.mjs --override="${{ needs.prepare.outputs.version }}" --write
+
       - name: Setup Rust stable toolchain (for < 2MB Lite Engine)
         if: (github.event.inputs.engine_mode || 'lite') != 'compat'
         uses: dtolnay/rust-toolchain@stable
@@ -90,7 +127,7 @@ jobs:
           /tmp/dmgvenv/bin/pip install --quiet --upgrade pip dmgbuild
           echo "/tmp/dmgvenv/bin" >> "$GITHUB_PATH"
 
-      - name: Build Desktop Packages (${{ matrix.platform }} Lite)
+      - name: Build Desktop Packages (${{ matrix.platform }} Lite v${{ needs.prepare.outputs.version }})
         shell: bash
         env:
           VITE_GITHUB_REPO: ${{ github.repository }}
@@ -117,18 +154,22 @@ jobs:
           path: release/*
 
   publish-release:
-    needs: build-desktop
-    if: always() && !cancelled()
+    needs: [prepare, build-desktop]
+    if: needs.prepare.result == 'success' && needs.build-desktop.result == 'success'
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository for release notes
+      - name: Checkout repository with full history
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
 
       - name: Download all platform artifacts
         uses: actions/download-artifact@v4
-        continue-on-error: true
         with:
           path: collected-releases
           merge-multiple: true
@@ -139,7 +180,7 @@ jobs:
           mkdir -p collected-releases
           cd collected-releases
           rm -f MarkLite_*_portable.html
-          COUNT=$(ls -1 2>/dev/null | wc -l | tr -d ' ')
+          COUNT=$(find . -maxdepth 1 -type f | wc -l | tr -d ' ')
           echo "count=$COUNT" >> "$GITHUB_OUTPUT"
           if [ "$COUNT" -gt 0 ]; then
             for f in *; do
@@ -150,7 +191,8 @@ jobs:
 
       - name: Compose release notes body
         env:
-          TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag_name }}
+          TAG_NAME: ${{ needs.prepare.outputs.tag }}
+          PREV_TAG: ${{ needs.prepare.outputs.previous_tag }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
         run: |
@@ -158,18 +200,25 @@ jobs:
           if [ -f "$NOTES_FILE" ]; then
             cat "$NOTES_FILE" > release-body.md
           else
-            cat << 'EOF' > release-body.md
-          ### 本次更新内容
-
-          - 常规构建与体验优化，详见仓库 [CHANGELOG.md](https://github.com/${REPO}/blob/main/CHANGELOG.md)。
-          EOF
-            sed -i "s|\${REPO}|${REPO}|g" release-body.md
+            echo "### 本次更新内容（${TAG_NAME}）" > release-body.md
+            echo "" >> release-body.md
+            if [ -n "$PREV_TAG" ]; then
+              COMMITS=$(git log "${PREV_TAG}..HEAD" --no-merges --pretty=format:"- %s (%h)" | grep -v '\[skip ci\]' || true)
+            else
+              COMMITS=$(git log -n 15 --no-merges --pretty=format:"- %s (%h)" | grep -v '\[skip ci\]' || true)
+            fi
+            if [ -n "$COMMITS" ]; then
+              printf '%s\n' "$COMMITS" >> release-body.md
+            else
+              echo "- 常规构建与体验优化，详见仓库 [CHANGELOG.md](https://github.com/${REPO}/blob/main/CHANGELOG.md)。" >> release-body.md
+            fi
           fi
+
           cat << EOF >> release-body.md
 
           ### macOS 极简安装方式（免费开源版免弹窗指南）
           因开源项目未付费购买 Apple 公证（\$99/年），从浏览器直接下载 \`.dmg\` 可能会被 macOS 安全机制拦截。推荐两种最简单的打开方式：
-          - **方式一（推荐 · 终端一行全自动安装，免拖拽免弹窗）**：打开 Mac「终端（Terminal）」，复制粘贴运行：
+          - **方式一（推荐 · 终端一行全自动安装，免拖拽免弹窗、自动清理临时 DMG）**：打开 Mac「终端（Terminal）」，复制粘贴运行：
             \`\`\`bash
             curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install-mac.sh | bash
             \`\`\`
@@ -191,8 +240,22 @@ jobs:
         if: steps.check_files.outputs.count != '0'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag_name }}
-          name: MarkLite ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag_name }}
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: MarkLite ${{ needs.prepare.outputs.tag }}
           target_commitish: ${{ github.sha }}
           body_path: release-body.md
           files: collected-releases/*
+
+      - name: Sync released version back to main branch ([skip ci])
+        if: steps.check_files.outputs.count != '0' && github.ref == 'refs/heads/main'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+          node scripts/bump-version.mjs --override="${{ needs.prepare.outputs.version }}" --write
+          if ! git diff --quiet; then
+            git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src/constants/version.ts
+            git commit -m "chore(release): 同步版本号至 ${{ needs.prepare.outputs.tag }} [skip ci]"
+            git push origin HEAD:main || true
+          fi
