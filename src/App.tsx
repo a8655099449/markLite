@@ -116,7 +116,7 @@ import {
 import { uploadImageToHost } from './utils/imageHost';
 import { recordDocumentSnapshot } from './utils/localHistory';
 import { exportWeChatHtml } from './utils/wechatExport';
-import { extractPdfContent } from './utils/pdfReader';
+import { extractPdfContent, setPdfRuntimeRepoHint } from './utils/pdfReader';
 import {
   calculateStats,
   exportRichTextHtml,
@@ -440,6 +440,10 @@ export default function App() {
   const [activeOutlineLine, setActiveOutlineLine] = useState<number>(1);
   const [pdfOutlineItems, setPdfOutlineItems] = useState<OutlineNodeItem[]>([]);
   const [statsPopoverOpen, setStatsPopoverOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    setPdfRuntimeRepoHint(settings.githubRepo);
+  }, [settings.githubRepo]);
 
   const sourceEditorRef = useRef<SourceEditorHandle>(null);
   const directPreviewRef = useRef<DirectPreviewHandle>(null);

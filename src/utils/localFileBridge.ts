@@ -1720,3 +1720,51 @@ export async function saveImageBytesToLocal(params: {
   window.setTimeout(() => URL.revokeObjectURL(url), 5000);
   return { saved: true };
 }
+
+export interface PdfRuntimeStatus {
+  installed: boolean;
+  version: string;
+  dirPath: string;
+  totalBytes: number;
+}
+
+export async function getPdfRuntimeStatus(): Promise<PdfRuntimeStatus | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  try {
+    return await invoke<PdfRuntimeStatus>('get_pdf_runtime_status');
+  } catch {
+    return null;
+  }
+}
+
+export async function installPdfRuntime(
+  githubRepo?: string,
+  downloadUrl?: string
+): Promise<PdfRuntimeStatus> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    throw new Error('仅桌面客户端支持本地安装 PDF 离线扩展。');
+  }
+  return await invoke<PdfRuntimeStatus>('install_pdf_runtime', {
+    githubRepo: githubRepo || undefined,
+    downloadUrl: downloadUrl || undefined,
+  });
+}
+
+export async function readPdfRuntimeAssetBytes(
+  relPath: string
+): Promise<Uint8Array> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    throw new Error('仅桌面客户端支持读取本地 PDF 扩展资源。');
+  }
+  const b64 = await invoke<string>('read_pdf_runtime_asset', { relPath });
+  return base64ToUint8Array(b64);
+}
+
+export async function removePdfRuntime(): Promise<PdfRuntimeStatus | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  return await invoke<PdfRuntimeStatus>('remove_pdf_runtime');
+}

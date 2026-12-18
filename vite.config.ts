@@ -6,22 +6,15 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   const pdfJsRoot = path.resolve(import.meta.dirname, 'node_modules/pdfjs-dist');
-  const pdfWasmFiles = [
-    'jbig2.wasm',
-    'jbig2_nowasm_fallback.js',
-    'openjpeg.wasm',
-    'openjpeg_nowasm_fallback.js',
-    'qcms_bg.wasm',
-  ];
 
   return {
     base: process.env.DESKTOP_BUILD === 'true' ? './' : '/',
     plugins: [
       react(),
       tailwindcss(),
-      // Serve & bundle pdf.js WASM (JBIG2/JPX/QCMS), CMap (CJK), and standard fonts
+      // Serve pdf.js assets in Vite dev mode without bundling them into production dist/
       {
-        name: 'marklite-pdfjs-assets',
+        name: 'marklite-pdfjs-dev-server',
         configureServer(server) {
           server.middlewares.use('/pdfjs/', (req, res, next) => {
             const relUrl = (req.url || '').split('?')[0].replace(/^\/+/, '');
@@ -39,31 +32,6 @@ export default defineConfig(() => {
             }
             fs.createReadStream(fullPath).pipe(res);
           });
-        },
-        closeBundle(error?: Error): void {
-          if (error) return;
-          const distDir = path.resolve(import.meta.dirname, 'dist');
-          if (!fs.existsSync(distDir) || !fs.existsSync(pdfJsRoot)) return;
-
-          const wasmSrcDir = path.join(pdfJsRoot, 'wasm');
-          const wasmDstDir = path.join(distDir, 'pdfjs', 'wasm');
-          if (fs.existsSync(wasmSrcDir)) {
-            fs.mkdirSync(wasmDstDir, { recursive: true });
-            for (const file of pdfWasmFiles) {
-              const src = path.join(wasmSrcDir, file);
-              if (fs.existsSync(src)) {
-                fs.copyFileSync(src, path.join(wasmDstDir, file));
-              }
-            }
-          }
-
-          for (const sub of ['cmaps', 'standard_fonts']) {
-            const src = path.join(pdfJsRoot, sub);
-            const dst = path.join(distDir, 'pdfjs', sub);
-            if (fs.existsSync(src)) {
-              fs.cpSync(src, dst, { recursive: true, force: true });
-            }
-          }
         },
       },
       // Copies src/assets into dist/ so root-relative URLs like

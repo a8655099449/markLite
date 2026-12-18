@@ -29,6 +29,7 @@ import {
   extractPdfContent,
   getPdfJs,
   openPdfDocument,
+  subscribePdfRuntimeState,
   type PdfDocumentProxy,
 } from '../utils/pdfReader';
 import { FileTypeIcon } from './FileTypeIcon';
@@ -316,6 +317,8 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
     const [scale, setScale] = useState(1.25);
     const [rotation, setRotation] = useState(0);
     const [loading, setLoading] = useState(true);
+    const [runtimeStatusMsg, setRuntimeStatusMsg] = useState<string | null>(null);
+    const [reloadSeed, setReloadSeed] = useState(0);
     const [extracting, setExtracting] = useState(false);
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -329,6 +332,10 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       width: 595,
       height: 842,
     });
+
+    useEffect(() => {
+      return subscribePdfRuntimeState(setRuntimeStatusMsg);
+    }, []);
 
     useEffect(() => {
       let disposed = false;
@@ -402,7 +409,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
           void loadedDoc.loadingTask.destroy();
         }
       };
-    }, [docId]);
+    }, [docId, reloadSeed]);
 
     // Lazily index PDF page text only when user opens in-PDF search
     useEffect(() => {
@@ -798,13 +805,20 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         >
           {loading && (
             <div className="py-20 text-center text-xs text-ink-muted">
-              正在解析 PDF 页面...
+              {runtimeStatusMsg || '正在解析 PDF 页面...'}
             </div>
           )}
           {!loading && errorMsg && (
-            <div className="max-w-md mx-auto my-16 p-5 rounded-xl border border-hairline bg-surface text-center space-y-2">
+            <div className="max-w-md mx-auto my-16 p-5 rounded-xl border border-hairline bg-surface text-center space-y-3">
               <p className="text-sm font-medium text-ink">无法读取该 PDF 文档</p>
               <p className="text-xs text-ink-muted leading-relaxed">{errorMsg}</p>
+              <button
+                type="button"
+                onClick={() => setReloadSeed((s) => s + 1)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-accent-fg text-xs font-medium hover:opacity-90 transition-opacity cursor-pointer"
+              >
+                重试加载
+              </button>
             </div>
           )}
           {!loading &&

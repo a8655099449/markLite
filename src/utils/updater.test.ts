@@ -54,6 +54,11 @@ test('selectMatchingReleaseAsset matches Lite (<2MB) vs Compat (Electron) instal
       browserDownloadUrl: 'https://github.com/demo/marklite/releases/download/v0.2.0/SHA256SUMS.txt',
     },
     {
+      name: 'MarkLite_pdf_runtime.zip',
+      size: 2048000,
+      browserDownloadUrl: 'https://github.com/demo/marklite/releases/download/v0.2.0/MarkLite_pdf_runtime.zip',
+    },
+    {
       name: 'MarkLite_0.2.0_x64_lite.msi',
       size: 1620000,
       browserDownloadUrl: 'https://github.com/demo/marklite/releases/download/v0.2.0/MarkLite_0.2.0_x64_lite.msi',

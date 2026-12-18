@@ -2370,10 +2370,340 @@ fn open_windows_default_apps() -> Result<(), String> {
             .map_err(|e| format!("无法打开系统默认应用设置: {e}"))?;
         Ok(())
     }
-    #[cfg(not(windows))]
+#[cfg(not(windows))]
     {
         Err("仅 Windows 支持跳转系统默认应用设置。".to_string())
     }
+}
+
+const PDF_RUNTIME_VERSION: &str = "6.5.438";
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PdfRuntimeStatus {
+    installed: bool,
+    version: String,
+    dir_path: String,
+    total_bytes: u64,
+}
+
+fn pdf_runtime_root_dir(app: &tauri::AppHandle) -> PathBuf {
+    let data_dir = app
+        .path()
+        .app_local_data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("MarkLite"));
+    data_dir
+        .join("extensions")
+        .join("pdfjs")
+        .join(PDF_RUNTIME_VERSION)
+}
+
+fn dir_total_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut sum: u64 = 0;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            sum = sum.saturating_add(dir_total_bytes(&p));
+        } else if let Ok(meta) = entry.metadata() {
+            sum = sum.saturating_add(meta.len());
+        }
+    }
+    sum
+}
+
+fn copy_dir_filtered(src: &Path, dst: &Path, skip_nowasm_fallback: bool) -> Result<(), String> {
+    if !src.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(dst).map_err(|e| format!("创建目录失败: {e}"))?;
+    let entries = fs::read_dir(src).map_err(|e| format!("读取目录失败: {e}"))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".map") {
+            continue;
+        }
+        if skip_nowasm_fallback && name.contains("_nowasm_fallback") {
+            continue;
+        }
+        let target = dst.join(&name);
+        if path.is_dir() {
+            copy_dir_filtered(&path, &target, skip_nowasm_fallback)?;
+        } else if path.is_file() {
+            fs::copy(&path, &target).map_err(|e| format!("复制资源失败 ({name}): {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn is_valid_github_repo_slug(slug: &str) -> bool {
+    let trimmed = slug.trim();
+    let Some((owner, repo)) = trimmed.split_once('/') else {
+        return false;
+    };
+    if owner.is_empty() || repo.is_empty() || owner.contains('/') || repo.contains('/') {
+        return false;
+    }
+    let valid_part = |s: &str| {
+        s != "."
+            && s != ".."
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+    };
+    valid_part(owner) && valid_part(repo)
+}
+
+fn download_and_extract_pdf_archive(
+    url: &str,
+    archive_path: &Path,
+    stage_dir: &Path,
+    is_tgz: bool,
+) -> Result<(), String> {
+    let _ = fs::remove_file(archive_path);
+    let _ = fs::remove_dir_all(stage_dir);
+    fs::create_dir_all(stage_dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
+
+    #[cfg(windows)]
+    {
+        let script = if is_tgz {
+            r#"
+$ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+Invoke-WebRequest -UseBasicParsing -Uri $env:MARKLITE_PDF_URL -OutFile $env:MARKLITE_PDF_ARCHIVE -TimeoutSec 120
+& tar.exe -xzf $env:MARKLITE_PDF_ARCHIVE -C $env:MARKLITE_PDF_STAGE
+if ($LASTEXITCODE -ne 0) { throw "tar extract failed ($LASTEXITCODE)" }
+"#
+        } else {
+            r#"
+$ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+Invoke-WebRequest -UseBasicParsing -Uri $env:MARKLITE_PDF_URL -OutFile $env:MARKLITE_PDF_ARCHIVE -TimeoutSec 120
+Expand-Archive -Path $env:MARKLITE_PDF_ARCHIVE -DestinationPath $env:MARKLITE_PDF_STAGE -Force
+"#
+        };
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+            .env("MARKLITE_PDF_URL", url)
+            .env("MARKLITE_PDF_ARCHIVE", archive_path)
+            .env("MARKLITE_PDF_STAGE", stage_dir)
+            .creation_flags(CREATE_NO_WINDOW);
+        let output = cmd.output().map_err(|e| format!("调用 PowerShell 下载失败: {e}"))?;
+        if !output.status.success() {
+            let err_txt = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(if err_txt.is_empty() {
+                "下载或解压扩展包失败".to_string()
+            } else {
+                err_txt
+            });
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let dl = Command::new("curl")
+            .args(["-fsSL", "--connect-timeout", "20", "--max-time", "150", "-o"])
+            .arg(archive_path)
+            .arg(url)
+            .output()
+            .map_err(|e| format!("调用 curl 下载失败: {e}"))?;
+        if !dl.status.success() {
+            return Err(String::from_utf8_lossy(&dl.stderr).trim().to_string());
+        }
+        let ex = if is_tgz {
+            Command::new("tar")
+                .arg("-xzf")
+                .arg(archive_path)
+                .arg("-C")
+                .arg(stage_dir)
+                .output()
+        } else {
+            Command::new("unzip")
+                .args(["-oq"])
+                .arg(archive_path)
+                .arg("-d")
+                .arg(stage_dir)
+                .output()
+        }
+        .map_err(|e| format!("解压 PDF 扩展失败: {e}"))?;
+        if !ex.status.success() {
+            return Err(String::from_utf8_lossy(&ex.stderr).trim().to_string());
+        }
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+fn get_pdf_runtime_status(app: tauri::AppHandle) -> PdfRuntimeStatus {
+    let root = pdf_runtime_root_dir(&app);
+    let installed = root.join("build").join("pdf.min.mjs").is_file()
+        && root.join("build").join("pdf.worker.min.mjs").is_file();
+    let total_bytes = if installed { dir_total_bytes(&root) } else { 0 };
+    PdfRuntimeStatus {
+        installed,
+        version: PDF_RUNTIME_VERSION.to_string(),
+        dir_path: clean_display_path(&root),
+        total_bytes,
+    }
+}
+
+#[tauri::command]
+async fn install_pdf_runtime(
+    app: tauri::AppHandle,
+    github_repo: Option<String>,
+    download_url: Option<String>,
+) -> Result<PdfRuntimeStatus, String> {
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = pdf_runtime_root_dir(&app_clone);
+        if root.join("build").join("pdf.min.mjs").is_file()
+            && root.join("build").join("pdf.worker.min.mjs").is_file()
+        {
+            return Ok(PdfRuntimeStatus {
+                installed: true,
+                version: PDF_RUNTIME_VERSION.to_string(),
+                dir_path: clean_display_path(&root),
+                total_bytes: dir_total_bytes(&root),
+            });
+        }
+
+        let parent = root
+            .parent()
+            .ok_or_else(|| "无法定位本地扩展目录。".to_string())?;
+        fs::create_dir_all(parent).map_err(|e| format!("创建扩展目录失败: {e}"))?;
+
+        let mut candidates: Vec<(String, bool)> = Vec::new();
+        if let Some(custom_url) = download_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if custom_url.starts_with("https://github.com/") {
+                candidates.push((
+                    custom_url.to_string(),
+                    custom_url.ends_with(".tgz") || custom_url.ends_with(".tar.gz"),
+                ));
+            }
+        }
+        let repo_slug = github_repo
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| is_valid_github_repo_slug(s))
+            .unwrap_or("a8655099449/markLite");
+        candidates.push((
+            format!("https://github.com/{repo_slug}/releases/latest/download/MarkLite_pdf_runtime.zip"),
+            false,
+        ));
+        candidates.push((
+            format!("https://registry.npmmirror.com/pdfjs-dist/-/pdfjs-dist-{PDF_RUNTIME_VERSION}.tgz"),
+            true,
+        ));
+        candidates.push((
+            format!("https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-{PDF_RUNTIME_VERSION}.tgz"),
+            true,
+        ));
+
+        let stage_dir = parent.join(".pdfjs_stage");
+        let clean_tmp = parent.join(".pdfjs_clean_tmp");
+        let archive_zip = parent.join(".pdfjs_download.zip");
+        let archive_tgz = parent.join(".pdfjs_download.tgz");
+
+        let mut last_err = String::new();
+        let mut succeeded = false;
+
+        for (url, is_tgz) in candidates {
+            let archive_path = if is_tgz { &archive_tgz } else { &archive_zip };
+            if let Err(err) = download_and_extract_pdf_archive(&url, archive_path, &stage_dir, is_tgz) {
+                last_err = err;
+                continue;
+            }
+            let src_root = if stage_dir.join("package").is_dir() {
+                stage_dir.join("package")
+            } else {
+                stage_dir.clone()
+            };
+            let main_mjs = src_root.join("build").join("pdf.min.mjs");
+            let worker_mjs = src_root.join("build").join("pdf.worker.min.mjs");
+            if !main_mjs.is_file() || !worker_mjs.is_file() {
+                last_err = "扩展包缺少核心脚本文件 (pdf.min.mjs / pdf.worker.min.mjs)".to_string();
+                continue;
+            }
+
+            let _ = fs::remove_dir_all(&clean_tmp);
+            let clean_build = clean_tmp.join("build");
+            fs::create_dir_all(&clean_build).map_err(|e| format!("准备扩展目录失败: {e}"))?;
+            fs::copy(&main_mjs, clean_build.join("pdf.min.mjs"))
+                .map_err(|e| format!("写入 pdf.min.mjs 失败: {e}"))?;
+            fs::copy(&worker_mjs, clean_build.join("pdf.worker.min.mjs"))
+                .map_err(|e| format!("写入 pdf.worker.min.mjs 失败: {e}"))?;
+
+            copy_dir_filtered(&src_root.join("wasm"), &clean_tmp.join("wasm"), true)?;
+            copy_dir_filtered(&src_root.join("cmaps"), &clean_tmp.join("cmaps"), false)?;
+            copy_dir_filtered(&src_root.join("standard_fonts"), &clean_tmp.join("standard_fonts"), false)?;
+
+            let _ = fs::remove_dir_all(&root);
+            fs::rename(&clean_tmp, &root).map_err(|e| format!("保存 PDF 扩展失败: {e}"))?;
+            succeeded = true;
+            break;
+        }
+
+        let _ = fs::remove_dir_all(&stage_dir);
+        let _ = fs::remove_dir_all(&clean_tmp);
+        let _ = fs::remove_file(&archive_zip);
+        let _ = fs::remove_file(&archive_tgz);
+
+        if !succeeded {
+            return Err(if last_err.is_empty() {
+                "下载 PDF 阅读引擎失败，请检查网络连接后重试。".to_string()
+            } else {
+                format!("下载 PDF 阅读引擎失败：{last_err}")
+            });
+        }
+
+        Ok(PdfRuntimeStatus {
+            installed: true,
+            version: PDF_RUNTIME_VERSION.to_string(),
+            dir_path: clean_display_path(&root),
+            total_bytes: dir_total_bytes(&root),
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn read_pdf_runtime_asset(app: tauri::AppHandle, rel_path: String) -> Result<String, String> {
+    let root = pdf_runtime_root_dir(&app);
+    let cleaned = rel_path.trim().replace('\\', "/");
+    let trimmed = cleaned.trim_start_matches('/');
+    if trimmed.is_empty() {
+        return Err("资源路径不能为空。".to_string());
+    }
+    let mut target = root.clone();
+    for seg in trimmed.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err("非法的扩展资源路径。".to_string());
+        }
+        target.push(seg);
+    }
+    if !target.is_file() {
+        return Err(format!("扩展资源不存在: {trimmed}"));
+    }
+    let bytes = fs::read(&target).map_err(|e| format!("读取扩展资源失败: {e}"))?;
+    Ok(encode_base64(&bytes))
+}
+
+#[tauri::command]
+fn remove_pdf_runtime(app: tauri::AppHandle) -> Result<PdfRuntimeStatus, String> {
+    let root = pdf_runtime_root_dir(&app);
+    if root.exists() {
+        fs::remove_dir_all(&root).map_err(|e| format!("清理 PDF 扩展缓存失败: {e}"))?;
+    }
+    Ok(PdfRuntimeStatus {
+        installed: false,
+        version: PDF_RUNTIME_VERSION.to_string(),
+        dir_path: clean_display_path(&root),
+        total_bytes: 0,
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -2564,6 +2894,10 @@ fn main() {
             compress_image_lossless,
             pick_save_image_file,
             list_sibling_images,
+            get_pdf_runtime_status,
+            install_pdf_runtime,
+            read_pdf_runtime_asset,
+            remove_pdf_runtime,
         ])
         .build(tauri::generate_context!())
         .expect("error while building MarkLite Lite Engine")

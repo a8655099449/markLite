@@ -233,6 +233,7 @@ export function selectMatchingReleaseAsset(
   const installers = assets.filter(
     (a) =>
       !/\.(sig|sha256|txt|yml|yaml|json|blockmap|html)$/i.test(a.name) &&
+      !/pdf_runtime/i.test(a.name) &&
       (!a.state || a.state === 'uploaded')
   );
   if (installers.length === 0) return null;

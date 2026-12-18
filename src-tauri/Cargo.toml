@@ -1,6 +1,6 @@
 [package]
 name = "marklite"
-version = "0.3.0"
+version = "0.3.1"
 description = "MarkLite — Ultra-lightweight minimalist Markdown editor (< 2MB)"
 authors = ["MarkLite Contributors"]
 license = "MIT"
@@ -15,7 +15,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-oxipng = { version = "9", default-features = false, features = ["parallel"] }
+oxipng = { version = "9", default-features = false }
 
 # Ultra-small binary size optimization (< 1.8 MB installer)
 [profile.release]

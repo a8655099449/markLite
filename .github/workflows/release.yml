@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: '发布的版本号标签（例如 v0.3.0）'
+        description: '发布的版本号标签（例如 v0.3.1）'
         required: true
-        default: 'v0.3.0'
+        default: 'v0.3.1'
       platforms:
         description: '构建平台（Windows + macOS 双端或单端）'
         required: true
@@ -180,6 +180,7 @@ jobs:
           - \`MarkLite_*_x64_zh-CN.msi\`：Windows MSI 安装包（约 1.7 MB）
           - \`MarkLite_*_x64_portable.exe\`：Windows 免安装绿色单文件版（下载即用）
           - \`MarkLite_*_aarch64_lite.dmg\`：macOS Apple Silicon 安装镜像（内附图形引导与安装说明）
+          - \`MarkLite_pdf_runtime.zip\`：PDF 阅读按需扩展包（普通用户无需手动下载，首次打开 \`.pdf\` 时自动获取并缓存本地）
           - \`SHA256SUMS.txt\`：所有构建产物 SHA-256 完整性校验清单
 
           ### 开源透明构建与安全提示说明

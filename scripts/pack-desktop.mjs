@@ -23,6 +23,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import { zipSync } from 'fflate';
 import { ensureDesktopIcons } from './ensure-icons.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -737,6 +738,51 @@ function writeReleaseChecksums(version, engineMode, repoSlug) {
   );
 }
 
+/**
+ * Packages the trimmed PDF.js on-demand runtime archive (`release/MarkLite_pdf_runtime.zip`)
+ * so the desktop client installer remains < 2MB while downloading PDF support once on first use.
+ */
+function buildPdfRuntimeExtensionArchive() {
+  const pdfJsRoot = path.join(ROOT_DIR, 'node_modules', 'pdfjs-dist');
+  const mainMjs = path.join(pdfJsRoot, 'build', 'pdf.min.mjs');
+  const workerMjs = path.join(pdfJsRoot, 'build', 'pdf.worker.min.mjs');
+  if (!fs.existsSync(mainMjs) || !fs.existsSync(workerMjs)) {
+    logStep('WARN', '未找到 pdfjs-dist/build 脚本，跳过独立 PDF 扩展包生成。');
+    return null;
+  }
+
+  logStep('EXT', '正在打包按需 PDF 阅读扩展 (MarkLite_pdf_runtime.zip)...');
+  const zipEntries = {
+    'build/pdf.min.mjs': new Uint8Array(fs.readFileSync(mainMjs)),
+    'build/pdf.worker.min.mjs': new Uint8Array(fs.readFileSync(workerMjs)),
+  };
+
+  const addTree = (subDir, skipFallback) => {
+    const baseDir = path.join(pdfJsRoot, subDir);
+    if (!fs.existsSync(baseDir)) return;
+    for (const filePath of walkFiles(baseDir)) {
+      const name = path.basename(filePath);
+      if (name.endsWith('.map')) continue;
+      if (skipFallback && name.includes('_nowasm_fallback')) continue;
+      const rel = path
+        .relative(pdfJsRoot, filePath)
+        .replace(/\\/g, '/');
+      zipEntries[rel] = new Uint8Array(fs.readFileSync(filePath));
+    }
+  };
+
+  addTree('wasm', true);
+  addTree('cmaps', false);
+  addTree('standard_fonts', false);
+
+  const zipped = zipSync(zipEntries, { level: 9 });
+  fs.mkdirSync(RELEASE_DIR, { recursive: true });
+  const outPath = path.join(RELEASE_DIR, 'MarkLite_pdf_runtime.zip');
+  fs.writeFileSync(outPath, Buffer.from(zipped));
+  logStep('EXT', `独立 PDF 扩展包已生成: release/MarkLite_pdf_runtime.zip (${formatBytes(zipped.length)})`);
+  return outPath;
+}
+
 function runDoctor(version, repoSlug) {
   logStep('DOCTOR', `MarkLite v${version} 双引擎打包环境自检`);
   syncVersionAndRepoToConfigs(version, repoSlug);
@@ -787,6 +833,7 @@ function main() {
 
   if (opts.engine === 'lite' || opts.engine === 'dual') {
     buildLiteEngine(version);
+    buildPdfRuntimeExtensionArchive();
   }
 
   if (opts.engine === 'compat' || opts.engine === 'dual') {

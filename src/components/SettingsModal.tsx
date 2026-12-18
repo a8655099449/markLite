@@ -24,13 +24,17 @@ import type {
   ThemeId,
 } from '../types/editor';
 import {
+  getPdfRuntimeStatus,
   hasBrowserDirectoryPicker,
+  installPdfRuntime,
   isImageContextMenuRegistered,
   isMarkdownContextMenuRegistered,
   isTauriNativeClient,
   openWindowsDefaultApps,
+  removePdfRuntime,
   setImageContextMenu,
   setMarkdownContextMenu,
+  type PdfRuntimeStatus,
 } from '../utils/localFileBridge';
 import { detectClientOs, parseGitHubRepo } from '../utils/updater';
 import { BrandMark } from './BrandMark';
@@ -83,7 +87,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [imageMenuEnabled, setImageMenuEnabled] = useState(false);
   const [imageMenuBusy, setImageMenuBusy] = useState(false);
   const [integrationHint, setIntegrationHint] = useState<string | null>(null);
+  const [pdfExtStatus, setPdfExtStatus] = useState<PdfRuntimeStatus | null>(null);
+  const [pdfExtBusy, setPdfExtBusy] = useState(false);
+  const [pdfExtHint, setPdfExtHint] = useState<string | null>(null);
   const [showRepoEditor, setShowRepoEditor] = useState(false);
+
+  useEffect(() => {
+    if (!open || !isNative) return;
+    void getPdfRuntimeStatus().then(setPdfExtStatus);
+  }, [open, isNative]);
 
   useEffect(() => {
     if (!open || !isWindowsNative) return;
@@ -704,6 +716,75 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
                 {integrationHint && (
                   <p className="text-[11px] text-accent">{integrationHint}</p>
+                )}
+              </div>
+            )}
+
+            {isNative && (
+              <div className="pt-2 space-y-1.5 border-t border-hairline/60">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs text-ink-secondary">
+                      PDF 按需阅读扩展
+                    </div>
+                    <div className="text-[10px] text-ink-muted truncate">
+                      {pdfExtStatus?.installed
+                        ? `已离线安装 (v${pdfExtStatus.version} · ${(pdfExtStatus.totalBytes / (1024 * 1024)).toFixed(2)} MB)`
+                        : '默认未打包以维持 < 2MB 体积，打开 .pdf 时自动按需下载'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!pdfExtStatus?.installed ? (
+                      <button
+                        type="button"
+                        disabled={pdfExtBusy}
+                        onClick={async () => {
+                          setPdfExtBusy(true);
+                          setPdfExtHint(null);
+                          try {
+                            const next = await installPdfRuntime(activeRepoSlug);
+                            setPdfExtStatus(next);
+                            setPdfExtHint('PDF 离线阅读扩展已安装完成');
+                          } catch (err) {
+                            setPdfExtHint(
+                              err instanceof Error ? err.message : '安装 PDF 扩展失败'
+                            );
+                          } finally {
+                            setPdfExtBusy(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-[11px] text-ink-secondary hover:text-ink disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <span>{pdfExtBusy ? '下载中...' : '预安装'}</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={pdfExtBusy}
+                        onClick={async () => {
+                          setPdfExtBusy(true);
+                          setPdfExtHint(null);
+                          try {
+                            const next = await removePdfRuntime();
+                            if (next) setPdfExtStatus(next);
+                            setPdfExtHint('已清理本地 PDF 扩展缓存，需要时将重新按需获取');
+                          } catch (err) {
+                            setPdfExtHint(
+                              err instanceof Error ? err.message : '清理失败'
+                            );
+                          } finally {
+                            setPdfExtBusy(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-[11px] text-ink-secondary hover:text-ink disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <span>清理缓存</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {pdfExtHint && (
+                  <p className="text-[11px] text-accent">{pdfExtHint}</p>
                 )}
               </div>
             )}
