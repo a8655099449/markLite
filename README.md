@@ -81,3 +81,32 @@ npm run pack:dual -- --repo=a8655099449/markLite
 ## 参与贡献
 
 欢迎提交 Issue 与 Pull Request！请参阅 [CONTRIBUTING.md](./CONTRIBUTING.md) 了解架构约束与代码规范。
+
+---
+
+## Code Signing Policy
+
+Free code signing provided by SignPath.io, certificate by SignPath Foundation.
+
+### Scope of Signed Artifacts
+- **Windows Installers & Binaries** (`*_x64-setup_lite.exe`, `*_lite.msi`, `*_x64_portable.exe`) published under [GitHub Releases](https://github.com/a8655099449/markLite/releases).
+- All release artifacts are built transparently from public source code in this repository via [GitHub Actions](https://github.com/a8655099449/markLite/actions).
+
+### Team Roles & Security
+| Role | Members | Responsibilities |
+| :--- | :--- | :--- |
+| **Committers & Reviewers** | [@a8655099449](https://github.com/a8655099449) | Maintain the public source repository and review code changes before release. |
+| **Approvers** | [@a8655099449](https://github.com/a8655099449) | Review and approve signing requests for verified CI/CD release builds. |
+
+*Multi-factor authentication (MFA) is enforced on GitHub and signing accounts.*
+
+### Privacy Policy
+MarkLite is a 100% local-first offline Markdown editor. It does not collect, upload, or transmit telemetry, analytics, or user document content to any external server. Network access occurs only when the user initiates (or enables) GitHub Releases update checks against `api.github.com` / `github.com`.
+
+### Verifying Authenticity
+You can verify downloaded installers against the `SHA256SUMS.txt` manifest attached to each release, or inspect Windows Authenticode signatures once signed:
+
+```powershell
+Get-FileHash .\MarkLite_0.1.8_x64-setup_lite.exe -Algorithm SHA256
+Get-AuthenticodeSignature .\MarkLite_0.1.8_x64-setup_lite.exe | Format-List Status, SignerCertificate
+```

@@ -1,7 +1,7 @@
 import type { EngineChannel } from '../types/editor';
 
 export const APP_NAME = 'MarkLite';
-export const APP_VERSION = '0.1.7';
+export const APP_VERSION = '0.1.8';
 export const OPEN_SOURCE_LICENSE = 'MIT';
 
 /**

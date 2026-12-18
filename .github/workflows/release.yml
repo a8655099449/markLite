@@ -1,4 +1,4 @@
-name: Build & Publish Windows Lite Release
+name: Build & Publish Desktop Lite Releases
 
 on:
   push:
@@ -7,9 +7,18 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: '发布的版本号标签（例如 v0.1.7）'
+        description: '发布的版本号标签（例如 v0.1.8）'
         required: true
-        default: 'v0.1.7'
+        default: 'v0.1.8'
+      platforms:
+        description: '构建平台（Windows + macOS 双端或单端）'
+        required: true
+        default: 'windows-and-macos'
+        type: choice
+        options:
+          - windows-and-macos
+          - windows-only
+          - macos-only
       engine_mode:
         description: '打包引擎模式 (默认仅 lite <2MB 轻量包)'
         required: true
@@ -24,13 +33,30 @@ permissions:
   contents: write
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set_matrix.outputs.matrix }}
+    steps:
+      - name: Compute target OS matrix
+        id: set_matrix
+        run: |
+          PLATFORMS="${{ github.event.inputs.platforms || 'windows-and-macos' }}"
+          if [ "$PLATFORMS" = "windows-only" ]; then
+            echo 'matrix=[{"os":"windows-latest","platform":"windows"}]' >> "$GITHUB_OUTPUT"
+          elif [ "$PLATFORMS" = "macos-only" ]; then
+            echo 'matrix=[{"os":"macos-latest","platform":"macos"}]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'matrix=[{"os":"windows-latest","platform":"windows"},{"os":"macos-latest","platform":"macos"}]' >> "$GITHUB_OUTPUT"
+          fi
+
   build-desktop:
+    needs: prepare
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            platform: windows
+        include: ${{ fromJson(needs.prepare.outputs.matrix) }}
 
     runs-on: ${{ matrix.os }}
 
@@ -56,7 +82,7 @@ jobs:
       - name: Install frontend dependencies
         run: npm install --legacy-peer-deps
 
-      - name: Build Desktop Packages (Windows Lite)
+      - name: Build Desktop Packages (${{ matrix.platform }} Lite)
         shell: bash
         env:
           VITE_GITHUB_REPO: ${{ github.repository }}
@@ -112,14 +138,13 @@ jobs:
           target_commitish: ${{ github.sha }}
           generate_release_notes: true
           body: |
-            ### 产物说明（Windows < 2MB Lite 原生引擎）
-            - `*_x64-setup_lite.exe`：Windows 轻量安装向导版（约 1.1~1.3 MB）
-            - `*_x64_en-US_lite.msi`：Windows MSI 标准安装包（约 1.5~1.7 MB）
-            - `*_x64_portable.exe`：Windows 免安装绿色单文件版（约 1.5~1.8 MB，下载即用）
+            ### 产物说明（Windows & macOS < 2MB Lite 原生引擎）
+            - `*_x64-setup_lite.exe`：Windows 轻量安装向导（约 1.2 MB，支持直接无损覆盖安装）
+            - `*_lite.msi`：Windows MSI 安装包（约 1.6 MB）
+            - `*_x64_portable.exe`：Windows 免安装绿色单文件版（下载即用）
+            - `*_lite.dmg`：macOS Apple Silicon 安装镜像（未公证需在「隐私与安全性」允许或执行 `xattr -cr /Applications/MarkLite.app`）
             - `SHA256SUMS.txt`：所有构建产物 SHA-256 完整性校验清单
 
             ### 开源透明构建与安全提示说明
-            本项目采用 **MIT 开源协议**，所有二进制产物均由本仓库 [GitHub Actions 工作流](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}) 从公开源码直接编译生成，未接入商业代码签名证书。首次下载运行如遇 **Windows SmartScreen（“Windows 已保护你的电脑 / 未知发布者”）** 提示，可：
-            1. 核对本地文件校验值与附件 `SHA256SUMS.txt` 一致（PowerShell 执行 `Get-FileHash <文件名> -Algorithm SHA256`）；
-            2. 在提示窗口点击 **“更多信息” → “仍要运行”** 即可正常安装使用。
+            本项目采用 **MIT 开源协议**，所有二进制产物均由本仓库 [GitHub Actions 工作流](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}) 从公开源码直接编译生成。首次下载运行如遇系统安全提示，可核对 `SHA256SUMS.txt` 后放行（Windows 点击 **“更多信息” → “仍要运行”**）。
           files: collected-releases/*

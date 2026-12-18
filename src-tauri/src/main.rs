@@ -3,13 +3,17 @@
 
 use serde::Serialize;
 use std::fs;
+#[cfg(windows)]
 use std::io::{BufRead, BufReader};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+#[cfg(windows)]
+use std::process::{Child, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+#[cfg(windows)]
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -568,6 +572,7 @@ struct UpdateCandidate {
     sha256: String,
 }
 
+#[cfg(windows)]
 struct ActiveDownloadHandle {
     child: Arc<Mutex<Option<Child>>>,
     cancelled: Arc<AtomicBool>,
@@ -576,7 +581,9 @@ struct ActiveDownloadHandle {
 struct DesktopUpdaterState {
     data_dir: PathBuf,
     state: Mutex<InstallerStatePayload>,
+    #[cfg(windows)]
     candidate: Mutex<Option<UpdateCandidate>>,
+    #[cfg(windows)]
     active: Mutex<Option<ActiveDownloadHandle>>,
 }
 
@@ -599,7 +606,9 @@ impl DesktopUpdaterState {
         Self {
             data_dir,
             state: Mutex::new(initial_state),
+            #[cfg(windows)]
             candidate: Mutex::new(None),
+            #[cfg(windows)]
             active: Mutex::new(None),
         }
     }
@@ -611,6 +620,7 @@ impl DesktopUpdaterState {
         let _ = app.emit(UPDATE_STATE_EVENT, next);
     }
 
+    #[cfg(windows)]
     fn clear_candidate(&self) {
         if let Ok(mut guard) = self.candidate.lock() {
             if let Some(prev) = guard.take() {
@@ -696,21 +706,26 @@ fn cancel_update_download(
     app: tauri::AppHandle,
     updater: tauri::State<'_, DesktopUpdaterState>,
 ) -> Result<(), String> {
-    let active_handle = updater
-        .active
-        .lock()
-        .ok()
-        .and_then(|mut g| g.take());
-    if let Some(handle) = active_handle {
-        handle.cancelled.store(true, Ordering::SeqCst);
-        if let Ok(mut child_guard) = handle.child.lock() {
-            if let Some(mut child) = child_guard.take() {
-                let _ = child.kill();
-                let _ = child.wait();
+    #[cfg(windows)]
+    {
+        let active_handle = updater
+            .active
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take());
+        if let Some(handle) = active_handle {
+            handle.cancelled.store(true, Ordering::SeqCst);
+            if let Ok(mut child_guard) = handle.child.lock() {
+                if let Some(mut child) = child_guard.take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
             }
+            updater.emit_state(&app, InstallerStatePayload::Idle);
         }
-        updater.emit_state(&app, InstallerStatePayload::Idle);
     }
+    #[cfg(not(windows))]
+    let _ = (app, updater);
     Ok(())
 }
 
@@ -1382,6 +1397,25 @@ fn main() {
             set_markdown_context_menu,
             open_windows_default_apps,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running MarkLite Lite Engine");
+        .build(tauri::generate_context!())
+        .expect("error while building MarkLite Lite Engine")
+        .run(|app_handle, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = event {
+                let files: Vec<LocalFilePayload> = urls
+                    .into_iter()
+                    .filter_map(|url| url.to_file_path().ok())
+                    .filter(|p| is_supported_markdown_path(p))
+                    .filter_map(|p| read_markdown_payload(p))
+                    .collect();
+                if !files.is_empty() {
+                    if let Ok(mut guard) = app_handle.state::<PendingOpenFiles>().0.lock() {
+                        guard.extend(files.clone());
+                    }
+                    let _ = app_handle.emit(OPEN_FILES_EVENT, files);
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app_handle, event);
+        });
 }
