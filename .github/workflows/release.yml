@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: '发布的版本号标签（例如 v0.2.1）'
+        description: '发布的版本号标签（例如 v0.2.2）'
         required: true
-        default: 'v0.2.1'
+        default: 'v0.2.2'
       platforms:
         description: '构建平台（Windows + macOS 双端或单端）'
         required: true
@@ -87,6 +87,12 @@ jobs:
         env:
           VITE_GITHUB_REPO: ${{ github.repository }}
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           node scripts/pack-desktop.mjs --engine="${{ github.event.inputs.engine_mode || 'lite' }}" --repo="${{ github.repository }}"
 
@@ -157,7 +163,7 @@ jobs:
           - \`MarkLite_*_x64-setup.exe\`：Windows 轻量安装向导（约 1.3 MB，支持直接无损覆盖安装）
           - \`MarkLite_*_x64_zh-CN.msi\`：Windows MSI 安装包（约 1.7 MB）
           - \`MarkLite_*_x64_portable.exe\`：Windows 免安装绿色单文件版（下载即用）
-          - \`MarkLite_*_aarch64.dmg\`：macOS Apple Silicon 安装镜像（未公证需在「隐私与安全性」允许或执行 \`xattr -cr /Applications/MarkLite.app\`）
+          - \`MarkLite_*_aarch64_lite.dmg\`：macOS Apple Silicon 安装镜像（请先拖入 **Applications** 文件夹再启动；因未购买 Apple 公证，如遇“已损坏 / 无法验证”提示，在终端运行一次 \`xattr -cr /Applications/MarkLite.app\` 即可永久放行）
           - \`SHA256SUMS.txt\`：所有构建产物 SHA-256 完整性校验清单
 
           ### 开源透明构建与安全提示说明

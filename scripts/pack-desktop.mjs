@@ -324,32 +324,149 @@ function getLiteBundlesForCurrentOs() {
   return 'deb,rpm';
 }
 
-function createFallbackMacDmgIfNeeded(version) {
-  if (process.platform !== 'darwin') return;
-  const bundleRoot = path.join(ROOT_DIR, 'src-tauri', 'target', 'release', 'bundle');
-  const existingDmgs = walkFiles(bundleRoot).filter((f) => /\.dmg$/i.test(f));
-  if (existingDmgs.length > 0) return;
+function adHocSignMacApp(appBundle) {
+  if (process.platform !== 'darwin' || !fs.existsSync(appBundle)) return;
+  logStep('LITE', '执行 macOS Apple Silicon 本地代码签名校验 (codesign ad-hoc)...');
+  try {
+    runCommandOrThrow('xattr', ['-cr', appBundle]);
+  } catch {
+    // Ignore if no extended attributes exist
+  }
+  runCommandOrThrow('codesign', ['--force', '--deep', '--sign', '-', appBundle]);
+  runCommandOrThrow('codesign', ['--verify', '--deep', '--strict', appBundle]);
+}
 
-  const appBundle = path.join(bundleRoot, 'macos', 'MarkLite.app');
-  if (!fs.existsSync(appBundle)) return;
+function buildStyledMacDmg(version, appBundle) {
+  if (process.platform !== 'darwin' || !fs.existsSync(appBundle)) return;
 
   const archLabel = os.arch() === 'arm64' ? 'aarch64' : 'x64';
-  const dmgDir = path.join(bundleRoot, 'dmg');
+  const dmgDir = path.join(ROOT_DIR, 'src-tauri', 'target', 'release', 'bundle', 'dmg');
   fs.mkdirSync(dmgDir, { recursive: true });
   const dmgDest = path.join(dmgDir, `MarkLite_${version}_${archLabel}_lite.dmg`);
+  const rwDmg = path.join(dmgDir, `MarkLite_${version}_${archLabel}_rw.dmg`);
+  const stageDir = path.join(dmgDir, 'dmg-stage');
+  const mountPoint = path.join(dmgDir, 'dmg-mount');
 
-  logStep('LITE', '使用 macOS 原生 hdiutil UDZO 直接生成免挂载 DMG 安装镜像...');
-  runCommandOrThrow('hdiutil', [
-    'create',
-    '-volname',
-    'MarkLite',
-    '-srcfolder',
-    appBundle,
-    '-ov',
-    '-format',
-    'UDZO',
-    dmgDest,
-  ]);
+  fs.rmSync(stageDir, { recursive: true, force: true });
+  fs.rmSync(mountPoint, { recursive: true, force: true });
+  fs.rmSync(rwDmg, { force: true });
+  fs.rmSync(dmgDest, { force: true });
+  fs.mkdirSync(stageDir, { recursive: true });
+
+  // Copy signed .app preserving symlinks/permissions, plus /Applications shortcut & guide
+  runCommandOrThrow('ditto', [appBundle, path.join(stageDir, 'MarkLite.app')]);
+  fs.symlinkSync('/Applications', path.join(stageDir, 'Applications'));
+
+  const bgSrc = path.join(ROOT_DIR, 'src-tauri', 'icons', 'dmg-background.png');
+  if (fs.existsSync(bgSrc)) {
+    const bgDir = path.join(stageDir, '.background');
+    fs.mkdirSync(bgDir, { recursive: true });
+    fs.copyFileSync(bgSrc, path.join(bgDir, 'dmg-background.png'));
+  }
+
+  fs.writeFileSync(
+    path.join(stageDir, '首次打开必看.txt'),
+    [
+      'MarkLite macOS 安装指引：',
+      '1. 请先将左侧 MarkLite.app 拖拽到右侧 Applications 文件夹中，再从“应用程序”打开（不要直接在磁盘映像内运行）。',
+      '2. 本项目为未购买 Apple 开发者公证的开源构建；若 macOS 提示“已损坏”或“无法验证开发者”，请在“终端”执行以下命令解除隔离即可正常启动：',
+      '   xattr -cr /Applications/MarkLite.app',
+      '',
+    ].join('\n'),
+    'utf8'
+  );
+
+  logStep('LITE', '正在封装带引导界面的 macOS DMG 安装包...');
+  try {
+    runCommandOrThrow('hdiutil', [
+      'create',
+      '-volname',
+      'MarkLite',
+      '-srcfolder',
+      stageDir,
+      '-ov',
+      '-format',
+      'UDRW',
+      rwDmg,
+    ]);
+
+    fs.mkdirSync(mountPoint, { recursive: true });
+    runCommandOrThrow('hdiutil', [
+      'attach',
+      rwDmg,
+      '-mountpoint',
+      mountPoint,
+      '-nobrowse',
+      '-noautoopen',
+    ]);
+
+    const appleScript = [
+      `tell application "Finder"`,
+      `  tell disk "MarkLite"`,
+      `    open`,
+      `    set current view of container window to icon view`,
+      `    set toolbar visible of container window to false`,
+      `    set statusbar visible of container window to false`,
+      `    set the bounds of container window to {160, 120, 820, 520}`,
+      `    set viewOptions to the icon view options of container window`,
+      `    set arrangement of viewOptions to not arranged`,
+      `    set icon size of viewOptions to 108`,
+      fs.existsSync(bgSrc)
+        ? `    set background picture of viewOptions to file ".background:dmg-background.png"`
+        : '',
+      `    set position of item "MarkLite.app" of container window to {180, 170}`,
+      `    set position of item "Applications" of container window to {480, 170}`,
+      `    set position of item "首次打开必看.txt" of container window to {330, 326}`,
+      `    close`,
+      `    open`,
+      `    update without registering applications`,
+      `    delay 2`,
+      `  end tell`,
+      `end tell`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    try {
+      spawnSync('osascript', ['-e', appleScript], { stdio: 'pipe', timeout: 25000 });
+    } catch {
+      // Headless runners without Finder GUI still keep clean Applications symlink & guide inside DMG
+    }
+
+    try {
+      runCommandOrThrow('hdiutil', ['detach', mountPoint, '-quiet']);
+    } catch {
+      spawnSync('hdiutil', ['detach', mountPoint, '-force'], { stdio: 'pipe' });
+    }
+
+    runCommandOrThrow('hdiutil', [
+      'convert',
+      rwDmg,
+      '-format',
+      'UDZO',
+      '-imagekey',
+      'zlib-level=9',
+      '-ov',
+      '-o',
+      dmgDest,
+    ]);
+  } catch {
+    runCommandOrThrow('hdiutil', [
+      'create',
+      '-volname',
+      'MarkLite',
+      '-srcfolder',
+      stageDir,
+      '-ov',
+      '-format',
+      'UDZO',
+      dmgDest,
+    ]);
+  } finally {
+    fs.rmSync(stageDir, { recursive: true, force: true });
+    fs.rmSync(mountPoint, { recursive: true, force: true });
+    fs.rmSync(rwDmg, { force: true });
+  }
 }
 
 function collectLiteArtifacts(version) {
@@ -408,17 +525,41 @@ function buildLiteEngine(version) {
   }
 
   const bundles = getLiteBundlesForCurrentOs();
-  try {
+  const hasAppleSigning =
+    process.platform === 'darwin' && Boolean((process.env.APPLE_SIGNING_IDENTITY || '').trim());
+
+  if (process.platform === 'darwin' && !hasAppleSigning) {
+    // Build .app first, apply clean ad-hoc codesign for Apple Silicon Gatekeeper integrity, then package styled DMG
     runCommandOrThrow('npx', [
       '--yes',
       '@tauri-apps/cli@2.13.1',
       'build',
       '--no-sign',
       '--bundles',
-      bundles,
+      'app',
     ]);
+    const macAppBundle = path.join(
+      ROOT_DIR,
+      'src-tauri',
+      'target',
+      'release',
+      'bundle',
+      'macos',
+      'MarkLite.app'
+    );
+    adHocSignMacApp(macAppBundle);
+    buildStyledMacDmg(version, macAppBundle);
+    return collectLiteArtifacts(version);
+  }
+
+  try {
+    const tauriArgs = ['--yes', '@tauri-apps/cli@2.13.1', 'build'];
+    if (!hasAppleSigning) {
+      tauriArgs.push('--no-sign');
+    }
+    tauriArgs.push('--bundles', bundles);
+    runCommandOrThrow('npx', tauriArgs);
   } catch (err) {
-    // On headless macOS CI runners, Finder/Spotlight can occasionally fail create-dmg after MarkLite.app is already built
     const macAppBuilt =
       process.platform === 'darwin' &&
       fs.existsSync(
@@ -433,17 +574,24 @@ function buildLiteEngine(version) {
         )
       );
     if (macAppBuilt) {
-      logStep(
-        'LITE',
-        '检测到 MarkLite.app 已构建成功，正在通过 hdiutil 原子模式兜底封装 DMG...'
+      const macAppBundle = path.join(
+        ROOT_DIR,
+        'src-tauri',
+        'target',
+        'release',
+        'bundle',
+        'macos',
+        'MarkLite.app'
       );
-      createFallbackMacDmgIfNeeded(version);
+      if (!hasAppleSigning) {
+        adHocSignMacApp(macAppBundle);
+      }
+      buildStyledMacDmg(version, macAppBundle);
     } else {
       throw err;
     }
   }
 
-  createFallbackMacDmgIfNeeded(version);
   return collectLiteArtifacts(version);
 }
 

@@ -27,7 +27,6 @@ export interface WorkspaceFolderState {
 interface SidebarProps {
   open: boolean;
   width: number;
-  onWidthChange: (nextWidth: number) => void;
   documents: MarkdownDocument[];
   activeDocId: string;
   activeDocFilePath?: string;
@@ -167,7 +166,6 @@ const WorkspaceTreeList: React.FC<{
 export const Sidebar: React.FC<SidebarProps> = ({
   open,
   width,
-  onWidthChange,
   documents,
   activeDocId,
   activeDocFilePath,
@@ -189,7 +187,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenWorkspaceEntry,
 }) => {
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
-  const [isResizing, setIsResizing] = useState(false);
   const [fileContext, setFileContext] = useState<FileContextState | null>(null);
   const [folderContext, setFolderContext] = useState<FolderContextState | null>(null);
   const [creatingInFolderId, setCreatingInFolderId] = useState<string | null>(null);
@@ -203,23 +200,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const isNativeDesktop = isTauriNativeClient();
   const supportsFolderPicker = isNativeDesktop || hasBrowserDirectoryPicker();
-
-  useEffect(() => {
-    if (!isResizing) return;
-    const onMouseMove = (e: MouseEvent) => {
-      const clamped = Math.min(440, Math.max(180, Math.round(e.clientX)));
-      onWidthChange(clamped);
-    };
-    const onMouseUp = () => {
-      setIsResizing(false);
-    };
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
-    return () => {
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
-    };
-  }, [isResizing, onWidthChange]);
 
   useEffect(() => {
     if (!folderContext) return;
@@ -296,9 +276,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         aria-label="侧边栏导航"
         onContextMenu={(e) => e.preventDefault()}
         style={{ '--sidebar-w': `${width}px` } as React.CSSProperties}
-        className={`no-print w-64 md:w-[var(--sidebar-w)] border-r border-hairline bg-surface flex flex-col shrink-0 h-full select-none z-20 fixed md:static inset-y-0 left-0 relative ${
-          isResizing ? 'select-none' : ''
-        }`}
+        className="no-print w-64 sm:w-[var(--sidebar-w)] border-r border-hairline bg-surface flex flex-col shrink-0 h-full select-none z-20 fixed sm:static inset-y-0 left-0"
       >
         {/* Pure AGY Body: Pinned + Projects */}
         <div className="flex-1 overflow-y-auto px-2 py-2.5 space-y-3">
@@ -545,25 +523,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </div>
 
-        {/* Right-Edge Drag Resize Handle (Desktop) */}
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="拖动调整侧边栏宽度"
-          title="左右拖动调整侧栏宽度（双击恢复默认宽度）"
-          onMouseDown={(e) => {
-            e.preventDefault();
-            setIsResizing(true);
-          }}
-          onDoubleClick={() => onWidthChange(240)}
-          className="hidden md:block absolute top-0 right-0 bottom-0 w-1.5 -mr-[3px] z-30 cursor-col-resize group"
-        >
-          <div
-            className={`w-px h-full mx-auto transition-colors ${
-              isResizing ? 'bg-accent' : 'bg-transparent group-hover:bg-accent/70'
-            }`}
-          />
-        </div>
       </aside>
 
       {/* Right-Click Context Menu on Pinned / Folder Markdown File (Unified with Tab Context Menu) */}

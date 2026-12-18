@@ -110,18 +110,18 @@ export function renderMarkLiteRgba(size) {
   return rgba;
 }
 
-export function encodeRgbaToPng(size, rgba) {
-  const stride = size * 4 + 1;
-  const raw = Buffer.alloc(stride * size);
-  for (let y = 0; y < size; y++) {
+export function encodeRectRgbaToPng(width, height, rgba) {
+  const stride = width * 4 + 1;
+  const raw = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) {
     const rowOffset = y * stride;
     raw[rowOffset] = 0;
-    rgba.copy(raw, rowOffset + 1, y * size * 4, (y + 1) * size * 4);
+    rgba.copy(raw, rowOffset + 1, y * width * 4, (y + 1) * width * 4);
   }
 
   const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(size, 0);
-  ihdr.writeUInt32BE(size, 4);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
   ihdr[8] = 8;
   ihdr[9] = 6; // RGBA
   ihdr[10] = 0;
@@ -137,6 +137,141 @@ export function encodeRgbaToPng(size, rgba) {
     pngChunk('IDAT', idat),
     pngChunk('IEND', Buffer.alloc(0)),
   ]);
+}
+
+export function encodeRgbaToPng(size, rgba) {
+  return encodeRectRgbaToPng(size, size, rgba);
+}
+
+/**
+ * Renders a minimalist 660x400 macOS DMG installer background (Paper theme) with
+ * target drop zones aligned to (180, 170) -> (480, 170) and a crisp drag arrow.
+ */
+export function renderMacDmgBackgroundPng() {
+  const W = 660;
+  const H = 400;
+  const rgba = Buffer.alloc(W * H * 4);
+
+  const blend = (x, y, r, g, b, a) => {
+    if (x < 0 || x >= W || y < 0 || y >= H || a <= 0) return;
+    const idx = (y * W + x) * 4;
+    const alpha = Math.min(1, a);
+    const inv = 1 - alpha;
+    rgba[idx] = Math.round(r * alpha + rgba[idx] * inv);
+    rgba[idx + 1] = Math.round(g * alpha + rgba[idx + 1] * inv);
+    rgba[idx + 2] = Math.round(b * alpha + rgba[idx + 2] * inv);
+    rgba[idx + 3] = 255;
+  };
+
+  const roundedRectSdf = (x, y, left, top, right, bottom, radius) => {
+    const cx = Math.max(left + radius, Math.min(right - radius, x));
+    const cy = Math.max(top + radius, Math.min(bottom - radius, y));
+    return Math.hypot(x - cx, y - cy) - radius;
+  };
+
+  const segmentDist = (px, py, x1, y1, x2, y2) => {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const lenSq = dx * dx + dy * dy;
+    const t = lenSq === 0 ? 0 : Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  };
+
+  // Base warm paper gradient
+  for (let y = 0; y < H; y++) {
+    const t = y / (H - 1);
+    const r = Math.round(247 - t * 6);
+    const g = Math.round(245 - t * 7);
+    const b = Math.round(240 - t * 8);
+    for (let x = 0; x < W; x++) {
+      const idx = (y * W + x) * 4;
+      rgba[idx] = r;
+      rgba[idx + 1] = g;
+      rgba[idx + 2] = b;
+      rgba[idx + 3] = 255;
+    }
+  }
+
+  // Centered white paper card + border
+  for (let y = 20; y < H - 20; y++) {
+    for (let x = 20; x < W - 20; x++) {
+      const sd = roundedRectSdf(x, y, 24, 24, W - 24, H - 24, 20);
+      if (sd <= 0.8) {
+        const fillCov = Math.max(0, Math.min(1, 0.5 - sd));
+        blend(x, y, 255, 255, 255, fillCov * 0.92);
+        const borderCov = Math.max(0, 1 - Math.abs(sd) / 1.1);
+        blend(x, y, 223, 217, 204, borderCov);
+      }
+    }
+  }
+
+  // Two subtle drop-zone wells aligned with (180, 170) and (480, 170)
+  for (const cx of [180, 480]) {
+    const cy = 170;
+    const rad = 64;
+    const isDest = cx === 480;
+    for (let y = cy - rad - 4; y <= cy + rad + 4; y++) {
+      for (let x = cx - rad - 4; x <= cx + rad + 4; x++) {
+        const d = Math.hypot(x - cx, y - cy) - rad;
+        if (d <= 1) {
+          const fillCov = Math.max(0, Math.min(1, 0.5 - d));
+          blend(x, y, 247, 245, 240, fillCov * 0.85);
+          const ringCov = Math.max(0, 1 - Math.abs(d) / 1.2);
+          if (isDest) {
+            const angle = Math.atan2(y - cy, x - cx);
+            const dash = Math.sin(angle * 18) > -0.15 ? 1 : 0.25;
+            blend(x, y, 180, 173, 160, ringCov * dash);
+          } else {
+            blend(x, y, 226, 221, 211, ringCov);
+          }
+        }
+      }
+    }
+  }
+
+  // Top minimalist MarkLite emblem centered at (330, 56)
+  const logoSize = 28;
+  const logoRgba = renderMarkLiteRgba(logoSize);
+  const logoX0 = Math.round(W / 2 - logoSize / 2);
+  const logoY0 = 42;
+  for (let ly = 0; ly < logoSize; ly++) {
+    for (let lx = 0; lx < logoSize; lx++) {
+      const si = (ly * logoSize + lx) * 4;
+      const a = logoRgba[si + 3] / 255;
+      if (a > 0) {
+        blend(logoX0 + lx, logoY0 + ly, logoRgba[si], logoRgba[si + 1], logoRgba[si + 2], a);
+      }
+    }
+  }
+
+  // Crisp drag arrow from (276, 170) to (384, 170)
+  for (let y = 148; y <= 192; y++) {
+    for (let x = 270; x <= 392; x++) {
+      const shaftD = segmentDist(x, y, 278, 170, 382, 170);
+      const topTipD = segmentDist(x, y, 368, 157, 383, 170);
+      const botTipD = segmentDist(x, y, 368, 183, 383, 170);
+      const d = Math.min(shaftD, topTipD, botTipD);
+      const cov = Math.max(0, Math.min(1, 1.8 - d));
+      if (cov > 0) {
+        blend(x, y, 87, 83, 78, cov * 0.9);
+      }
+    }
+  }
+
+  // Subtle bottom guide pill slot (y: 300..352)
+  for (let y = 298; y <= 354; y++) {
+    for (let x = 140; x <= W - 140; x++) {
+      const sd = roundedRectSdf(x, y, 148, 302, W - 148, 350, 14);
+      if (sd <= 0.8) {
+        const fillCov = Math.max(0, Math.min(1, 0.5 - sd));
+        blend(x, y, 244, 241, 234, fillCov * 0.85);
+        const borderCov = Math.max(0, 1 - Math.abs(sd) / 1.1);
+        blend(x, y, 226, 221, 211, borderCov * 0.9);
+      }
+    }
+  }
+
+  return encodeRectRgbaToPng(W, H, rgba);
 }
 
 export function renderMarkLitePng(size) {
@@ -256,6 +391,7 @@ function hasCompleteDesktopIcons() {
     { name: 'icon.png', minBytes: 1500 },
     { name: 'icon.ico', minBytes: 8000 },
     { name: 'icon.icns', minBytes: 15000 },
+    { name: 'dmg-background.png', minBytes: 3000 },
   ];
   return required.every(({ name, minBytes }) => {
     const full = path.join(ICONS_DIR, name);
@@ -280,6 +416,7 @@ export function ensureDesktopIcons({ force = false } = {}) {
   fs.writeFileSync(path.join(ICONS_DIR, '128x128@2x.png'), png256);
   fs.writeFileSync(path.join(ICONS_DIR, 'icon.png'), png1024);
   fs.writeFileSync(path.join(ICONS_DIR, 'icon.ico'), buildStandardWindowsIco());
+  fs.writeFileSync(path.join(ICONS_DIR, 'dmg-background.png'), renderMacDmgBackgroundPng());
 
   const icns = buildIcnsFromPngs([
     { type: 'ic07', png: png128 },

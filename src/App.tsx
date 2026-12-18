@@ -229,7 +229,7 @@ export default function App() {
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem(STORAGE_KEYS.sidebarWidth));
-      if (Number.isFinite(saved) && saved >= 180 && saved <= 440) {
+      if (Number.isFinite(saved) && saved >= 160 && saved <= 460) {
         return saved;
       }
     } catch {
@@ -237,6 +237,7 @@ export default function App() {
     }
     return 240;
   });
+  const [isResizingSidebar, setIsResizingSidebar] = useState<boolean>(false);
   const [pendingRemoveFolderId, setPendingRemoveFolderId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
@@ -413,6 +414,25 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [sidebarWidth]);
+
+  useEffect(() => {
+    if (!isResizingSidebar) return;
+    document.body.style.cursor = 'col-resize';
+    const onMouseMove = (e: MouseEvent) => {
+      const clamped = Math.min(460, Math.max(160, Math.round(e.clientX)));
+      setSidebarWidth(clamped);
+    };
+    const onMouseUp = () => {
+      setIsResizingSidebar(false);
+    };
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    return () => {
+      document.body.style.cursor = '';
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }, [isResizingSidebar]);
 
   const handleUpdateSettings = useCallback((patch: Partial<EditorSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
@@ -1903,10 +1923,14 @@ export default function App() {
           onModeChange={handleSwitchMode}
         />
 
-        <div className="print-canvas flex-1 flex min-h-0 relative">
+        <div
+          className={`print-canvas flex-1 flex min-h-0 relative ${
+            isResizingSidebar ? 'select-none' : ''
+          }`}
+        >
           {sidebarOpen && (
             <div
-              className="no-print fixed inset-0 z-10 bg-black/25 md:hidden"
+              className="no-print fixed inset-0 z-10 bg-black/25 sm:hidden"
               onClick={() => setSidebarOpen(false)}
               aria-hidden="true"
             />
@@ -1915,7 +1939,6 @@ export default function App() {
           <Sidebar
             open={sidebarOpen}
             width={sidebarWidth}
-            onWidthChange={setSidebarWidth}
             documents={documents}
             activeDocId={activeDoc.id}
             activeDocFilePath={activeDoc.filePath}
@@ -1924,7 +1947,7 @@ export default function App() {
                 void handleAutoSaveDoc(activeDoc.id);
               }
               setActiveDocId(id);
-              if (window.innerWidth < 768) {
+              if (window.innerWidth < 640) {
                 setSidebarOpen(false);
               }
             }}
@@ -1960,6 +1983,29 @@ export default function App() {
               void handleOpenWorkspaceEntry(entry, options);
             }}
           />
+
+          {sidebarOpen && (
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="拖动调整侧边栏宽度"
+              title="左右拖动调整侧栏宽度（双击恢复默认宽度）"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setIsResizingSidebar(true);
+              }}
+              onDoubleClick={() => setSidebarWidth(240)}
+              className="no-print hidden sm:flex w-2 -mx-1 z-30 cursor-col-resize items-center justify-center shrink-0 group hover:bg-accent/15 transition-colors"
+            >
+              <div
+                className={`w-px h-full transition-colors ${
+                  isResizingSidebar
+                    ? 'bg-accent'
+                    : 'bg-transparent group-hover:bg-accent'
+                }`}
+              />
+            </div>
+          )}
 
           <main className="print-canvas flex-1 flex min-w-0 min-h-0 relative">
             {/* External Disk Change Banner */}
