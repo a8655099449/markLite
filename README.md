@@ -89,7 +89,7 @@ npm run pack:dual -- --repo=a8655099449/markLite
 Free code signing provided by SignPath.io, certificate by SignPath Foundation.
 
 ### Scope of Signed Artifacts
-- **Windows Installers & Binaries** (`*_x64-setup_lite.exe`, `*_lite.msi`, `*_x64_portable.exe`) published under [GitHub Releases](https://github.com/a8655099449/markLite/releases).
+- **Windows Installers & Binaries** (`MarkLite_*_x64-setup.exe`, `MarkLite_*_x64_zh-CN.msi`, `MarkLite_*_x64_portable.exe`) published under [GitHub Releases](https://github.com/a8655099449/markLite/releases).
 - All release artifacts are built transparently from public source code in this repository via [GitHub Actions](https://github.com/a8655099449/markLite/actions).
 
 ### Team Roles & Security
@@ -107,6 +107,6 @@ MarkLite is a 100% local-first offline Markdown editor. It does not collect, upl
 You can verify downloaded installers against the `SHA256SUMS.txt` manifest attached to each release, or inspect Windows Authenticode signatures once signed:
 
 ```powershell
-Get-FileHash .\MarkLite_0.1.9_x64-setup_lite.exe -Algorithm SHA256
-Get-AuthenticodeSignature .\MarkLite_0.1.9_x64-setup_lite.exe | Format-List Status, SignerCertificate
+Get-FileHash .\MarkLite_0.1.10_x64-setup.exe -Algorithm SHA256
+Get-AuthenticodeSignature .\MarkLite_0.1.10_x64-setup.exe | Format-List Status, SignerCertificate
 ```

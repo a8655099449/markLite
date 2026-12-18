@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: '发布的版本号标签（例如 v0.1.9）'
+        description: '发布的版本号标签（例如 v0.1.10）'
         required: true
-        default: 'v0.1.9'
+        default: 'v0.1.10'
       platforms:
         description: '构建平台（Windows + macOS 双端或单端）'
         required: true
@@ -107,6 +107,11 @@ jobs:
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository for release notes
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
       - name: Download all platform artifacts
         uses: actions/download-artifact@v4
         continue-on-error: true
@@ -129,6 +134,36 @@ jobs:
             ls -lh
           fi
 
+      - name: Compose release notes body
+        env:
+          TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag_name }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          NOTES_FILE="docs/releases/${TAG_NAME}.md"
+          if [ -f "$NOTES_FILE" ]; then
+            cat "$NOTES_FILE" > release-body.md
+          else
+            cat << 'EOF' > release-body.md
+          ### 本次更新内容
+
+          - 常规构建与体验优化，详见仓库 [CHANGELOG.md](https://github.com/${REPO}/blob/main/CHANGELOG.md)。
+          EOF
+            sed -i "s|\${REPO}|${REPO}|g" release-body.md
+          fi
+          cat << EOF >> release-body.md
+
+          ### 产物说明（Windows & macOS < 2MB Lite 原生引擎）
+          - \`MarkLite_*_x64-setup.exe\`：Windows 轻量安装向导（约 1.3 MB，支持直接无损覆盖安装）
+          - \`MarkLite_*_x64_zh-CN.msi\`：Windows MSI 安装包（约 1.7 MB）
+          - \`MarkLite_*_x64_portable.exe\`：Windows 免安装绿色单文件版（下载即用）
+          - \`MarkLite_*_aarch64.dmg\`：macOS Apple Silicon 安装镜像（未公证需在「隐私与安全性」允许或执行 \`xattr -cr /Applications/MarkLite.app\`）
+          - \`SHA256SUMS.txt\`：所有构建产物 SHA-256 完整性校验清单
+
+          ### 开源透明构建与安全提示说明
+          本项目采用 **MIT 开源协议**，所有二进制产物均由本仓库 [GitHub Actions 工作流](https://github.com/${REPO}/actions/runs/${RUN_ID}) 从公开源码直接编译生成。首次下载运行如遇系统安全提示，可核对 \`SHA256SUMS.txt\` 后放行（Windows 点击 **“更多信息” → “仍要运行”**）。
+          EOF
+
       - name: Publish to GitHub Releases
         if: steps.check_files.outputs.count != '0'
         uses: softprops/action-gh-release@v2
@@ -136,15 +171,5 @@ jobs:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag_name }}
           name: MarkLite ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag_name }}
           target_commitish: ${{ github.sha }}
-          generate_release_notes: true
-          body: |
-            ### 产物说明（Windows & macOS < 2MB Lite 原生引擎）
-            - `*_x64-setup_lite.exe`：Windows 轻量安装向导（约 1.2 MB，支持直接无损覆盖安装）
-            - `*_lite.msi`：Windows MSI 安装包（约 1.6 MB）
-            - `*_x64_portable.exe`：Windows 免安装绿色单文件版（下载即用）
-            - `*_lite.dmg`：macOS Apple Silicon 安装镜像（未公证需在「隐私与安全性」允许或执行 `xattr -cr /Applications/MarkLite.app`）
-            - `SHA256SUMS.txt`：所有构建产物 SHA-256 完整性校验清单
-
-            ### 开源透明构建与安全提示说明
-            本项目采用 **MIT 开源协议**，所有二进制产物均由本仓库 [GitHub Actions 工作流](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}) 从公开源码直接编译生成。首次下载运行如遇系统安全提示，可核对 `SHA256SUMS.txt` 后放行（Windows 点击 **“更多信息” → “仍要运行”**）。
+          body_path: release-body.md
           files: collected-releases/*
