@@ -114,6 +114,9 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
     );
     const [selectedImgEl, setSelectedImgEl] = useState<HTMLImageElement | null>(null);
     const [selectedImgWidthPct, setSelectedImgWidthPct] = useState<number>(100);
+    const [linkPopoverOpen, setLinkPopoverOpen] = useState<boolean>(false);
+    const [linkUrlDraft, setLinkUrlDraft] = useState<string>('https://');
+    const linkInputRef = useRef<HTMLInputElement>(null);
 
     // Controlled independent Undo/Redo stack so rich edits (image insert, resize, table, color) never break undo
     const historyRef = useRef<{
@@ -599,14 +602,27 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
     }, [insertHtmlAtCursor]);
 
     const handleInsertLink = useCallback(() => {
-      const range = restoreSavedRange();
-      const rawUrl = window.prompt('请输入链接地址（如 https://example.com）：', 'https://');
-      if (!rawUrl) return;
+      saveCurrentRange();
+      setBubble(null);
+      setBubbleSubmenu(null);
+      setLinkUrlDraft('https://');
+      setLinkPopoverOpen(true);
+      requestAnimationFrame(() => {
+        linkInputRef.current?.focus();
+        linkInputRef.current?.select();
+      });
+    }, [saveCurrentRange]);
+
+    const commitInsertLink = useCallback(() => {
+      const rawUrl = linkUrlDraft.trim();
+      setLinkPopoverOpen(false);
+      if (!rawUrl || rawUrl === 'https://') return;
       const safe = sanitizeUrl(rawUrl);
       if (safe === '#') {
         onNotify('请输入合法的链接地址');
         return;
       }
+      const range = restoreSavedRange();
       if (range && !range.collapsed) {
         const sel = window.getSelection();
         if (sel) {
@@ -621,7 +637,7 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
           `<a href="${safe}" target="_blank" rel="noopener noreferrer">${safe}</a>`
         );
       }
-    }, [emitChange, insertHtmlAtCursor, onNotify, refreshSelectionUi, restoreSavedRange]);
+    }, [emitChange, insertHtmlAtCursor, linkUrlDraft, onNotify, refreshSelectionUi, restoreSavedRange]);
 
     const executeSlashCommand = useCallback(
       (item: SlashCommandItem) => {
@@ -1008,8 +1024,54 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
           />
         )}
 
+        {/* Inline Hyperlink Input Bar (Iframe-safe replacement for window.prompt) */}
+        {linkPopoverOpen && (
+          <div
+            role="dialog"
+            aria-label="插入超链接"
+            className="no-print absolute top-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-1.5 px-3 py-2 rounded-xl border border-hairline bg-surface shadow-xl text-xs text-ink"
+          >
+            <Link2 className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+            <input
+              ref={linkInputRef}
+              type="url"
+              value={linkUrlDraft}
+              onChange={(e) => setLinkUrlDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  commitInsertLink();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setLinkPopoverOpen(false);
+                  restoreSavedRange();
+                }
+              }}
+              placeholder="https://example.com"
+              className="w-60 px-2 py-1 rounded-md border border-hairline bg-canvas text-xs text-ink focus:outline-none focus:border-accent"
+            />
+            <button
+              type="button"
+              onClick={commitInsertLink}
+              className="px-2.5 py-1 rounded-md bg-accent text-accent-fg font-medium hover:opacity-90 cursor-pointer"
+            >
+              插入
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLinkPopoverOpen(false);
+                restoreSavedRange();
+              }}
+              className="px-2 py-1 rounded-md border border-hairline text-ink-secondary hover:text-ink hover:bg-subtle cursor-pointer"
+            >
+              取消
+            </button>
+          </div>
+        )}
+
         {/* Floating Selection Bubble Toolbar */}
-        {bubble && (
+        {bubble && !linkPopoverOpen && (
           <div
             ref={bubbleRef}
             role="toolbar"

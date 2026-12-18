@@ -1,12 +1,14 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronRight,
+  Clock,
+  Copy,
   FilePlus2,
   Folder,
   FolderOpen,
   FolderPlus,
   Hash,
   PinOff,
-  Plus,
   RefreshCw,
   Trash2,
 } from 'lucide-react';
@@ -14,8 +16,8 @@ import type { MarkdownDocument, RecentFileEntry } from '../types/editor';
 import { getDocumentKind, stripDocExtension } from '../utils/docType';
 import { extractMarkdownTags } from '../utils/markdown';
 import {
-  hasBrowserDirectoryPicker,
   isTauriNativeClient,
+  supportsWorkspaceFolderPicker,
   type WorkspaceTreeEntry,
 } from '../utils/localFileBridge';
 import { DocContextMenu } from './DocContextMenu';
@@ -125,9 +127,28 @@ interface FolderContextState {
 
 function clampMenuPos(clientX: number, clientY: number, menuHeight: number) {
   return {
-    x: Math.min(clientX, Math.max(8, window.innerWidth - 208)),
+    x: Math.min(clientX, Math.max(8, window.innerWidth - 216)),
     y: Math.min(clientY, Math.max(8, window.innerHeight - menuHeight - 8)),
   };
+}
+
+function resolveFolderContextPath(ctx: FolderContextState): string {
+  if (ctx.subDirEntry?.fullPath) {
+    return ctx.subDirEntry.fullPath;
+  }
+  if (ctx.folder.rootPath && ctx.subDirEntry?.relativePath) {
+    const sep = ctx.folder.rootPath.includes('\\') ? '\\' : '/';
+    const base = ctx.folder.rootPath.replace(/[\\/]+$/, '');
+    const rel = ctx.subDirEntry.relativePath.replace(/[\\/]+/g, sep);
+    return `${base}${sep}${rel}`;
+  }
+  if (ctx.folder.rootPath) {
+    return ctx.folder.rootPath;
+  }
+  if (ctx.subDirEntry?.relativePath) {
+    return `${ctx.folder.folderName}/${ctx.subDirEntry.relativePath}`;
+  }
+  return ctx.folder.folderName;
 }
 
 interface RenameTargetState {
@@ -139,11 +160,14 @@ interface RenameTargetState {
 
 const WORKSPACE_DRAG_MIME = 'application/x-marklite-file-path';
 
-const WorkspaceTreeList: React.FC<{
+interface WorkspaceTreeListProps {
   folderId: string;
   entries: WorkspaceTreeEntry[];
   depth?: number;
-  activeFilePath?: string;
+  normActiveFilePath?: string;
+  collapsedSubDirs: Record<string, boolean>;
+  visitedSubDirs: Record<string, boolean>;
+  onToggleSubDir: (dirKey: string) => void;
   renamingPathKey?: string | null;
   renameDraft: string;
   renameInputRef: React.RefObject<HTMLInputElement | null>;
@@ -152,175 +176,241 @@ const WorkspaceTreeList: React.FC<{
   onCommitRename: () => void;
   onCancelRename: () => void;
   onOpenEntry: (entry: WorkspaceTreeEntry) => void;
-  onContextMenuEntry: (e: React.MouseEvent, entry: WorkspaceTreeEntry) => void;
-  onContextMenuDir?: (e: React.MouseEvent, entry: WorkspaceTreeEntry) => void;
-  onDropFileToDir?: (sourcePath: string, targetDir: string) => void;
-}> = ({
-  folderId,
-  entries,
-  depth = 0,
-  activeFilePath,
-  renamingPathKey,
-  renameDraft,
-  renameInputRef,
-  canDragMove = false,
-  onRenameDraftChange,
-  onCommitRename,
-  onCancelRename,
-  onOpenEntry,
-  onContextMenuEntry,
-  onContextMenuDir,
-  onDropFileToDir,
-}) => {
-  const [collapsedDirs, setCollapsedDirs] = useState<Record<string, boolean>>({});
-  const [dragOverDirKey, setDragOverDirKey] = useState<string | null>(null);
-  const normActive = activeFilePath?.replace(/\\/g, '/').toLowerCase();
+  onContextMenuEntry: (
+    e: React.MouseEvent,
+    folderId: string,
+    entry: WorkspaceTreeEntry
+  ) => void;
+  onContextMenuDir?: (
+    e: React.MouseEvent,
+    folderId: string,
+    entry: WorkspaceTreeEntry
+  ) => void;
+  onDropFileToDir?: (
+    folderId: string,
+    sourcePath: string,
+    targetDir: string
+  ) => void;
+}
 
-  return (
-    <ul className="space-y-0.5">
-      {entries.map((entry) => {
-        const padLeft = `${Math.min(depth, 4) * 12 + 16}px`;
-        if (entry.isDir) {
-          const isExpanded = !collapsedDirs[entry.relativePath];
-          const isDropTarget = dragOverDirKey === entry.relativePath;
+const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
+  ({
+    folderId,
+    entries,
+    depth = 0,
+    normActiveFilePath,
+    collapsedSubDirs,
+    visitedSubDirs,
+    onToggleSubDir,
+    renamingPathKey,
+    renameDraft,
+    renameInputRef,
+    canDragMove = false,
+    onRenameDraftChange,
+    onCommitRename,
+    onCancelRename,
+    onOpenEntry,
+    onContextMenuEntry,
+    onContextMenuDir,
+    onDropFileToDir,
+  }) => {
+    const [dragOverDirKey, setDragOverDirKey] = useState<string | null>(null);
+
+    return (
+      <ul className="space-y-0.5">
+        {entries.map((entry) => {
+          const padLeft = `${Math.min(depth, 5) * 12 + 12}px`;
+          if (entry.isDir) {
+            const dirKey = `${folderId}::${entry.relativePath}`;
+            // Subfolders default to expanded on first depth=0? Keep existing behavior: expanded unless collapsedSubDirs[dirKey] is true
+            const isExpanded = !collapsedSubDirs[dirKey];
+            const shouldMountChildren =
+              Boolean(entry.children && entry.children.length > 0) &&
+              (isExpanded || Boolean(visitedSubDirs[dirKey]));
+            const isDropTarget = dragOverDirKey === entry.relativePath;
+
+            return (
+              <li key={entry.relativePath}>
+                <button
+                  type="button"
+                  aria-expanded={isExpanded}
+                  onClick={() => onToggleSubDir(dirKey)}
+                  onContextMenu={(e) => {
+                    if (onContextMenuDir) {
+                      onContextMenuDir(e, folderId, entry);
+                    }
+                  }}
+                  onDragOver={(e) => {
+                    if (!canDragMove || !entry.fullPath || !onDropFileToDir) return;
+                    if (e.dataTransfer.types.includes(WORKSPACE_DRAG_MIME)) {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverDirKey !== entry.relativePath) {
+                        setDragOverDirKey(entry.relativePath);
+                      }
+                    }
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverDirKey === entry.relativePath) {
+                      setDragOverDirKey(null);
+                    }
+                  }}
+                  onDrop={(e) => {
+                    setDragOverDirKey(null);
+                    if (!canDragMove || !entry.fullPath || !onDropFileToDir) return;
+                    const srcPath = e.dataTransfer.getData(WORKSPACE_DRAG_MIME);
+                    if (srcPath) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onDropFileToDir(folderId, srcPath, entry.fullPath);
+                    }
+                  }}
+                  style={{ paddingLeft: padLeft }}
+                  className={`w-full pr-2 py-1 rounded-md text-left text-xs flex items-center gap-1 cursor-pointer transition-colors duration-100 ${
+                    isDropTarget
+                      ? 'bg-accent/15 text-ink ring-1 ring-accent/40'
+                      : 'text-ink-secondary hover:text-ink hover:bg-hover/70'
+                  }`}
+                >
+                  <ChevronRight
+                    className={`w-3 h-3 shrink-0 text-ink-muted/75 transition-transform duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                      isExpanded ? 'rotate-90' : ''
+                    }`}
+                    aria-hidden="true"
+                  />
+                  {isExpanded ? (
+                    <FolderOpen
+                      className="w-3.5 h-3.5 shrink-0 text-ink-muted"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Folder
+                      className="w-3.5 h-3.5 shrink-0 text-ink-muted"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="truncate ml-0.5">{entry.name}</span>
+                </button>
+
+                {shouldMountChildren && entry.children && (
+                  <div
+                    aria-hidden={!isExpanded}
+                    className={`grid transition-[grid-template-rows,opacity] duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                      isExpanded
+                        ? 'grid-rows-[1fr] opacity-100'
+                        : 'grid-rows-[0fr] opacity-0 pointer-events-none'
+                    }`}
+                  >
+                    <div
+                      className="overflow-hidden"
+                      {...(!isExpanded
+                        ? ({ inert: true } as unknown as React.HTMLAttributes<HTMLDivElement>)
+                        : {})}
+                    >
+                      <WorkspaceTreeList
+                        folderId={folderId}
+                        entries={entry.children}
+                        depth={depth + 1}
+                        normActiveFilePath={normActiveFilePath}
+                        collapsedSubDirs={collapsedSubDirs}
+                        visitedSubDirs={visitedSubDirs}
+                        onToggleSubDir={onToggleSubDir}
+                        renamingPathKey={renamingPathKey}
+                        renameDraft={renameDraft}
+                        renameInputRef={renameInputRef}
+                        canDragMove={canDragMove}
+                        onRenameDraftChange={onRenameDraftChange}
+                        onCommitRename={onCommitRename}
+                        onCancelRename={onCancelRename}
+                        onOpenEntry={onOpenEntry}
+                        onContextMenuEntry={onContextMenuEntry}
+                        onContextMenuDir={onContextMenuDir}
+                        onDropFileToDir={onDropFileToDir}
+                      />
+                    </div>
+                  </div>
+                )}
+              </li>
+            );
+          }
+
+          const entryNorm = (entry.fullPath || entry.relativePath)
+            .replace(/\\/g, '/')
+            .toLowerCase();
+          const isCurrent = Boolean(
+            normActiveFilePath && entryNorm === normActiveFilePath
+          );
+          const isRenamingThis = Boolean(
+            renamingPathKey && renamingPathKey === entryNorm
+          );
+          const filePadLeft = `${Math.min(depth, 5) * 12 + 20}px`;
+
           return (
             <li key={entry.relativePath}>
-              <button
-                type="button"
-                onClick={() =>
-                  setCollapsedDirs((prev) => ({
-                    ...prev,
-                    [entry.relativePath]: !prev[entry.relativePath],
-                  }))
-                }
-                onContextMenu={(e) => {
-                  if (onContextMenuDir) {
-                    onContextMenuDir(e, entry);
-                  }
-                }}
-                onDragOver={(e) => {
-                  if (!canDragMove || !entry.fullPath || !onDropFileToDir) return;
-                  if (e.dataTransfer.types.includes(WORKSPACE_DRAG_MIME)) {
-                    e.preventDefault();
-                    e.dataTransfer.dropEffect = 'move';
-                    if (dragOverDirKey !== entry.relativePath) {
-                      setDragOverDirKey(entry.relativePath);
-                    }
-                  }
-                }}
-                onDragLeave={() => {
-                  if (dragOverDirKey === entry.relativePath) {
-                    setDragOverDirKey(null);
-                  }
-                }}
-                onDrop={(e) => {
-                  setDragOverDirKey(null);
-                  if (!canDragMove || !entry.fullPath || !onDropFileToDir) return;
-                  const srcPath = e.dataTransfer.getData(WORKSPACE_DRAG_MIME);
-                  if (srcPath) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    onDropFileToDir(srcPath, entry.fullPath);
-                  }
-                }}
-                style={{ paddingLeft: padLeft }}
-                className={`w-full pr-2 py-1 rounded-md text-left text-xs flex items-center gap-1.5 cursor-pointer transition-colors ${
-                  isDropTarget
-                    ? 'bg-accent/15 text-ink ring-1 ring-accent/40'
-                    : 'text-ink-secondary hover:text-ink hover:bg-hover/70'
-                }`}
-              >
-                {isExpanded ? (
-                  <FolderOpen className="w-3.5 h-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
-                ) : (
-                  <Folder className="w-3.5 h-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
-                )}
-                <span className="truncate">{entry.name}</span>
-              </button>
-              {isExpanded && entry.children && (
-                <WorkspaceTreeList
-                  folderId={folderId}
-                  entries={entry.children}
-                  depth={depth + 1}
-                  activeFilePath={activeFilePath}
-                  renamingPathKey={renamingPathKey}
-                  renameDraft={renameDraft}
-                  renameInputRef={renameInputRef}
-                  canDragMove={canDragMove}
-                  onRenameDraftChange={onRenameDraftChange}
-                  onCommitRename={onCommitRename}
-                  onCancelRename={onCancelRename}
-                  onOpenEntry={onOpenEntry}
-                  onContextMenuEntry={onContextMenuEntry}
-                  onContextMenuDir={onContextMenuDir}
-                  onDropFileToDir={onDropFileToDir}
-                />
+              {isRenamingThis ? (
+                <div
+                  style={{ paddingLeft: filePadLeft }}
+                  className="w-full pr-2 py-1 rounded-md bg-subtle flex items-center gap-1.5"
+                >
+                  <FileTypeIcon
+                    fileName={entry.name}
+                    className="w-3.5 h-3.5 shrink-0"
+                  />
+                  <input
+                    ref={renameInputRef}
+                    type="text"
+                    value={renameDraft}
+                    onChange={(e) => onRenameDraftChange(e.target.value)}
+                    onBlur={onCommitRename}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        onCommitRename();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        onCancelRename();
+                      }
+                    }}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => e.stopPropagation()}
+                    className="w-full min-w-0 bg-canvas border border-hairline rounded px-1 py-0.5 text-xs text-ink focus:outline-none"
+                  />
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  draggable={Boolean(canDragMove && entry.fullPath)}
+                  onDragStart={(e) => {
+                    if (!canDragMove || !entry.fullPath) return;
+                    e.dataTransfer.setData(WORKSPACE_DRAG_MIME, entry.fullPath);
+                    e.dataTransfer.effectAllowed = 'move';
+                  }}
+                  onClick={() => onOpenEntry(entry)}
+                  onContextMenu={(e) => onContextMenuEntry(e, folderId, entry)}
+                  title={entry.fullPath || entry.relativePath}
+                  style={{ paddingLeft: filePadLeft }}
+                  className={`w-full pr-2 py-1 rounded-md text-left text-xs flex items-center gap-1.5 cursor-pointer transition-colors duration-100 ${
+                    isCurrent
+                      ? 'bg-subtle text-ink font-medium'
+                      : 'text-ink-secondary hover:text-ink hover:bg-hover/70'
+                  }`}
+                >
+                  <FileTypeIcon
+                    fileName={entry.name}
+                    className="w-3.5 h-3.5 shrink-0"
+                  />
+                  <span className="truncate">{entry.name}</span>
+                </button>
               )}
             </li>
           );
-        }
+        })}
+      </ul>
+    );
+  }
+);
 
-        const entryNorm = (entry.fullPath || entry.relativePath).replace(/\\/g, '/').toLowerCase();
-        const isCurrent = Boolean(normActive && entryNorm === normActive);
-        const isRenamingThis = Boolean(renamingPathKey && renamingPathKey === entryNorm);
-
-        return (
-          <li key={entry.relativePath}>
-            {isRenamingThis ? (
-              <div
-                style={{ paddingLeft: padLeft }}
-                className="w-full pr-2 py-1 rounded-md bg-subtle flex items-center gap-1.5"
-              >
-                <FileTypeIcon fileName={entry.name} className="w-3.5 h-3.5 shrink-0" />
-                <input
-                  ref={renameInputRef}
-                  type="text"
-                  value={renameDraft}
-                  onChange={(e) => onRenameDraftChange(e.target.value)}
-                  onBlur={onCommitRename}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                      onCommitRename();
-                    } else if (e.key === 'Escape') {
-                      e.preventDefault();
-                      onCancelRename();
-                    }
-                  }}
-                  onMouseDown={(e) => e.stopPropagation()}
-                  onClick={(e) => e.stopPropagation()}
-                  className="w-full min-w-0 bg-canvas border border-hairline rounded px-1 py-0.5 text-xs text-ink focus:outline-none"
-                />
-              </div>
-            ) : (
-              <button
-                type="button"
-                draggable={Boolean(canDragMove && entry.fullPath)}
-                onDragStart={(e) => {
-                  if (!canDragMove || !entry.fullPath) return;
-                  e.dataTransfer.setData(WORKSPACE_DRAG_MIME, entry.fullPath);
-                  e.dataTransfer.effectAllowed = 'move';
-                }}
-                onClick={() => onOpenEntry(entry)}
-                onContextMenu={(e) => onContextMenuEntry(e, entry)}
-                title={entry.fullPath || entry.relativePath}
-                style={{ paddingLeft: padLeft }}
-                className={`w-full pr-2 py-1 rounded-md text-left text-xs flex items-center gap-1.5 cursor-pointer transition-colors ${
-                  isCurrent
-                    ? 'bg-subtle text-ink font-medium'
-                    : 'text-ink-secondary hover:text-ink hover:bg-hover/70'
-                }`}
-              >
-                <FileTypeIcon fileName={entry.name} className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{entry.name}</span>
-              </button>
-            )}
-          </li>
-        );
-      })}
-    </ul>
-  );
-};
+WorkspaceTreeList.displayName = 'WorkspaceTreeList';
 
 export const Sidebar: React.FC<SidebarProps> = ({
   open,
@@ -358,6 +448,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenWorkspaceEntry,
 }) => {
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
+  const [visitedRootFolders, setVisitedRootFolders] = useState<Record<string, boolean>>({});
+  const [collapsedSubDirs, setCollapsedSubDirs] = useState<Record<string, boolean>>({});
+  const [visitedSubDirs, setVisitedSubDirs] = useState<Record<string, boolean>>({});
   const [recentExpanded, setRecentExpanded] = useState(false);
   const [tagsExpanded, setTagsExpanded] = useState(false);
   const [fileContext, setFileContext] = useState<FileContextState | null>(null);
@@ -376,9 +469,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const folderMenuRef = useRef<HTMLDivElement>(null);
   const newFileInputRef = useRef<HTMLInputElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const workspaceFoldersRef = useRef(workspaceFolders);
+  workspaceFoldersRef.current = workspaceFolders;
+  const documentsRef = useRef(documents);
+  documentsRef.current = documents;
 
   const isNativeDesktop = isTauriNativeClient();
-  const supportsFolderPicker = isNativeDesktop || hasBrowserDirectoryPicker();
+  const supportsFolderPicker = supportsWorkspaceFolderPicker();
+
+  const normActiveFilePath = useMemo(
+    () => activeDocFilePath?.replace(/\\/g, '/').toLowerCase(),
+    [activeDocFilePath]
+  );
 
   const tagCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -429,19 +531,92 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
   }, [renamingTarget]);
 
+  const handleToggleRootFolder = useCallback((folderId: string) => {
+    setVisitedRootFolders((prev) => (prev[folderId] ? prev : { ...prev, [folderId]: true }));
+    setCollapsedFolders((prev) => ({
+      ...prev,
+      [folderId]: !prev[folderId],
+    }));
+  }, []);
+
+  const handleToggleSubDir = useCallback((dirKey: string) => {
+    setVisitedSubDirs((prev) => (prev[dirKey] ? prev : { ...prev, [dirKey]: true }));
+    setCollapsedSubDirs((prev) => ({
+      ...prev,
+      [dirKey]: !prev[dirKey],
+    }));
+  }, []);
+
+  const findDocByPath = useCallback((filePath: string): MarkdownDocument | undefined => {
+    const norm = filePath.replace(/\\/g, '/').toLowerCase();
+    return documentsRef.current.find(
+      (d) => d.filePath && d.filePath.replace(/\\/g, '/').toLowerCase() === norm
+    );
+  }, []);
+
+  const commitSidebarRename = useCallback(() => {
+    const target = renamingTarget;
+    const trimmed = renameDraft.trim();
+    setRenamingTarget(null);
+    if (!target || !trimmed) return;
+    if (target.docId) {
+      onRenameDoc(target.docId, trimmed);
+    } else if (target.filePath && onRenameFileByPath) {
+      onRenameFileByPath(target.filePath, trimmed);
+    }
+  }, [onRenameDoc, onRenameFileByPath, renameDraft, renamingTarget]);
+
+  const handleCancelRename = useCallback(() => {
+    setRenamingTarget(null);
+  }, []);
+
+  const handleContextMenuWorkspaceEntry = useCallback(
+    (e: React.MouseEvent, folderId: string, entry: WorkspaceTreeEntry) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setFolderContext(null);
+      const matched = findDocByPath(entry.fullPath || entry.relativePath);
+      const pos = clampMenuPos(e.clientX, e.clientY, 395);
+      setFileContext({
+        kind: 'workspace',
+        folderId,
+        entry,
+        matchedDoc: matched,
+        ...pos,
+      });
+    },
+    [findDocByPath]
+  );
+
+  const handleContextMenuWorkspaceDir = useCallback(
+    (e: React.MouseEvent, folderId: string, entry: WorkspaceTreeEntry) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setFileContext(null);
+      const folder = workspaceFoldersRef.current.find((f) => f.id === folderId);
+      if (!folder) return;
+      const pos = clampMenuPos(e.clientX, e.clientY, 240);
+      setFolderContext({
+        folder,
+        subDirEntry: entry,
+        ...pos,
+      });
+    },
+    []
+  );
+
+  const handleDropFileToDir = useCallback(
+    (folderId: string, sourcePath: string, targetDir: string) => {
+      if (onMoveWorkspaceFile) {
+        void onMoveWorkspaceFile(folderId, sourcePath, targetDir);
+      }
+    },
+    [onMoveWorkspaceFile]
+  );
+
   if (!open) return null;
 
   const pinnedDocs = documents.filter((d) => d.isPinned);
-
-  const findDocByPath = (filePath: string): MarkdownDocument | undefined => {
-    const norm = filePath.replace(/\\/g, '/').toLowerCase();
-    return documents.find(
-      (d) => d.filePath && d.filePath.replace(/\\/g, '/').toLowerCase() === norm
-    );
-  };
-
-  const findDocForEntry = (entry: WorkspaceTreeEntry): MarkdownDocument | undefined =>
-    findDocByPath(entry.fullPath || entry.relativePath);
 
   const beginCreateInFolder = (
     folderId: string,
@@ -449,6 +624,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     targetDir?: string,
     label?: string
   ) => {
+    setVisitedRootFolders((prev) => ({ ...prev, [folderId]: true }));
     setCollapsedFolders((prev) => ({ ...prev, [folderId]: false }));
     setCreatingInFolder({ folderId, mode, targetDir, label });
     setNewFileNameDraft('');
@@ -467,18 +643,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
   };
 
-  const commitSidebarRename = () => {
-    const target = renamingTarget;
-    const trimmed = renameDraft.trim();
-    setRenamingTarget(null);
-    if (!target || !trimmed) return;
-    if (target.docId) {
-      onRenameDoc(target.docId, trimmed);
-    } else if (target.filePath && onRenameFileByPath) {
-      onRenameFileByPath(target.filePath, trimmed);
-    }
-  };
-
   return (
     <>
       <aside
@@ -487,8 +651,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         style={{ '--sidebar-w': `${width}px` } as React.CSSProperties}
         className="no-print w-64 sm:w-[var(--sidebar-w)] border-r border-hairline bg-surface flex flex-col shrink-0 h-full select-none z-20 fixed sm:static inset-y-0 left-0"
       >
-        {/* Pure AGY Body: Pinned + Projects */}
-        <div className="flex-1 overflow-y-auto px-2 py-2.5 space-y-3">
+        {/* Main Scrollable Body: Pinned + Projects + Tags */}
+        <div className="flex-1 min-h-0 overflow-y-auto px-2 py-2.5 space-y-3">
           {/* Top: Pinned Documents (置顶) */}
           {pinnedDocs.length > 0 && (
             <div className="space-y-1">
@@ -598,7 +762,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             }
           >
             <div className="flex items-center justify-between px-2 text-[11px] text-ink-muted">
-              <span className="font-medium" title="已打开的文件夹">
+              <span className="font-medium" title="已打开的项目文件夹">
                 项目
               </span>
               {supportsFolderPicker && (
@@ -606,329 +770,218 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   type="button"
                   onClick={onPickWorkspaceFolder}
                   aria-label="添加项目文件夹"
-                  title="打开文件夹"
-                  className="p-0.5 rounded hover:text-ink hover:bg-hover cursor-pointer"
+                  title="添加项目文件夹"
+                  className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-hover transition-colors cursor-pointer"
                 >
-                  <Plus className="w-3 h-3" aria-hidden="true" />
+                  <FolderPlus className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
               )}
             </div>
 
             <div className="space-y-1">
-              {/* Built-in Permanent Virtual Folder: 最近使用的文件夹 (collapsed by default) */}
-              <div className="space-y-0.5">
-                <div className="group flex items-center justify-between gap-1 px-2 py-1 rounded-md hover:bg-hover/60">
-                  <button
-                    type="button"
-                    onClick={() => setRecentExpanded((prev) => !prev)}
-                    className="flex-1 min-w-0 flex items-center gap-1.5 text-left text-xs font-medium text-ink-secondary hover:text-ink cursor-pointer"
-                  >
-                    {recentExpanded ? (
-                      <FolderOpen
-                        className="w-3.5 h-3.5 shrink-0 text-ink-muted"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <Folder
-                        className="w-3.5 h-3.5 shrink-0 text-ink-muted"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span className="truncate">最近使用的文件夹</span>
-                  </button>
-
-                  {recentFiles.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onClearRecentFiles();
-                      }}
-                      title="清空最近记录"
-                      aria-label="清空最近使用的文档记录"
-                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 px-1 py-0.5 rounded text-[10px] text-ink-muted hover:text-ink hover:bg-hover cursor-pointer shrink-0 transition-opacity"
-                    >
-                      清空
-                    </button>
-                  )}
-                </div>
-
-                {recentExpanded &&
-                  (recentFiles.length === 0 ? (
-                    <p className="pl-6 pr-2 py-1 text-[11px] text-ink-muted">
-                      暂无最近打开的文档
-                    </p>
-                  ) : (
-                    <ul className="space-y-0.5">
-                      {recentFiles.map((entry) => {
-                        const normActive = activeDocFilePath?.replace(/\\/g, '/').toLowerCase();
-                        const normEntry = entry.filePath.replace(/\\/g, '/').toLowerCase();
-                        const isCurrent = Boolean(normActive && normEntry === normActive);
-                        const isRenamingThis =
-                          renamingTarget?.kind === 'recent' && renamingTarget.key === normEntry;
-                        return (
-                          <li key={entry.filePath}>
-                            {isRenamingThis ? (
-                              <div
-                                style={{ paddingLeft: '16px' }}
-                                className="w-full pr-2 py-1 rounded-md bg-subtle flex items-center gap-1.5"
-                              >
-                                <FileTypeIcon fileName={entry.filePath} className="w-3.5 h-3.5 shrink-0" />
-                                <input
-                                  ref={renameInputRef}
-                                  type="text"
-                                  value={renameDraft}
-                                  onChange={(e) => setRenameDraft(e.target.value)}
-                                  onBlur={commitSidebarRename}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                                      e.preventDefault();
-                                      commitSidebarRename();
-                                    } else if (e.key === 'Escape') {
-                                      e.preventDefault();
-                                      setRenamingTarget(null);
-                                    }
-                                  }}
-                                  onMouseDown={(e) => e.stopPropagation()}
-                                  onClick={(e) => e.stopPropagation()}
-                                  className="w-full min-w-0 bg-canvas border border-hairline rounded px-1 py-0.5 text-xs text-ink focus:outline-none"
-                                />
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => onOpenRecentFile(entry)}
-                                onContextMenu={(e) => {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  setFolderContext(null);
-                                  const pos = clampMenuPos(e.clientX, e.clientY, 325);
-                                  setFileContext({
-                                    kind: 'recent',
-                                    entry,
-                                    matchedDoc: findDocByPath(entry.filePath),
-                                    ...pos,
-                                  });
-                                }}
-                                title={entry.filePath}
-                                style={{ paddingLeft: '16px' }}
-                                className={`w-full pr-2 py-1 rounded-md text-left text-xs flex items-center gap-1.5 cursor-pointer transition-colors ${
-                                  isCurrent
-                                    ? 'bg-subtle text-ink font-medium'
-                                    : 'text-ink-secondary hover:text-ink hover:bg-hover/70'
-                                }`}
-                              >
-                                <FileTypeIcon
-                                  fileName={entry.filePath}
-                                  className="w-3.5 h-3.5 shrink-0"
-                                />
-                                <span className="truncate">{entry.title || '无标题'}</span>
-                              </button>
-                            )}
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  ))}
-              </div>
-
               {workspaceFolders.length === 0 && supportsFolderPicker && (
                 <button
                   type="button"
                   onClick={onPickWorkspaceFolder}
                   className="w-full px-2 py-1.5 rounded-md text-left text-xs text-ink-muted hover:text-ink hover:bg-hover/70 flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
-                  <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>打开文件夹...</span>
+                  <FolderPlus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>打开项目文件夹...</span>
                 </button>
               )}
 
               {workspaceFolders.map((folder) => {
-                  const isExpanded = !collapsedFolders[folder.id];
-                  const isRootDropTarget = dragOverRootFolderId === folder.id;
-                  return (
-                    <div key={folder.id} className="space-y-0.5">
-                      <div
-                        onContextMenu={(e) => {
+                const isExpanded = !collapsedFolders[folder.id];
+                const shouldMountTree =
+                  isExpanded || Boolean(visitedRootFolders[folder.id]);
+                const isRootDropTarget = dragOverRootFolderId === folder.id;
+
+                return (
+                  <div key={folder.id} className="space-y-0.5">
+                    <div
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setFileContext(null);
+                        const pos = clampMenuPos(e.clientX, e.clientY, 240);
+                        setFolderContext({ folder, ...pos });
+                      }}
+                      onDragOver={(e) => {
+                        if (!isNativeDesktop || !folder.rootPath || !onMoveWorkspaceFile)
+                          return;
+                        if (e.dataTransfer.types.includes(WORKSPACE_DRAG_MIME)) {
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          if (dragOverRootFolderId !== folder.id) {
+                            setDragOverRootFolderId(folder.id);
+                          }
+                        }
+                      }}
+                      onDragLeave={() => {
+                        if (dragOverRootFolderId === folder.id) {
+                          setDragOverRootFolderId(null);
+                        }
+                      }}
+                      onDrop={(e) => {
+                        setDragOverRootFolderId(null);
+                        if (!isNativeDesktop || !folder.rootPath || !onMoveWorkspaceFile)
+                          return;
+                        const srcPath = e.dataTransfer.getData(WORKSPACE_DRAG_MIME);
+                        if (srcPath) {
                           e.preventDefault();
                           e.stopPropagation();
-                          setFileContext(null);
-                          const pos = clampMenuPos(e.clientX, e.clientY, 170);
-                          setFolderContext({ folder, ...pos });
-                        }}
-                        onDragOver={(e) => {
-                          if (!isNativeDesktop || !folder.rootPath || !onMoveWorkspaceFile) return;
-                          if (e.dataTransfer.types.includes(WORKSPACE_DRAG_MIME)) {
-                            e.preventDefault();
-                            e.dataTransfer.dropEffect = 'move';
-                            if (dragOverRootFolderId !== folder.id) {
-                              setDragOverRootFolderId(folder.id);
-                            }
-                          }
-                        }}
-                        onDragLeave={() => {
-                          if (dragOverRootFolderId === folder.id) {
-                            setDragOverRootFolderId(null);
-                          }
-                        }}
-                        onDrop={(e) => {
-                          setDragOverRootFolderId(null);
-                          if (!isNativeDesktop || !folder.rootPath || !onMoveWorkspaceFile) return;
-                          const srcPath = e.dataTransfer.getData(WORKSPACE_DRAG_MIME);
-                          if (srcPath) {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            void onMoveWorkspaceFile(folder.id, srcPath, folder.rootPath);
-                          }
-                        }}
-                        className={`group flex items-center justify-between gap-1 px-2 py-1 rounded-md transition-colors ${
-                          isRootDropTarget
-                            ? 'bg-accent/15 ring-1 ring-accent/40'
-                            : 'hover:bg-hover/60'
-                        }`}
+                          void onMoveWorkspaceFile(folder.id, srcPath, folder.rootPath);
+                        }
+                      }}
+                      className={`group flex items-center justify-between gap-1 px-1.5 py-1 rounded-md transition-colors duration-100 ${
+                        isRootDropTarget
+                          ? 'bg-accent/15 ring-1 ring-accent/40'
+                          : 'hover:bg-hover/60'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        onClick={() => handleToggleRootFolder(folder.id)}
+                        className="flex-1 min-w-0 flex items-center gap-1 text-left text-xs font-medium text-ink-secondary hover:text-ink cursor-pointer"
                       >
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setCollapsedFolders((prev) => ({
-                              ...prev,
-                              [folder.id]: !prev[folder.id],
-                            }))
-                          }
-                          className="flex-1 min-w-0 flex items-center gap-1.5 text-left text-xs font-medium text-ink-secondary hover:text-ink cursor-pointer"
-                        >
-                          {isExpanded ? (
-                            <FolderOpen
-                              className="w-3.5 h-3.5 shrink-0 text-ink-muted"
-                              aria-hidden="true"
-                            />
-                          ) : (
-                            <Folder
-                              className="w-3.5 h-3.5 shrink-0 text-ink-muted"
-                              aria-hidden="true"
-                            />
-                          )}
-                          <span className="truncate">{folder.folderName}</span>
-                        </button>
+                        <ChevronRight
+                          className={`w-3 h-3 shrink-0 text-ink-muted/75 transition-transform duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                            isExpanded ? 'rotate-90' : ''
+                          }`}
+                          aria-hidden="true"
+                        />
+                        {isExpanded ? (
+                          <FolderOpen
+                            className="w-3.5 h-3.5 shrink-0 text-ink-muted"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Folder
+                            className="w-3.5 h-3.5 shrink-0 text-ink-muted"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span className="truncate ml-0.5">{folder.folderName}</span>
+                      </button>
 
-                        <div className="flex items-center gap-0.5 shrink-0">
-                          {onRefreshWorkspaceFolder && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void onRefreshWorkspaceFolder(folder.id);
-                              }}
-                              aria-label={`刷新 ${folder.folderName}`}
-                              title="刷新目录树"
-                              className="opacity-0 md:group-hover:opacity-100 focus:opacity-100 p-0.5 rounded text-ink-muted hover:text-ink hover:bg-hover cursor-pointer transition-opacity"
-                            >
-                              <RefreshCw className="w-3 h-3" aria-hidden="true" />
-                            </button>
-                          )}
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {onRefreshWorkspaceFolder && (
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              beginCreateInFolder(folder.id, 'file');
+                              void onRefreshWorkspaceFolder(folder.id);
                             }}
-                            aria-label={`在 ${folder.folderName} 中新增文件`}
-                            title="在此文件夹中快速新增文件"
-                            className="opacity-60 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 p-0.5 rounded text-ink-muted hover:text-ink hover:bg-hover cursor-pointer shrink-0 transition-opacity"
+                            aria-label={`刷新 ${folder.folderName}`}
+                            title="刷新目录树"
+                            className="opacity-0 md:group-hover:opacity-100 focus:opacity-100 p-0.5 rounded text-ink-muted hover:text-ink hover:bg-hover cursor-pointer transition-opacity"
                           >
-                            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                            <RefreshCw className="w-3 h-3" aria-hidden="true" />
                           </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            beginCreateInFolder(folder.id, 'file');
+                          }}
+                          aria-label={`在 ${folder.folderName} 中新增文件`}
+                          title="在此文件夹中快速新增文件"
+                          className="opacity-60 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 p-0.5 rounded text-ink-muted hover:text-ink hover:bg-hover cursor-pointer shrink-0 transition-opacity"
+                        >
+                          <FilePlus2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {creatingInFolder?.folderId === folder.id && (
+                      <div className="pl-4 pr-2 py-0.5 space-y-1">
+                        {creatingInFolder.label && (
+                          <div className="text-[10px] text-ink-muted truncate px-1">
+                            位置：{creatingInFolder.label}
+                          </div>
+                        )}
+                        <input
+                          ref={newFileInputRef}
+                          type="text"
+                          value={newFileNameDraft}
+                          onChange={(e) => setNewFileNameDraft(e.target.value)}
+                          onBlur={() => void submitCreateInFolder()}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                              e.preventDefault();
+                              void submitCreateInFolder();
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              setCreatingInFolder(null);
+                              setNewFileNameDraft('');
+                            }
+                          }}
+                          placeholder={
+                            creatingInFolder.mode === 'dir'
+                              ? '输入子文件夹名，回车创建...'
+                              : '输入文件名，回车创建...'
+                          }
+                          className="w-full px-2 py-1 rounded-md border border-accent/50 bg-canvas text-xs text-ink placeholder:text-ink-muted/60 focus:outline-none"
+                        />
+                      </div>
+                    )}
+
+                    {shouldMountTree && (
+                      <div
+                        aria-hidden={!isExpanded}
+                        className={`grid transition-[grid-template-rows,opacity] duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                          isExpanded
+                            ? 'grid-rows-[1fr] opacity-100'
+                            : 'grid-rows-[0fr] opacity-0 pointer-events-none'
+                        }`}
+                      >
+                        <div
+                          className="overflow-hidden"
+                          {...(!isExpanded
+                            ? ({
+                                inert: true,
+                              } as unknown as React.HTMLAttributes<HTMLDivElement>)
+                            : {})}
+                        >
+                          {folder.entries.length === 0 ? (
+                            <p className="pl-7 pr-2 py-1 text-[11px] text-ink-muted">
+                              暂无支持文档
+                            </p>
+                          ) : (
+                            <WorkspaceTreeList
+                              folderId={folder.id}
+                              entries={folder.entries}
+                              normActiveFilePath={normActiveFilePath}
+                              collapsedSubDirs={collapsedSubDirs}
+                              visitedSubDirs={visitedSubDirs}
+                              onToggleSubDir={handleToggleSubDir}
+                              renamingPathKey={
+                                renamingTarget?.kind === 'workspace'
+                                  ? renamingTarget.key
+                                  : null
+                              }
+                              renameDraft={renameDraft}
+                              renameInputRef={renameInputRef}
+                              canDragMove={Boolean(
+                                isNativeDesktop && onMoveWorkspaceFile
+                              )}
+                              onRenameDraftChange={setRenameDraft}
+                              onCommitRename={commitSidebarRename}
+                              onCancelRename={handleCancelRename}
+                              onOpenEntry={onOpenWorkspaceEntry}
+                              onContextMenuEntry={handleContextMenuWorkspaceEntry}
+                              onContextMenuDir={handleContextMenuWorkspaceDir}
+                              onDropFileToDir={handleDropFileToDir}
+                            />
+                          )}
                         </div>
                       </div>
-
-                      {creatingInFolder?.folderId === folder.id && (
-                        <div className="pl-4 pr-2 py-0.5 space-y-1">
-                          {creatingInFolder.label && (
-                            <div className="text-[10px] text-ink-muted truncate px-1">
-                              位置：{creatingInFolder.label}
-                            </div>
-                          )}
-                          <input
-                            ref={newFileInputRef}
-                            type="text"
-                            value={newFileNameDraft}
-                            onChange={(e) => setNewFileNameDraft(e.target.value)}
-                            onBlur={() => void submitCreateInFolder()}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                                e.preventDefault();
-                                void submitCreateInFolder();
-                              } else if (e.key === 'Escape') {
-                                e.preventDefault();
-                                setCreatingInFolder(null);
-                                setNewFileNameDraft('');
-                              }
-                            }}
-                            placeholder={
-                              creatingInFolder.mode === 'dir'
-                                ? '输入子文件夹名，回车创建...'
-                                : '输入文件名，回车创建...'
-                            }
-                            className="w-full px-2 py-1 rounded-md border border-accent/50 bg-canvas text-xs text-ink placeholder:text-ink-muted/60 focus:outline-none"
-                          />
-                        </div>
-                      )}
-
-                      {isExpanded &&
-                        (folder.entries.length === 0 ? (
-                          <p className="pl-6 pr-2 py-1 text-[11px] text-ink-muted">
-                            暂无支持文档
-                          </p>
-                        ) : (
-                          <WorkspaceTreeList
-                            folderId={folder.id}
-                            entries={folder.entries}
-                            activeFilePath={activeDocFilePath}
-                            renamingPathKey={
-                              renamingTarget?.kind === 'workspace' ? renamingTarget.key : null
-                            }
-                            renameDraft={renameDraft}
-                            renameInputRef={renameInputRef}
-                            canDragMove={Boolean(isNativeDesktop && onMoveWorkspaceFile)}
-                            onRenameDraftChange={setRenameDraft}
-                            onCommitRename={commitSidebarRename}
-                            onCancelRename={() => setRenamingTarget(null)}
-                            onOpenEntry={(entry) => onOpenWorkspaceEntry(entry)}
-                            onContextMenuEntry={(e, entry) => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              setFolderContext(null);
-                              const matched = findDocForEntry(entry);
-                              const pos = clampMenuPos(e.clientX, e.clientY, 395);
-                              setFileContext({
-                                kind: 'workspace',
-                                folderId: folder.id,
-                                entry,
-                                matchedDoc: matched,
-                                ...pos,
-                              });
-                            }}
-                            onContextMenuDir={(e, entry) => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              setFileContext(null);
-                              const pos = clampMenuPos(e.clientX, e.clientY, 170);
-                              setFolderContext({
-                                folder,
-                                subDirEntry: entry,
-                                ...pos,
-                              });
-                            }}
-                            onDropFileToDir={(sourcePath, targetDir) => {
-                              if (onMoveWorkspaceFile) {
-                                void onMoveWorkspaceFile(folder.id, sourcePath, targetDir);
-                              }
-                            }}
-                          />
-                        ))}
-                    </div>
-                  );
-                })}
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
 
@@ -937,12 +990,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div className="pt-2 border-t border-hairline/70 space-y-1.5">
               <button
                 type="button"
+                aria-expanded={tagsExpanded}
                 onClick={() => setTagsExpanded((prev) => !prev)}
                 className="w-full flex items-center justify-between px-2 py-0.5 text-[11px] text-ink-muted hover:text-ink cursor-pointer"
               >
                 <span className="inline-flex items-center gap-1 font-medium">
                   <Hash className="w-3 h-3" aria-hidden="true" />
-                  <span>标签 ({tagCounts.length})</span>
+                  <span className="tabular-nums">标签 ({tagCounts.length})</span>
                 </span>
                 <span className="text-[10px]">{tagsExpanded ? '收起' : '展开'}</span>
               </button>
@@ -957,7 +1011,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       title={`搜索标签 #${tag}`}
                     >
                       <span>#{tag}</span>
-                      <span className="text-[10px] text-ink-muted">{count}</span>
+                      <span className="text-[10px] text-ink-muted tabular-nums">
+                        {count}
+                      </span>
                     </button>
                   ))}
                 </div>
@@ -966,9 +1022,152 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
 
+        {/* Bottom Docked Section: 最近使用 (with Time Icon) */}
+        <div className="shrink-0 border-t border-hairline bg-surface px-2 py-1.5">
+          <div className="group flex items-center justify-between gap-1 px-1.5 py-1 rounded-md hover:bg-hover/60 transition-colors">
+            <button
+              type="button"
+              aria-expanded={recentExpanded}
+              onClick={() => setRecentExpanded((prev) => !prev)}
+              className="flex-1 min-w-0 flex items-center gap-1 text-left text-xs font-medium text-ink-secondary hover:text-ink cursor-pointer"
+            >
+              <ChevronRight
+                className={`w-3 h-3 shrink-0 text-ink-muted/75 transition-transform duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                  recentExpanded ? 'rotate-90' : ''
+                }`}
+                aria-hidden="true"
+              />
+              <Clock
+                className="w-3.5 h-3.5 shrink-0 text-ink-muted"
+                aria-hidden="true"
+              />
+              <span className="truncate ml-0.5">最近使用</span>
+              {recentFiles.length > 0 && (
+                <span className="text-[11px] font-normal text-ink-muted tabular-nums ml-1">
+                  {recentFiles.length}
+                </span>
+              )}
+            </button>
+
+            {recentFiles.length > 0 && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClearRecentFiles();
+                }}
+                title="清空最近记录"
+                aria-label="清空最近使用的文档记录"
+                className="opacity-0 group-hover:opacity-100 focus:opacity-100 px-1.5 py-0.5 rounded text-[10px] text-ink-muted hover:text-ink hover:bg-hover cursor-pointer shrink-0 transition-opacity whitespace-nowrap"
+              >
+                清空
+              </button>
+            )}
+          </div>
+
+          <div
+            aria-hidden={!recentExpanded}
+            className={`grid transition-[grid-template-rows,opacity] duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+              recentExpanded
+                ? 'grid-rows-[1fr] opacity-100'
+                : 'grid-rows-[0fr] opacity-0 pointer-events-none'
+            }`}
+          >
+            <div
+              className="overflow-hidden"
+              {...(!recentExpanded
+                ? ({ inert: true } as unknown as React.HTMLAttributes<HTMLDivElement>)
+                : {})}
+            >
+              {recentFiles.length === 0 ? (
+                <p className="pl-7 pr-2 py-1.5 text-[11px] text-ink-muted">
+                  暂无最近打开的文档
+                </p>
+              ) : (
+                <ul className="mt-0.5 max-h-48 overflow-y-auto space-y-0.5 pb-0.5">
+                  {recentFiles.map((entry) => {
+                    const normEntry = entry.filePath.replace(/\\/g, '/').toLowerCase();
+                    const isCurrent = Boolean(
+                      normActiveFilePath && normEntry === normActiveFilePath
+                    );
+                    const isRenamingThis =
+                      renamingTarget?.kind === 'recent' &&
+                      renamingTarget.key === normEntry;
+                    return (
+                      <li key={entry.filePath}>
+                        {isRenamingThis ? (
+                          <div
+                            style={{ paddingLeft: '20px' }}
+                            className="w-full pr-2 py-1 rounded-md bg-subtle flex items-center gap-1.5"
+                          >
+                            <FileTypeIcon
+                              fileName={entry.filePath}
+                              className="w-3.5 h-3.5 shrink-0"
+                            />
+                            <input
+                              ref={renameInputRef}
+                              type="text"
+                              value={renameDraft}
+                              onChange={(e) => setRenameDraft(e.target.value)}
+                              onBlur={commitSidebarRename}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                                  e.preventDefault();
+                                  commitSidebarRename();
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  setRenamingTarget(null);
+                                }
+                              }}
+                              onMouseDown={(e) => e.stopPropagation()}
+                              onClick={(e) => e.stopPropagation()}
+                              className="w-full min-w-0 bg-canvas border border-hairline rounded px-1 py-0.5 text-xs text-ink focus:outline-none"
+                            />
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onOpenRecentFile(entry)}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setFolderContext(null);
+                              const pos = clampMenuPos(e.clientX, e.clientY, 325);
+                              setFileContext({
+                                kind: 'recent',
+                                entry,
+                                matchedDoc: findDocByPath(entry.filePath),
+                                ...pos,
+                              });
+                            }}
+                            title={entry.filePath}
+                            style={{ paddingLeft: '20px' }}
+                            className={`w-full pr-2 py-1 rounded-md text-left text-xs flex items-center gap-1.5 cursor-pointer transition-colors duration-100 ${
+                              isCurrent
+                                ? 'bg-subtle text-ink font-medium'
+                                : 'text-ink-secondary hover:text-ink hover:bg-hover/70'
+                            }`}
+                          >
+                            <FileTypeIcon
+                              fileName={entry.filePath}
+                              className="w-3.5 h-3.5 shrink-0"
+                            />
+                            <span className="truncate">
+                              {entry.title || '无标题'}
+                            </span>
+                          </button>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </div>
+        </div>
       </aside>
 
-      {/* Right-Click Context Menu on Pinned / Folder Markdown File (Unified with Tab Context Menu) */}
+      {/* Right-Click Context Menu on Pinned / Folder Document File (Unified with Tab Context Menu) */}
       {fileContext &&
         (() => {
           const doc =
@@ -1021,7 +1220,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       } else if (fileContext.kind === 'recent') {
                         setRenamingTarget({
                           kind: 'recent',
-                          key: fileContext.entry.filePath.replace(/\\/g, '/').toLowerCase(),
+                          key: fileContext.entry.filePath
+                            .replace(/\\/g, '/')
+                            .toLowerCase(),
                           docId: doc?.id,
                           filePath: fileContext.entry.filePath,
                         });
@@ -1085,7 +1286,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onTrashWorkspaceFile && filePath && isNativeDesktop
                   ? () => {
                       const folderId =
-                        fileContext.kind === 'workspace' ? fileContext.folderId : undefined;
+                        fileContext.kind === 'workspace'
+                          ? fileContext.folderId
+                          : undefined;
                       void onTrashWorkspaceFile(folderId, filePath, title);
                     }
                   : undefined
@@ -1097,36 +1300,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
         })()}
 
       {/* Right-Click Context Menu on Project Folder / Subfolder Row */}
-      {folderContext && (
-        <div
-          ref={folderMenuRef}
-          role="menu"
-          aria-label="项目文件夹菜单"
-          onContextMenu={(e) => e.preventDefault()}
-          style={{ left: folderContext.x, top: folderContext.y }}
-          className="fixed z-50 w-48 rounded-xl border border-hairline bg-surface p-1 shadow-lg text-xs text-ink select-none"
-        >
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              const { folder, subDirEntry } = folderContext;
-              setFolderContext(null);
-              beginCreateInFolder(
-                folder.id,
-                'file',
-                subDirEntry?.fullPath,
-                subDirEntry ? subDirEntry.relativePath : undefined
-              );
-            }}
-            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
-          >
-            <FilePlus2 className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-            <span>新建文件...</span>
-          </button>
-
-          {onCreateSubfolderInFolder &&
-            (isNativeDesktop || !folderContext.subDirEntry) && (
+      {folderContext &&
+        (() => {
+          const targetDirPath = resolveFolderContextPath(folderContext);
+          return (
+            <div
+              ref={folderMenuRef}
+              role="menu"
+              aria-label="项目文件夹菜单"
+              onContextMenu={(e) => e.preventDefault()}
+              style={{ left: folderContext.x, top: folderContext.y }}
+              className="fixed z-50 w-48 rounded-xl border border-hairline bg-surface p-1 shadow-lg text-xs text-ink select-none"
+            >
               <button
                 type="button"
                 role="menuitem"
@@ -1135,77 +1320,144 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   setFolderContext(null);
                   beginCreateInFolder(
                     folder.id,
-                    'dir',
+                    'file',
                     subDirEntry?.fullPath,
                     subDirEntry ? subDirEntry.relativePath : undefined
                   );
                 }}
                 className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
               >
-                <FolderPlus className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                <span>新建子文件夹...</span>
+                <FilePlus2 className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                <span>新建文件...</span>
               </button>
-            )}
 
-          {!folderContext.subDirEntry && onRefreshWorkspaceFolder && (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                const fid = folderContext.folder.id;
-                setFolderContext(null);
-                void onRefreshWorkspaceFolder(fid);
-              }}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
-            >
-              <RefreshCw className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-              <span>刷新目录</span>
-            </button>
-          )}
+              {onCreateSubfolderInFolder &&
+                (isNativeDesktop || !folderContext.subDirEntry) && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const { folder, subDirEntry } = folderContext;
+                      setFolderContext(null);
+                      beginCreateInFolder(
+                        folder.id,
+                        'dir',
+                        subDirEntry?.fullPath,
+                        subDirEntry ? subDirEntry.relativePath : undefined
+                      );
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                  >
+                    <FolderPlus
+                      className="w-3.5 h-3.5 text-ink-muted"
+                      aria-hidden="true"
+                    />
+                    <span>新建子文件夹...</span>
+                  </button>
+                )}
 
-          <div className="my-1 h-px bg-hairline" aria-hidden="true" />
+              <div className="my-1 h-px bg-hairline" aria-hidden="true" />
 
-          {folderContext.subDirEntry ? (
-            onTrashWorkspaceFile &&
-            isNativeDesktop &&
-            folderContext.subDirEntry.fullPath && (
               <button
                 type="button"
                 role="menuitem"
                 onClick={() => {
-                  const { folder, subDirEntry } = folderContext;
                   setFolderContext(null);
-                  if (subDirEntry?.fullPath) {
-                    void onTrashWorkspaceFile(
-                      folder.id,
-                      subDirEntry.fullPath,
-                      subDirEntry.name
-                    );
-                  }
+                  onRevealDoc(targetDirPath);
                 }}
-                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-rose-600 dark:text-rose-400 hover:bg-subtle transition-colors cursor-pointer"
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
               >
-                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>移至回收站</span>
+                <FolderOpen
+                  className="w-3.5 h-3.5 text-ink-muted"
+                  aria-hidden="true"
+                />
+                <span>打开文件位置</span>
               </button>
-            )
-          ) : (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                const fid = folderContext.folder.id;
-                setFolderContext(null);
-                onRequestRemoveWorkspaceFolder(fid);
-              }}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-rose-600 dark:text-rose-400 hover:bg-subtle transition-colors cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>移除文件夹</span>
-            </button>
-          )}
-        </div>
-      )}
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setFolderContext(null);
+                  onCopyDocPath(targetDirPath);
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                <span>复制目录路径</span>
+              </button>
+
+              {!folderContext.subDirEntry && onRefreshWorkspaceFolder && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const fid = folderContext.folder.id;
+                    setFolderContext(null);
+                    void onRefreshWorkspaceFolder(fid);
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                >
+                  <RefreshCw
+                    className="w-3.5 h-3.5 text-ink-muted"
+                    aria-hidden="true"
+                  />
+                  <span>刷新目录</span>
+                </button>
+              )}
+
+              {(folderContext.subDirEntry
+                ? Boolean(
+                    onTrashWorkspaceFile &&
+                      isNativeDesktop &&
+                      folderContext.subDirEntry.fullPath
+                  )
+                : true) && (
+                <div className="my-1 h-px bg-hairline" aria-hidden="true" />
+              )}
+
+              {folderContext.subDirEntry ? (
+                onTrashWorkspaceFile &&
+                isNativeDesktop &&
+                folderContext.subDirEntry.fullPath && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const { folder, subDirEntry } = folderContext;
+                      setFolderContext(null);
+                      if (subDirEntry?.fullPath) {
+                        void onTrashWorkspaceFile(
+                          folder.id,
+                          subDirEntry.fullPath,
+                          subDirEntry.name
+                        );
+                      }
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-rose-600 dark:text-rose-400 hover:bg-subtle transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>移至回收站</span>
+                  </button>
+                )
+              ) : (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const fid = folderContext.folder.id;
+                    setFolderContext(null);
+                    onRequestRemoveWorkspaceFolder(fid);
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-rose-600 dark:text-rose-400 hover:bg-subtle transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>移除文件夹</span>
+                </button>
+              )}
+            </div>
+          );
+        })()}
     </>
   );
 };

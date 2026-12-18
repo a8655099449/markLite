@@ -1,4 +1,5 @@
 import type { EngineChannel } from '../types/editor';
+import { isWebCompatibilityMode } from '../utils/safeStorage';
 
 export const APP_NAME = 'MarkLite';
 export const APP_VERSION = '0.3.1';
@@ -12,7 +13,7 @@ export const DEFAULT_GITHUB_REPO: string =
   (import.meta.env?.VITE_GITHUB_REPO as string | undefined)?.trim() ||
   'a8655099449/markLite';
 
-export type RuntimeCarrier = 'lite-tauri' | 'compat-electron' | 'web';
+export type RuntimeCarrier = 'lite-tauri' | 'compat-electron' | 'web-compat' | 'web';
 
 export function detectRuntimeCarrier(): RuntimeCarrier {
   if (typeof window === 'undefined') return 'web';
@@ -26,6 +27,9 @@ export function detectRuntimeCarrier(): RuntimeCarrier {
   ) {
     return 'compat-electron';
   }
+  if (isWebCompatibilityMode()) {
+    return 'web-compat';
+  }
   return 'web';
 }
 
@@ -35,8 +39,10 @@ export function getRuntimeCarrierLabel(carrier: RuntimeCarrier): string {
       return 'Lite 轻量引擎 (Tauri Native WebView)';
     case 'compat-electron':
       return 'Compat 兼容引擎 (Chromium 内核)';
+    case 'web-compat':
+      return 'Web 兼容模式 (AI Studio / 沙箱环境)';
     case 'web':
-      return 'Web 预览模式';
+      return 'Web 浏览器模式';
   }
 }
 

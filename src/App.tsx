@@ -35,6 +35,8 @@ import { UpdateDialog } from './components/UpdateDialog';
 import { WordEditor, type WordEditorHandle } from './components/WordEditor';
 import { PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
 import { ImageViewer } from './components/ImageViewer';
+import { EpubViewer, type EpubViewerHandle } from './components/EpubViewer';
+import { SpreadsheetViewer } from './components/SpreadsheetViewer';
 import { INITIAL_DOCUMENTS, MINIMALIST_THEMES } from './constants/themes';
 import {
   DEFAULT_GITHUB_REPO,
@@ -53,6 +55,7 @@ import {
   loadDocxPreservedContext,
   removeBinaryAssetsForDoc,
   saveDocxPreservedContext,
+  saveEpubBytesForDoc,
   saveImageBytesForDoc,
   savePdfBytesForDoc,
 } from './utils/docBinaryStore';
@@ -60,6 +63,10 @@ import {
   detectDocKindFromName,
   getDocumentKind,
   getMimeTypeFromImageName,
+  getStructuredLanguageLabel,
+  isJsonFileName,
+  isStructuredTextFileName,
+  isZipBundleFileName,
   stripDocExtension,
 } from './utils/docType';
 import {
@@ -69,6 +76,25 @@ import {
   parseDocxBytes,
   wordHtmlToMarkdown,
 } from './utils/docxCodec';
+import { encodeTextWithEncoding, formatJsonContent } from './utils/encodingDetect';
+import { buildEpubBytes } from './utils/epubCodec';
+import {
+  buildMarkdownBundleZip,
+  computeBacklinksForDocument,
+  extractFilesFromZipArchive,
+  type BacklinkReference,
+  type ScannableNoteSource,
+} from './utils/knowledgeBundle';
+import {
+  buildXlsxBytes,
+  createBlankWorkbook,
+  deserializeWorkbookState,
+  markdownTablesToWorkbook,
+  serializeDelimitedRows,
+  serializeWorkbookState,
+  workbookToMarkdownDocument,
+} from './utils/sheetCodec';
+import { pullBackupFromWebDav, pushBackupToWebDav } from './utils/syncBridge';
 import {
   compressImageFile,
   loadAllImageAssetsFromDb,
@@ -78,17 +104,23 @@ import {
 import {
   bindBrowserDocWorkspaceRoot,
   bindBrowserFileHandle,
+  buildVirtualWorkspaceFromFileList,
   clearCustomImageDirectory,
   clearDefaultDocDirectory,
   closeNativeWindow,
   createWorkspaceMarkdownFile,
   createWorkspaceSubfolder,
+  decodeOpenedFileFromBytes,
   exportHtmlDocumentToLocal,
+  getWorkspaceDirFingerprint,
   hasBoundBrowserWorkspaceRoot,
   hasBoundLocalTarget,
+  hasBrowserDirectoryPicker,
+  hasBrowserFsAccess,
   hydrateBrowserDefaultDocDirHandle,
   hydrateBrowserImageDirHandle,
   isTauriNativeClient,
+  isVirtualWorkspaceRoot,
   listSiblingImagePathsNative,
   moveLocalWorkspaceFile,
   openLocalMarkdownViaPicker,
@@ -105,6 +137,7 @@ import {
   releaseBrowserFileHandle,
   renameLocalMarkdownFile,
   revealLocalFileInFolder,
+  saveBinaryDocumentToLocal,
   saveDocxDocumentToLocal,
   saveMarkdownDocumentToLocal,
   subscribeOpenFilesEvent,
@@ -115,6 +148,7 @@ import {
 } from './utils/localFileBridge';
 import { uploadImageToHost } from './utils/imageHost';
 import { recordDocumentSnapshot } from './utils/localHistory';
+import { isWebCompatibilityMode, safeLocalStorage } from './utils/safeStorage';
 import { exportWeChatHtml } from './utils/wechatExport';
 import { extractPdfContent, setPdfRuntimeRepoHint } from './utils/pdfReader';
 import {
@@ -148,7 +182,7 @@ const STORAGE_KEYS = {
 
 function loadInitialRecentFiles(): RecentFileEntry[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.recentFiles);
+    const raw = safeLocalStorage.getItem(STORAGE_KEYS.recentFiles);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
@@ -166,7 +200,7 @@ function loadInitialRecentFiles(): RecentFileEntry[] {
 
 function loadInitialWorkspaceFolders(): WorkspaceFolderState[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.workspaceFolders);
+    const raw = safeLocalStorage.getItem(STORAGE_KEYS.workspaceFolders);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
@@ -212,13 +246,17 @@ function getDefaultSettings(): EditorSettings {
     imageHostToken: '',
     imageHostFieldName: 'file',
     imageHostResponsePath: '',
+    webdavEndpoint: '',
+    webdavUsername: '',
+    webdavPassword: '',
+    webdavRemoteDir: 'MarkLite',
   };
 }
 
 function loadInitialSettings(): EditorSettings {
   const defaults = getDefaultSettings();
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.settings);
+    const raw = safeLocalStorage.getItem(STORAGE_KEYS.settings);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<EditorSettings>;
       return {
@@ -309,6 +347,22 @@ function loadInitialSettings(): EditorSettings {
           typeof parsed.imageHostResponsePath === 'string'
             ? parsed.imageHostResponsePath
             : defaults.imageHostResponsePath,
+        webdavEndpoint:
+          typeof parsed.webdavEndpoint === 'string'
+            ? parsed.webdavEndpoint
+            : defaults.webdavEndpoint,
+        webdavUsername:
+          typeof parsed.webdavUsername === 'string'
+            ? parsed.webdavUsername
+            : defaults.webdavUsername,
+        webdavPassword:
+          typeof parsed.webdavPassword === 'string'
+            ? parsed.webdavPassword
+            : defaults.webdavPassword,
+        webdavRemoteDir:
+          typeof parsed.webdavRemoteDir === 'string'
+            ? parsed.webdavRemoteDir
+            : defaults.webdavRemoteDir,
       };
     }
   } catch {
@@ -319,7 +373,7 @@ function loadInitialSettings(): EditorSettings {
 
 function loadInitialDocuments(): MarkdownDocument[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.docs);
+    const raw = safeLocalStorage.getItem(STORAGE_KEYS.docs);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.length > 0) {
@@ -347,12 +401,12 @@ function createBlankDocument(existingDocs: MarkdownDocument[]): MarkdownDocument
 export default function App() {
   const [documents, setDocuments] = useState<MarkdownDocument[]>(loadInitialDocuments);
   const [activeDocId, setActiveDocId] = useState<string>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.activeDocId);
+    const saved = safeLocalStorage.getItem(STORAGE_KEYS.activeDocId);
     return saved || INITIAL_DOCUMENTS[0].id;
   });
 
   const [mode, setMode] = useState<EditorMode>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.mode);
+    const saved = safeLocalStorage.getItem(STORAGE_KEYS.mode);
     if (saved === 'preview' || saved === 'source' || saved === 'split') {
       return saved;
     }
@@ -360,7 +414,7 @@ export default function App() {
   });
 
   const [theme, setTheme] = useState<ThemeId>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.theme);
+    const saved = safeLocalStorage.getItem(STORAGE_KEYS.theme);
     if (MINIMALIST_THEMES.some((t) => t.id === saved)) {
       return saved as ThemeId;
     }
@@ -369,14 +423,14 @@ export default function App() {
 
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
     try {
-      return localStorage.getItem(STORAGE_KEYS.sidebarOpen) === 'true';
+      return safeLocalStorage.getItem(STORAGE_KEYS.sidebarOpen) === 'true';
     } catch {
       return false;
     }
   });
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     try {
-      const saved = Number(localStorage.getItem(STORAGE_KEYS.sidebarWidth));
+      const saved = Number(safeLocalStorage.getItem(STORAGE_KEYS.sidebarWidth));
       if (Number.isFinite(saved) && saved >= 160 && saved <= 460) {
         return saved;
       }
@@ -402,7 +456,7 @@ export default function App() {
   } | null>(null);
   const [splitPercent, setSplitPercent] = useState<number>(() => {
     try {
-      const saved = Number(localStorage.getItem(STORAGE_KEYS.splitPercent));
+      const saved = Number(safeLocalStorage.getItem(STORAGE_KEYS.splitPercent));
       if (Number.isFinite(saved) && saved >= 20 && saved <= 80) {
         return saved;
       }
@@ -439,6 +493,9 @@ export default function App() {
   const [zenMode, setZenMode] = useState<boolean>(false);
   const [activeOutlineLine, setActiveOutlineLine] = useState<number>(1);
   const [pdfOutlineItems, setPdfOutlineItems] = useState<OutlineNodeItem[]>([]);
+  const [epubOutlineItems, setEpubOutlineItems] = useState<OutlineNodeItem[]>([]);
+  const [activeEpubOutlineId, setActiveEpubOutlineId] = useState<string | null>(null);
+  const [virtualNotesCache, setVirtualNotesCache] = useState<ScannableNoteSource[]>([]);
   const [statsPopoverOpen, setStatsPopoverOpen] = useState<boolean>(false);
 
   useEffect(() => {
@@ -449,7 +506,10 @@ export default function App() {
   const directPreviewRef = useRef<DirectPreviewHandle>(null);
   const wordEditorRef = useRef<WordEditorHandle>(null);
   const pdfViewerRef = useRef<PdfViewerHandle>(null);
+  const epubViewerRef = useRef<EpubViewerHandle>(null);
+  const dirFingerprintRef = useRef<Map<string, string>>(new Map());
   const browserFileInputRef = useRef<HTMLInputElement>(null);
+  const browserDirInputRef = useRef<HTMLInputElement | null>(null);
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const statsPopoverRef = useRef<HTMLDivElement>(null);
   const closedDocsRef = useRef<MarkdownDocument[]>([]);
@@ -479,47 +539,55 @@ export default function App() {
 
   // Hydrate persisted local images from IndexedDB & browser dir handle on boot
   useEffect(() => {
-    loadAllImageAssetsFromDb().then((stored) => {
-      if (Object.keys(stored).length > 0) {
-        setImageAssets((prev) => ({ ...stored, ...prev }));
-      }
-    });
+    loadAllImageAssetsFromDb()
+      .then((stored) => {
+        if (Object.keys(stored).length > 0) {
+          setImageAssets((prev) => ({ ...stored, ...prev }));
+        }
+      })
+      .catch(() => {});
 
     if (!isTauriNativeClient()) {
-      hydrateBrowserImageDirHandle().then((dirName) => {
-        if (dirName) {
-          setSettings((prev) =>
-            prev.customImageDir ? prev : { ...prev, customImageDir: dirName }
-          );
-        }
-      });
-      hydrateBrowserDefaultDocDirHandle().then((dirName) => {
-        if (dirName) {
-          setSettings((prev) =>
-            prev.defaultDocDir ? prev : { ...prev, defaultDocDir: dirName }
-          );
-        }
-      });
-      loadBrowserWorkspaceFolders().then(async (records) => {
-        if (records.length === 0) return;
-        const hydrated: WorkspaceFolderState[] = [];
-        for (const rec of records) {
-          const refreshed = await refreshWorkspaceFolder({
-            rootDirHandle: rec.handle,
-          });
-          if (refreshed) {
-            hydrated.push({
-              id: rec.id,
-              folderName: refreshed.folderName || rec.folderName,
-              rootDirHandle: rec.handle,
-              entries: refreshed.entries,
-            });
+      hydrateBrowserImageDirHandle()
+        .then((dirName) => {
+          if (dirName) {
+            setSettings((prev) =>
+              prev.customImageDir ? prev : { ...prev, customImageDir: dirName }
+            );
           }
-        }
-        if (hydrated.length > 0) {
-          setWorkspaceFolders((prev) => (prev.length > 0 ? prev : hydrated));
-        }
-      });
+        })
+        .catch(() => {});
+      hydrateBrowserDefaultDocDirHandle()
+        .then((dirName) => {
+          if (dirName) {
+            setSettings((prev) =>
+              prev.defaultDocDir ? prev : { ...prev, defaultDocDir: dirName }
+            );
+          }
+        })
+        .catch(() => {});
+      loadBrowserWorkspaceFolders()
+        .then(async (records) => {
+          if (records.length === 0) return;
+          const hydrated: WorkspaceFolderState[] = [];
+          for (const rec of records) {
+            const refreshed = await refreshWorkspaceFolder({
+              rootDirHandle: rec.handle,
+            });
+            if (refreshed) {
+              hydrated.push({
+                id: rec.id,
+                folderName: refreshed.folderName || rec.folderName,
+                rootDirHandle: rec.handle,
+                entries: refreshed.entries,
+              });
+            }
+          }
+          if (hydrated.length > 0) {
+            setWorkspaceFolders((prev) => (prev.length > 0 ? prev : hydrated));
+          }
+        })
+        .catch(() => {});
     } else {
       // Refresh persisted workspace project trees on native desktop startup
       const savedFolders = loadInitialWorkspaceFolders();
@@ -577,7 +645,7 @@ export default function App() {
     } else {
       root.classList.remove('dark');
     }
-    localStorage.setItem(STORAGE_KEYS.theme, theme);
+    safeLocalStorage.setItem(STORAGE_KEYS.theme, theme);
   }, [theme]);
 
   useEffect(() => {
@@ -588,26 +656,26 @@ export default function App() {
         }
         return d;
       });
-      localStorage.setItem(STORAGE_KEYS.docs, JSON.stringify(compactDocs));
+      safeLocalStorage.setItem(STORAGE_KEYS.docs, JSON.stringify(compactDocs));
     } catch {
       // Ignore storage quota errors for large rich docs
     }
   }, [documents]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.activeDocId, activeDocId);
+    safeLocalStorage.setItem(STORAGE_KEYS.activeDocId, activeDocId);
   }, [activeDocId]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.mode, mode);
+    safeLocalStorage.setItem(STORAGE_KEYS.mode, mode);
   }, [mode]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(settings));
+    safeLocalStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(settings));
   }, [settings]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.splitPercent, String(splitPercent));
+    safeLocalStorage.setItem(STORAGE_KEYS.splitPercent, String(splitPercent));
   }, [splitPercent]);
 
   useEffect(() => {
@@ -664,7 +732,7 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.sidebarOpen, String(sidebarOpen));
+      safeLocalStorage.setItem(STORAGE_KEYS.sidebarOpen, String(sidebarOpen));
     } catch {
       // Ignore storage quota errors
     }
@@ -672,7 +740,7 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.recentFiles, JSON.stringify(recentFiles));
+      safeLocalStorage.setItem(STORAGE_KEYS.recentFiles, JSON.stringify(recentFiles));
     } catch {
       // Ignore storage quota errors
     }
@@ -685,14 +753,16 @@ export default function App() {
         folderName: f.folderName,
         rootPath: f.rootPath,
       }));
-      localStorage.setItem(STORAGE_KEYS.workspaceFolders, JSON.stringify(meta));
+      safeLocalStorage.setItem(STORAGE_KEYS.workspaceFolders, JSON.stringify(meta));
     } catch {
       // Ignore storage quota errors
     }
     if (!isTauriNativeClient()) {
       void saveBrowserWorkspaceFolders(
         workspaceFolders
-          .filter((f) => Boolean(f.rootDirHandle))
+          .filter(
+            (f) => Boolean(f.rootDirHandle) && !isVirtualWorkspaceRoot(f.rootDirHandle)
+          )
           .map((f) => ({
             id: f.id,
             folderName: f.folderName,
@@ -718,7 +788,7 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.sidebarWidth, String(sidebarWidth));
+      safeLocalStorage.setItem(STORAGE_KEYS.sidebarWidth, String(sidebarWidth));
     } catch {
       // Ignore storage quota errors
     }
@@ -836,9 +906,13 @@ export default function App() {
     const textForStats =
       activeDocKind === 'docx'
         ? extractPlainTextFromHtml(activeDoc.content)
-        : activeDoc.content;
+        : activeDocKind === 'sheet'
+          ? workbookToMarkdownDocument(
+              deserializeWorkbookState(activeDoc.content, activeDoc.title)
+            )
+          : activeDoc.content;
     return calculateStats(textForStats);
-  }, [activeDoc.content, activeDocKind]);
+  }, [activeDoc.content, activeDoc.title, activeDocKind]);
   const headings = useMemo(
     () => (activeDocKind === 'markdown' ? extractHeadings(activeDoc.content) : []),
     [activeDoc.content, activeDocKind]
@@ -875,10 +949,16 @@ export default function App() {
     if (activeDocKind === 'pdf') {
       return pdfOutlineItems;
     }
+    if (activeDocKind === 'epub') {
+      return epubOutlineItems;
+    }
     return [];
-  }, [activeDoc.content, activeDocKind, headings, pdfOutlineItems]);
+  }, [activeDoc.content, activeDocKind, epubOutlineItems, headings, pdfOutlineItems]);
 
   const activeOutlineId = useMemo<string | null>(() => {
+    if (activeDocKind === 'epub') {
+      return activeEpubOutlineId || outlineItems[0]?.id || null;
+    }
     if (activeDocKind !== 'markdown' || outlineItems.length === 0) return null;
     let current = outlineItems[0]?.id || null;
     for (const item of outlineItems) {
@@ -887,7 +967,62 @@ export default function App() {
       }
     }
     return current;
-  }, [activeDocKind, activeOutlineLine, outlineItems]);
+  }, [activeDocKind, activeEpubOutlineId, activeOutlineLine, outlineItems]);
+
+  // Cache virtual workspace Markdown files in background so backlinks work across imported folders / .zip vaults
+  useEffect(() => {
+    let cancelled = false;
+    const loadVirtualNotes = async () => {
+      const collected: ScannableNoteSource[] = [];
+      for (const folder of workspaceFolders) {
+        if (!isVirtualWorkspaceRoot(folder.rootDirHandle)) continue;
+        for (const [relPath, file] of folder.rootDirHandle.filesMap.entries()) {
+          if (collected.length >= 60) break;
+          if (!/\.(md|markdown|txt)$/i.test(file.name) || file.size > 512_000) continue;
+          try {
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            const decoded = decodeOpenedFileFromBytes(relPath, bytes);
+            collected.push({
+              filePath: relPath,
+              title: decoded.name,
+              content: decoded.content,
+            });
+          } catch {
+            // Skip unreadable virtual file
+          }
+        }
+      }
+      if (!cancelled) {
+        setVirtualNotesCache(collected);
+      }
+    };
+    void loadVirtualNotes();
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceFolders]);
+
+  const activeBacklinks = useMemo<BacklinkReference[]>(() => {
+    if (activeDocKind !== 'markdown') return [];
+    const openSources: ScannableNoteSource[] = documents
+      .filter((d) => getDocumentKind(d) === 'markdown' && d.id !== activeDoc.id)
+      .map((d) => ({
+        docId: d.id,
+        filePath: d.filePath,
+        title: d.title,
+        content: d.content,
+      }));
+    const openPaths = new Set(
+      documents
+        .map((d) => d.filePath?.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase())
+        .filter((p): p is string => Boolean(p))
+    );
+    const extraVirtual = virtualNotesCache.filter((v) => {
+      if (!v.filePath) return true;
+      return !openPaths.has(v.filePath.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase());
+    });
+    return computeBacklinksForDocument(activeDoc, [...openSources, ...extraVirtual]);
+  }, [activeDoc, activeDocKind, documents, virtualNotesCache]);
 
   const findRegexError = useMemo(
     () => validateSearchRegex(findQuery, findUseRegex),
@@ -1089,12 +1224,17 @@ export default function App() {
       }
 
       const cleanTitle = stripDocExtension(trimmed);
+      const inferredVirtualPath =
+        !target.filePath && isStructuredTextFileName(trimmed)
+          ? trimmed
+          : undefined;
       setDocuments((prev) =>
         prev.map((doc) =>
           doc.id === docId
             ? {
                 ...doc,
                 title: cleanTitle,
+                filePath: doc.filePath || inferredVirtualPath,
                 isDirty: doc.filePath ? doc.isDirty : true,
                 updatedAt: Date.now(),
               }
@@ -1287,6 +1427,48 @@ export default function App() {
     });
   }, []);
 
+  const handleCreateSheetDoc = useCallback(() => {
+    setDocuments((prev) => {
+      const sheetCount = prev.filter((d) => getDocumentKind(d) === 'sheet').length;
+      const title = sheetCount === 0 ? '新数据表格' : `新数据表格 ${sheetCount + 1}`;
+      const newDoc: MarkdownDocument = {
+        id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title,
+        docKind: 'sheet',
+        content: serializeWorkbookState(createBlankWorkbook('Sheet1')),
+        updatedAt: Date.now(),
+        isDirty: false,
+      };
+      setActiveDocId(newDoc.id);
+      return [...prev, newDoc];
+    });
+  }, []);
+
+  const handleFormatActiveJson = useCallback(
+    (minify: boolean) => {
+      if (activeDocKind !== 'markdown') return;
+      try {
+        const formatted = formatJsonContent(activeDoc.content, minify);
+        updateActiveContent(formatted);
+        showToast(minify ? '已压缩 JSON 内容' : '已格式化 JSON 缩进');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'JSON 格式化失败');
+      }
+    },
+    [activeDoc.content, activeDocKind, showToast, updateActiveContent]
+  );
+
+  const handleConvertActiveEncodingToUtf8 = useCallback(() => {
+    setDocuments((prev) =>
+      prev.map((d) =>
+        d.id === activeDoc.id
+          ? { ...d, encoding: 'UTF-8', isDirty: true, updatedAt: Date.now() }
+          : d
+      )
+    );
+    showToast('已将文稿编码转为 UTF-8（按 Ctrl+S 保存落盘）');
+  }, [activeDoc.id, showToast]);
+
   const triggerDownload = useCallback((filename: string, mimeType: string, content: string) => {
     const blob = new Blob([content], { type: mimeType });
     const url = URL.createObjectURL(blob);
@@ -1341,14 +1523,24 @@ export default function App() {
 
   const handlePrintPdf = useCallback(
     (docId: string = activeDoc.id) => {
+      const invokePrint = () => {
+        try {
+          window.print();
+          if (isWebCompatibilityMode()) {
+            showToast('已唤起打印（若预览沙箱拦截打印弹窗，可使用主菜单「导出独立 HTML」后打印）');
+          }
+        } catch {
+          showToast('当前预览沙箱限制了直接打印，请使用主菜单「导出独立 HTML」后打印');
+        }
+      };
       if (docId !== activeDoc.id) {
         setActiveDocId(docId);
-        window.setTimeout(() => window.print(), 80);
+        window.setTimeout(invokePrint, 80);
       } else {
-        window.print();
+        invokePrint();
       }
     },
-    [activeDoc.id]
+    [activeDoc.id, showToast]
   );
 
   const handleCopyRichText = useCallback(
@@ -1570,7 +1762,7 @@ export default function App() {
 
       if (!canPersistToLocal) {
         try {
-          localStorage.setItem(STORAGE_KEYS.docs, JSON.stringify(documents));
+          safeLocalStorage.setItem(STORAGE_KEYS.docs, JSON.stringify(documents));
           lastAutoSavedSigRef.current.set(targetDoc.id, sig);
           if (!options?.quiet) {
             showToast('草稿已自动保存');
@@ -1825,9 +2017,89 @@ export default function App() {
         showToast('PDF 为只读预览格式，可点击「转为 Word 编辑」或「提取 Markdown」');
         return false;
       }
+      if (kind === 'epub') {
+        showToast('EPUB 电子书为阅读模式，可点击右上角提取为 Markdown 编辑');
+        return false;
+      }
       if (kind === 'image') {
         showToast('图片文件当前为预览模式');
         return false;
+      }
+
+      if (kind === 'sheet') {
+        try {
+          const wb = deserializeWorkbookState(targetDoc.content, targetDoc.title);
+          const existingExtMatch = targetDoc.filePath?.match(/\.(xlsx|csv|tsv)$/i);
+          const saveExt =
+            !forceSaveAs && existingExtMatch
+              ? existingExtMatch[1].toLowerCase()
+              : 'xlsx';
+          let bytes: Uint8Array;
+          let mimeType: string;
+          let description: string;
+
+          if (saveExt === 'csv' || saveExt === 'tsv') {
+            const activeSheet =
+              wb.sheets[Math.min(wb.activeSheetIndex, wb.sheets.length - 1)] ||
+              wb.sheets[0];
+            const text = serializeDelimitedRows(
+              activeSheet?.rows || [['']],
+              saveExt === 'tsv' ? '\t' : ','
+            );
+            bytes = encodeTextWithEncoding(
+              text,
+              targetDoc.encoding === 'UTF-8 BOM' ? 'UTF-8 BOM' : 'UTF-8'
+            );
+            mimeType = saveExt === 'tsv' ? 'text/tab-separated-values' : 'text/csv';
+            description =
+              saveExt === 'tsv' ? 'TSV 制表符分隔表格 (.tsv)' : 'CSV 逗号分隔表格 (.csv)';
+          } else {
+            bytes = buildXlsxBytes(wb);
+            mimeType =
+              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+            description = 'Excel 电子表格 (.xlsx)';
+          }
+
+          const res = await saveBinaryDocumentToLocal({
+            docId: targetDoc.id,
+            existingPath: targetDoc.filePath,
+            defaultName: targetDoc.title || '新数据表格',
+            ext: saveExt,
+            mimeType,
+            description,
+            bytes,
+            forceSaveAs,
+            defaultDocDir: settings.defaultDocDir,
+            onDownloadFallback: (filename, raw) =>
+              triggerBinaryDownload(filename, mimeType, raw),
+          });
+          if (!res.saved) return false;
+          if (res.path) {
+            recordRecentFile(res.name || targetDoc.title, res.path);
+          }
+          setDocuments((prev) =>
+            prev.map((d) =>
+              d.id === targetDoc.id
+                ? {
+                    ...d,
+                    filePath: res.path ?? d.filePath,
+                    title: res.name || d.title,
+                    isDirty: false,
+                    updatedAt: Date.now(),
+                  }
+                : d
+            )
+          );
+          showToast(
+            res.path
+              ? `已保存表格：${res.path}`
+              : `已保存表格：${res.name || targetDoc.title}.${saveExt}`
+          );
+          return true;
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : '保存表格失败');
+          return false;
+        }
       }
 
       if (kind === 'docx') {
@@ -1998,6 +2270,7 @@ export default function App() {
         let preserved: { preservedEntries: Record<string, Uint8Array> } | undefined;
         let pdfBytes: Uint8Array | undefined;
         let imageBytes: Uint8Array | undefined;
+        let epubBytes: Uint8Array | undefined;
 
         if (docKind === 'docx' && rawPayload.binaryBytes) {
           const parsed = parseDocxBytes(rawPayload.binaryBytes);
@@ -2009,7 +2282,13 @@ export default function App() {
         } else if (docKind === 'image' && rawPayload.binaryBytes) {
           payload = { ...payload, content: '' };
           imageBytes = rawPayload.binaryBytes;
+        } else if (docKind === 'epub' && rawPayload.binaryBytes) {
+          payload = { ...payload, content: '' };
+          epubBytes = rawPayload.binaryBytes;
         }
+
+        const isReadOnlyFormat =
+          docKind === 'pdf' || docKind === 'image' || docKind === 'epub';
 
         let targetDocId: string | null = null;
         if (payload.path) {
@@ -2029,7 +2308,9 @@ export default function App() {
             const updatedDoc: MarkdownDocument = {
               ...existing,
               docKind,
-              readOnly: docKind === 'pdf' || docKind === 'image',
+              encoding: payload.encoding ?? existing.encoding,
+              truncatedBytes: payload.truncatedBytes,
+              readOnly: isReadOnlyFormat,
               content:
                 !existing.isDirty && existing.content !== payload.content
                   ? payload.content
@@ -2047,7 +2328,9 @@ export default function App() {
             id: targetDocId,
             title: payload.name || '无标题',
             docKind,
-            readOnly: docKind === 'pdf' || docKind === 'image',
+            encoding: payload.encoding,
+            truncatedBytes: payload.truncatedBytes,
+            readOnly: isReadOnlyFormat,
             content: payload.content,
             filePath: payload.path,
             isDirty: false,
@@ -2078,6 +2361,9 @@ export default function App() {
         if (imageBytes) {
           const mime = getMimeTypeFromImageName(payload.path || payload.name);
           void saveImageBytesForDoc(targetDocId, imageBytes, mime);
+        }
+        if (epubBytes) {
+          void saveEpubBytesForDoc(targetDocId, epubBytes);
         }
         if (pdfBytes) {
           const capturedId = targetDocId;
@@ -2130,7 +2416,84 @@ export default function App() {
     });
   }, [openDocumentPayloads]);
 
+  const mountWorkspaceFolderResult = useCallback(
+    (
+      res: {
+        folderName: string;
+        rootPath?: string;
+        rootDirHandle?: unknown;
+        entries: WorkspaceTreeEntry[];
+      },
+      viaCompatInput: boolean = false
+    ) => {
+      const nextFolder: WorkspaceFolderState = {
+        id: `ws-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        folderName: res.folderName,
+        rootPath: res.rootPath,
+        rootDirHandle: res.rootDirHandle,
+        entries: res.entries,
+      };
+      setWorkspaceFolders((prev) => {
+        const existingIdx = prev.findIndex((f) => f.folderName === res.folderName);
+        if (existingIdx !== -1) {
+          const copy = [...prev];
+          copy[existingIdx] = nextFolder;
+          return copy;
+        }
+        return [...prev, nextFolder];
+      });
+      setSidebarOpen(true);
+      showToast(
+        viaCompatInput
+          ? `已载入文件夹：${res.folderName}`
+          : `已打开文件夹：${res.folderName}`
+      );
+    },
+    [showToast]
+  );
+
+  const importZipArchiveBytes = useCallback(
+    async (zipBytes: Uint8Array, archiveFileName: string) => {
+      const extracted = extractFilesFromZipArchive(zipBytes, archiveFileName);
+      if (extracted.files.length === 0) {
+        showToast('归档压缩包内未找到可识别的文档');
+        return;
+      }
+      const built = buildVirtualWorkspaceFromFileList(
+        extracted.files,
+        extracted.folderName
+      );
+      if (!built) {
+        showToast('归档压缩包内未找到支持的文档格式');
+        return;
+      }
+      mountWorkspaceFolderResult(built, true);
+      const findFirstFile = (items: WorkspaceTreeEntry[]): WorkspaceTreeEntry | null => {
+        for (const it of items) {
+          if (!it.isDir) return it;
+          if (it.children) {
+            const sub = findFirstFile(it.children);
+            if (sub) return sub;
+          }
+        }
+        return null;
+      };
+      const firstEntry = findFirstFile(built.entries);
+      if (firstEntry) {
+        const opened = await openWorkspaceFileHandle(firstEntry);
+        if (opened) {
+          openDocumentPayload(opened);
+        }
+      }
+    },
+    [mountWorkspaceFolderResult, openDocumentPayload, showToast]
+  );
+
   const handleOpenLocalFile = useCallback(async () => {
+    if (!isTauriNativeClient() && !hasBrowserFsAccess()) {
+      browserFileInputRef.current?.click();
+      return;
+    }
     try {
       const res = await openLocalMarkdownViaPicker();
       if (res === 'unsupported-browser') {
@@ -2138,40 +2501,34 @@ export default function App() {
         return;
       }
       if (res) {
+        if (
+          res.binaryBytes &&
+          isZipBundleFileName(res.path || res.name)
+        ) {
+          await importZipArchiveBytes(res.binaryBytes, res.path || `${res.name}.zip`);
+          return;
+        }
         openDocumentPayload(res);
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : '打开文件失败');
     }
-  }, [openDocumentPayload, showToast]);
+  }, [importZipArchiveBytes, openDocumentPayload, showToast]);
 
   const handlePickWorkspaceFolder = useCallback(async () => {
+    if (!isTauriNativeClient() && !hasBrowserDirectoryPicker()) {
+      browserDirInputRef.current?.click();
+      return;
+    }
     try {
       const res = await pickWorkspaceMarkdownFolder();
       if (res) {
-        const nextFolder: WorkspaceFolderState = {
-          id: `ws-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          folderName: res.folderName,
-          rootPath: res.rootPath,
-          rootDirHandle: res.rootDirHandle,
-          entries: res.entries,
-        };
-        setWorkspaceFolders((prev) => {
-          const existingIdx = prev.findIndex((f) => f.folderName === res.folderName);
-          if (existingIdx !== -1) {
-            const copy = [...prev];
-            copy[existingIdx] = nextFolder;
-            return copy;
-          }
-          return [...prev, nextFolder];
-        });
-        setSidebarOpen(true);
-        showToast(`已打开文件夹：${res.folderName}`);
+        mountWorkspaceFolderResult(res, isVirtualWorkspaceRoot(res.rootDirHandle));
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : '打开文件夹失败');
     }
-  }, [showToast]);
+  }, [mountWorkspaceFolderResult, showToast]);
 
   const handleRefreshWorkspaceFolder = useCallback(
     async (folderId: string, silent: boolean = false) => {
@@ -2196,7 +2553,7 @@ export default function App() {
     [showToast, workspaceFolders]
   );
 
-  // Auto-refresh mounted workspace folders when window regains focus
+  // Auto-refresh mounted workspace folders when window regains focus + lightweight 4s Rust dir fingerprint watch
   useEffect(() => {
     if (workspaceFolders.length === 0) return;
     const onFocus = () => {
@@ -2207,7 +2564,32 @@ export default function App() {
       }
     };
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+
+    let timer: number | null = null;
+    if (isTauriNativeClient()) {
+      timer = window.setInterval(() => {
+        for (const f of workspaceFolders) {
+          if (!f.rootPath) continue;
+          const folderId = f.id;
+          const rootPath = f.rootPath;
+          void getWorkspaceDirFingerprint(rootPath).then((fp) => {
+            if (!fp) return;
+            const prevFp = dirFingerprintRef.current.get(rootPath);
+            dirFingerprintRef.current.set(rootPath, fp);
+            if (prevFp !== undefined && prevFp !== fp) {
+              void handleRefreshWorkspaceFolder(folderId, true);
+            }
+          });
+        }
+      }, 4000);
+    }
+
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      if (timer !== null) {
+        window.clearInterval(timer);
+      }
+    };
   }, [handleRefreshWorkspaceFolder, workspaceFolders]);
 
   const handleCreateFileInFolder = useCallback(
@@ -2429,20 +2811,24 @@ export default function App() {
       }
 
       const kind = detectDocKindFromName(entry.filePath);
-      if (kind === 'docx' || kind === 'pdf' || kind === 'image') {
+      if (
+        kind === 'docx' ||
+        kind === 'pdf' ||
+        kind === 'image' ||
+        kind === 'epub' ||
+        kind === 'sheet'
+      ) {
         const binaryBytes = await readLocalBinaryFile(entry.filePath);
         if (!binaryBytes) {
           showToast(`未找到文件：${entry.filePath}`);
           return;
         }
-        openDocumentPayload({
-          path: entry.filePath,
-          name: entry.title,
-          content: '',
-          docKind: kind,
-          binaryBytes,
-          pin: options?.pin,
-        });
+        openDocumentPayload(
+          {
+            ...decodeOpenedFileFromBytes(entry.filePath, binaryBytes, entry.title),
+            pin: options?.pin,
+          }
+        );
         return;
       }
 
@@ -2545,8 +2931,50 @@ export default function App() {
         return;
       }
 
-      if (!activeDoc.filePath || !isTauriNativeClient()) {
-        showToast('相对链接跳转仅在桌面端已保存的本地文档中可用');
+      if (!isTauriNativeClient()) {
+        if (activeDoc.filePath && workspaceFolders.length > 0) {
+          const resolvedRel = resolveRelativeMarkdownPath(activeDoc.filePath, href);
+          if (resolvedRel) {
+            const normTarget = resolvedRel.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+            const alreadyOpen = documents.find(
+              (d) =>
+                d.filePath &&
+                d.filePath.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase() === normTarget
+            );
+            if (alreadyOpen) {
+              setActiveDocId(alreadyOpen.id);
+              return;
+            }
+            const findRelEntry = (items: WorkspaceTreeEntry[]): WorkspaceTreeEntry | null => {
+              for (const it of items) {
+                if (it.isDir && it.children) {
+                  const hit = findRelEntry(it.children);
+                  if (hit) return hit;
+                } else if (!it.isDir) {
+                  const p = (it.fullPath || it.relativePath)
+                    .replace(/\\/g, '/')
+                    .replace(/^\/+/, '')
+                    .toLowerCase();
+                  if (p === normTarget) return it;
+                }
+              }
+              return null;
+            };
+            for (const folder of workspaceFolders) {
+              const matchedEntry = findRelEntry(folder.entries);
+              if (matchedEntry) {
+                await handleOpenWorkspaceEntry(matchedEntry);
+                return;
+              }
+            }
+          }
+        }
+        showToast('相对链接跳转请先通过「打开文件夹」载入所在目录，或在桌面端打开本地文档');
+        return;
+      }
+
+      if (!activeDoc.filePath) {
+        showToast('相对链接跳转仅在已保存的本地文档中可用');
         return;
       }
       const resolved = resolveRelativeMarkdownPath(activeDoc.filePath, href);
@@ -2674,32 +3102,19 @@ export default function App() {
 
   const handleImportFile = useCallback(
     async (file: File) => {
-      const kind = detectDocKindFromName(file.name);
-      const rawTitle = stripDocExtension(file.name);
       try {
-        if (kind === 'docx' || kind === 'pdf' || kind === 'image') {
-          const binaryBytes = new Uint8Array(await file.arrayBuffer());
-          openDocumentPayload({
-            path: file.name,
-            name: rawTitle,
-            content: '',
-            docKind: kind,
-            binaryBytes,
-          });
+        const rawBytes = new Uint8Array(await file.arrayBuffer());
+        if (isZipBundleFileName(file.name)) {
+          await importZipArchiveBytes(rawBytes, file.name);
           return;
         }
-        const content = await file.text();
-        openDocumentPayload({
-          path: file.name,
-          name: rawTitle,
-          content,
-          docKind: 'markdown',
-        });
+        const decoded = decodeOpenedFileFromBytes(file.name, rawBytes);
+        openDocumentPayload(decoded);
       } catch (err) {
         showToast(err instanceof Error ? err.message : `读取文件 ${file.name} 失败`);
       }
     },
-    [openDocumentPayload, showToast]
+    [importZipArchiveBytes, openDocumentPayload, showToast]
   );
 
   const handleOpenConvertedMarkdown = useCallback(
@@ -2730,6 +3145,186 @@ export default function App() {
     },
     [activeDoc, handleOpenConvertedMarkdown]
   );
+
+  const handleConvertSheetToMarkdown = useCallback(
+    (doc: MarkdownDocument = activeDoc) => {
+      const wb = deserializeWorkbookState(doc.content, doc.title);
+      const md = workbookToMarkdownDocument(wb);
+      handleOpenConvertedMarkdown(md, `${doc.title || '表格'} (Markdown)`);
+    },
+    [activeDoc, handleOpenConvertedMarkdown]
+  );
+
+  const handleExportMarkdownTablesToXlsx = useCallback(
+    async (doc: MarkdownDocument = activeDoc) => {
+      const wb = markdownTablesToWorkbook(doc.content, doc.title);
+      if (!wb) {
+        showToast('当前 Markdown 文稿中未检测到可提取的表格');
+        return;
+      }
+      try {
+        const xlsxBytes = buildXlsxBytes(wb);
+        const res = await saveBinaryDocumentToLocal({
+          defaultName: `${doc.title || '提取表格'}.xlsx`,
+          ext: 'xlsx',
+          mimeType:
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          description: 'Excel 电子表格 (.xlsx)',
+          bytes: xlsxBytes,
+          forceSaveAs: true,
+          defaultDocDir: settings.defaultDocDir,
+          onDownloadFallback: (filename, raw) =>
+            triggerBinaryDownload(
+              filename,
+              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+              raw
+            ),
+        });
+        if (res.saved) {
+          showToast(
+            `已提取 ${wb.sheets.length} 张表格为：${res.path || `${res.name || doc.title}.xlsx`}`
+          );
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '提取表格导出 .xlsx 失败');
+      }
+    },
+    [activeDoc, settings.defaultDocDir, showToast, triggerBinaryDownload]
+  );
+
+  const handleExportEpub = useCallback(
+    async (doc: MarkdownDocument = activeDoc) => {
+      const kind = getDocumentKind(doc);
+      if (kind !== 'markdown' && kind !== 'docx') {
+        showToast('请先切换到 Markdown 或 Word 文稿后再导出 EPUB');
+        return;
+      }
+      try {
+        const htmlContent =
+          kind === 'docx'
+            ? doc.id === activeDoc.id && wordEditorRef.current
+              ? wordEditorRef.current.getHtml()
+              : doc.content
+            : exportRichTextHtml(doc.content, imageAssets, doc.filePath);
+        const epubBytes = buildEpubBytes({
+          title: doc.title || '未命名电子书',
+          author: 'MarkLite',
+          chapters: [
+            {
+              title: doc.title || '正文',
+              htmlContent,
+            },
+          ],
+        });
+        const res = await saveBinaryDocumentToLocal({
+          defaultName: `${doc.title || '电子书'}.epub`,
+          ext: 'epub',
+          mimeType: 'application/epub+zip',
+          description: 'EPUB 电子书 (.epub)',
+          bytes: epubBytes,
+          forceSaveAs: true,
+          defaultDocDir: settings.defaultDocDir,
+          onDownloadFallback: (filename, raw) =>
+            triggerBinaryDownload(filename, 'application/epub+zip', raw),
+        });
+        if (res.saved) {
+          showToast(
+            `已导出 EPUB 电子书：${res.path || `${res.name || doc.title}.epub`}`
+          );
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '导出 EPUB 电子书失败');
+      }
+    },
+    [activeDoc, imageAssets, settings.defaultDocDir, showToast, triggerBinaryDownload]
+  );
+
+  const handleExportZipBundle = useCallback(
+    async (doc?: MarkdownDocument) => {
+      const targetDocs = doc
+        ? [doc]
+        : documents.filter((d) => getDocumentKind(d) === 'markdown');
+      if (targetDocs.length === 0) {
+        showToast('当前没有可打包的 Markdown 笔记');
+        return;
+      }
+      try {
+        const zipBytes = buildMarkdownBundleZip({
+          docs: targetDocs,
+          imageAssets,
+        });
+        const archiveStem = doc
+          ? `${doc.title || '笔记'}_Bundle`
+          : 'MarkLite_Notes_Bundle';
+        const res = await saveBinaryDocumentToLocal({
+          defaultName: `${archiveStem}.zip`,
+          ext: 'zip',
+          mimeType: 'application/zip',
+          description: '知识库便携包 (.zip)',
+          bytes: zipBytes,
+          forceSaveAs: true,
+          defaultDocDir: settings.defaultDocDir,
+          onDownloadFallback: (filename, raw) =>
+            triggerBinaryDownload(filename, 'application/zip', raw),
+        });
+        if (res.saved) {
+          showToast(
+            `已打包导出 ${targetDocs.length} 篇笔记（含图片）：${res.path || `${archiveStem}.zip`}`
+          );
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '打包导出 .zip 失败');
+      }
+    },
+    [documents, imageAssets, settings.defaultDocDir, showToast, triggerBinaryDownload]
+  );
+
+  const handleWebDavPush = useCallback(async (): Promise<string> => {
+    const res = await pushBackupToWebDav({
+      config: {
+        endpoint: settings.webdavEndpoint || '',
+        username: settings.webdavUsername,
+        password: settings.webdavPassword,
+        remoteDir: settings.webdavRemoteDir,
+      },
+      docs: documents,
+      imageAssets,
+    });
+    const kb = (res.byteLength / 1024).toFixed(1);
+    const msg = `已推送 ${res.docCount} 篇笔记备份至 WebDAV (${kb} KB)`;
+    showToast(msg);
+    return msg;
+  }, [
+    documents,
+    imageAssets,
+    settings.webdavEndpoint,
+    settings.webdavPassword,
+    settings.webdavRemoteDir,
+    settings.webdavUsername,
+    showToast,
+  ]);
+
+  const handleWebDavPull = useCallback(async (): Promise<string> => {
+    const pulled = await pullBackupFromWebDav({
+      config: {
+        endpoint: settings.webdavEndpoint || '',
+        username: settings.webdavUsername,
+        password: settings.webdavPassword,
+        remoteDir: settings.webdavRemoteDir,
+      },
+    });
+    await importZipArchiveBytes(pulled.bytes, pulled.fileName);
+    const msg = `已从 WebDAV 拉取并载入云端备份归档`;
+    showToast(msg);
+    return msg;
+  }, [
+    importZipArchiveBytes,
+    settings.webdavEndpoint,
+    settings.webdavPassword,
+    settings.webdavRemoteDir,
+    settings.webdavUsername,
+    showToast,
+  ]);
 
   const handleOpenConvertedWord = useCallback(
     (wordHtml: string, title: string) => {
@@ -2988,6 +3583,10 @@ export default function App() {
 
   const handleSelectOutlineItem = useCallback(
     (item: OutlineNodeItem) => {
+      if (activeDocKind === 'epub' && typeof item.chapterIndex === 'number') {
+        epubViewerRef.current?.jumpToChapter(item.chapterIndex);
+        return;
+      }
       if (activeDocKind === 'pdf' && typeof item.pageNumber === 'number') {
         pdfViewerRef.current?.jumpToPage(item.pageNumber);
         return;
@@ -3009,6 +3608,57 @@ export default function App() {
       }
     },
     [activeDocKind, mode]
+  );
+
+  const handleSelectBacklink = useCallback(
+    async (ref: BacklinkReference) => {
+      const jumpToTargetLine = (line: number) => {
+        window.setTimeout(() => {
+          if (mode === 'preview') {
+            directPreviewRef.current?.scrollToLineSilent(line);
+          } else {
+            sourceEditorRef.current?.jumpToLine(line);
+          }
+        }, 50);
+      };
+
+      if (ref.sourceDocId) {
+        if (ref.sourceDocId !== activeDoc.id) {
+          void handleAutoSaveDoc(activeDoc.id);
+          setActiveDocId(ref.sourceDocId);
+        }
+        jumpToTargetLine(ref.line);
+        return;
+      }
+
+      if (ref.sourceFilePath) {
+        const norm = ref.sourceFilePath.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+        const findEntry = (items: WorkspaceTreeEntry[]): WorkspaceTreeEntry | null => {
+          for (const it of items) {
+            if (it.isDir && it.children) {
+              const hit = findEntry(it.children);
+              if (hit) return hit;
+            } else if (!it.isDir) {
+              const p = (it.fullPath || it.relativePath)
+                .replace(/\\/g, '/')
+                .replace(/^\/+/, '')
+                .toLowerCase();
+              if (p === norm) return it;
+            }
+          }
+          return null;
+        };
+        for (const folder of workspaceFolders) {
+          const hit = findEntry(folder.entries);
+          if (hit) {
+            await handleOpenWorkspaceEntry(hit);
+            jumpToTargetLine(ref.line);
+            return;
+          }
+        }
+      }
+    },
+    [activeDoc.id, handleAutoSaveDoc, handleOpenWorkspaceEntry, mode, workspaceFolders]
   );
 
   const workspaceRootPaths = useMemo(
@@ -3207,6 +3857,30 @@ export default function App() {
         run: handleCreateWordDoc,
       },
       {
+        id: 'new-sheet',
+        label: '新建数据表格 (.xlsx)',
+        keywords: ['excel', 'xlsx', 'csv', 'sheet', 'table', '表格'],
+        run: handleCreateSheetDoc,
+      },
+      {
+        id: 'export-epub',
+        label: '导出当前文稿为 EPUB 电子书 (.epub)',
+        keywords: ['epub', 'ebook', '电子书'],
+        run: () => void handleExportEpub(activeDoc),
+      },
+      {
+        id: 'export-zip',
+        label: '打包导出已打开笔记与本地图片 (.zip)',
+        keywords: ['zip', 'bundle', 'backup', '知识库', '打包'],
+        run: () => void handleExportZipBundle(),
+      },
+      {
+        id: 'format-json',
+        label: '格式化当前 JSON 配置文件',
+        keywords: ['json', 'format', 'prettify'],
+        run: () => handleFormatActiveJson(false),
+      },
+      {
         id: 'open-file',
         label: '打开本地文件...',
         shortcut: 'Ctrl+O',
@@ -3340,9 +4014,13 @@ export default function App() {
       handleCopyRichText,
       handleCopyWeChatHtml,
       handleCreateDoc,
+      handleCreateSheetDoc,
       handleCreateWordDoc,
       handleExportDocx,
+      handleExportEpub,
       handleExportHtml,
+      handleExportZipBundle,
+      handleFormatActiveJson,
       handleOpenLocalFile,
       handlePickWorkspaceFolder,
       handlePrintPdf,
@@ -3402,7 +4080,9 @@ export default function App() {
     }
 
     const docFile = files.find((f) =>
-      /\.(md|markdown|txt|docx|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i.test(f.name)
+      /\.(md|markdown|txt|docx|xlsx|csv|tsv|epub|json|ya?ml|toml|ini|log|zip|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i.test(
+        f.name
+      )
     );
     if (docFile) {
       void handleImportFile(docFile);
@@ -3443,12 +4123,12 @@ export default function App() {
       onDrop={handleDrop}
       className="print-canvas h-full w-full flex overflow-hidden font-ui bg-canvas text-ink relative"
     >
-      {/* Hidden input fallback for browsers without File System Access API */}
+      {/* Hidden input fallback for browsers & cross-origin iframes without File System Access API */}
       <input
         ref={browserFileInputRef}
         type="file"
-        accept=".md,.markdown,.txt,.docx,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.ico,.avif"
-        aria-label="打开本地文档（Markdown / Word / PDF）"
+        accept=".md,.markdown,.txt,.docx,.xlsx,.csv,.tsv,.epub,.json,.yaml,.yml,.toml,.ini,.log,.zip,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.ico,.avif"
+        aria-label="打开本地文档（Markdown / Word / 表格 / EPUB / PDF / 配置 / ZIP）"
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -3456,6 +4136,29 @@ export default function App() {
             void handleImportFile(file);
             e.target.value = '';
           }
+        }}
+      />
+      <input
+        ref={(el) => {
+          browserDirInputRef.current = el;
+          if (el) {
+            el.setAttribute('webkitdirectory', '');
+            el.setAttribute('directory', '');
+          }
+        }}
+        type="file"
+        multiple
+        aria-label="导入本地项目文件夹"
+        className="hidden"
+        onChange={(e) => {
+          const files = e.target.files ? Array.from(e.target.files) : [];
+          if (files.length > 0) {
+            const built = buildVirtualWorkspaceFromFileList(files);
+            if (built) {
+              mountWorkspaceFolderResult(built, true);
+            }
+          }
+          e.target.value = '';
         }}
       />
 
@@ -3504,6 +4207,7 @@ export default function App() {
             }}
             onCreateDoc={handleCreateDoc}
             onCreateWordDoc={handleCreateWordDoc}
+            onCreateSheetDoc={handleCreateSheetDoc}
             onCloseDoc={requestCloseDoc}
             onCloseOtherDocs={handleCloseOtherDocs}
             onTogglePinDoc={handleTogglePinDoc}
@@ -3523,7 +4227,17 @@ export default function App() {
             onExportDocx={(doc) => {
               void handleExportDocx(doc);
             }}
+            onExportEpub={(doc) => {
+              void handleExportEpub(doc);
+            }}
+            onExportZipBundle={(doc) => {
+              void handleExportZipBundle(doc);
+            }}
+            onExportMarkdownTablesToXlsx={(doc) => {
+              void handleExportMarkdownTablesToXlsx(doc);
+            }}
             onConvertWordToMarkdown={handleConvertWordToMarkdown}
+            onConvertSheetToMarkdown={handleConvertSheetToMarkdown}
             onPrintPdf={handlePrintPdf}
             onCopyRichText={(doc) => {
               void handleCopyRichText(doc);
@@ -3807,141 +4521,253 @@ export default function App() {
               </div>
             )}
 
-            {activeDocKind === 'markdown' && mode === 'preview' && (
-              <div className="print-canvas flex-1 min-w-0 min-h-0">
-                <DirectPreview
-                  ref={directPreviewRef}
-                  markdown={activeDoc.content}
+            {activeDocKind === 'sheet' && (
+              <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
+                <SpreadsheetViewer
+                  docId={activeDoc.id}
+                  title={activeDoc.title}
+                  serializedContent={activeDoc.content}
                   onChange={updateActiveContent}
-                  onPasteImages={persistImagesForActiveDoc}
-                  onEditorBlur={() => {
-                    void handleAutoSaveDoc(activeDoc.id);
+                  onSaveSheet={() => {
+                    void handleSaveDoc(activeDoc.id, false);
                   }}
-                  onOpenRelativeDoc={(href) => {
-                    void handleOpenRelativeDoc(href);
+                  onExportCsv={(csvText, sheetName) => {
+                    const safeSheet = sheetName.replace(/[\\/:*?"<>|]/g, '_') || 'Sheet1';
+                    const bomBytes = encodeTextWithEncoding(csvText, 'UTF-8 BOM');
+                    triggerBinaryDownload(
+                      `${activeDoc.title || '表格'}_${safeSheet}.csv`,
+                      'text/csv;charset=utf-8',
+                      bomBytes
+                    );
+                    showToast(`已导出 CSV：${activeDoc.title || '表格'}_${safeSheet}.csv`);
                   }}
-                  onScrollLine={setActiveOutlineLine}
-                  imageAssets={imageAssets}
-                  docFilePath={activeDoc.filePath}
-                  interactive={true}
-                  proseFontClass={effectiveProseFontClass}
-                  canvasWidth={settings.canvasWidth}
-                  enableRichDiagrams={settings.enableRichDiagrams !== false}
-                  focusMode={Boolean(settings.focusMode)}
-                  searchQuery={findOpen ? findQuery : undefined}
-                  searchCaseSensitive={findCaseSensitive}
-                  activeSearchBlockId={activeSearchBlockId}
+                  onConvertToMarkdown={handleOpenConvertedMarkdown}
                 />
               </div>
             )}
 
-            {activeDocKind === 'markdown' && mode === 'source' && (
-              <>
-                <div className="no-print flex-1 min-w-0 min-h-0">
-                  <SourceEditor
-                    ref={sourceEditorRef}
-                    docId={activeDoc.id}
-                    value={activeDoc.content}
-                    onChange={updateActiveContent}
-                    onPasteImages={handleUploadImages}
-                    onEditorBlur={() => {
-                      void handleAutoSaveDoc(activeDoc.id);
-                    }}
-                    enableMultiCursorSelectWord={true}
-                    typewriterScroll={Boolean(settings.typewriterScroll)}
-                    showLineNumbers={Boolean(settings.showLineNumbers)}
-                    focusMode={Boolean(settings.focusMode)}
-                    canvasWidth={settings.canvasWidth}
-                    onScrollLine={setActiveOutlineLine}
-                    searchMatches={sourceSearchMatches}
-                    activeSearchMatchIndex={safeMatchIndex}
-                  />
-                </div>
-                <div className="hidden print:block w-full">
-                  <DirectPreview
-                    markdown={activeDoc.content}
-                    onChange={updateActiveContent}
-                    imageAssets={imageAssets}
-                    docFilePath={activeDoc.filePath}
-                    interactive={false}
-                    proseFontClass={effectiveProseFontClass}
-                    canvasWidth={settings.canvasWidth}
-                    enableRichDiagrams={settings.enableRichDiagrams !== false}
-                  />
-                </div>
-              </>
+            {activeDocKind === 'epub' && (
+              <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
+                <EpubViewer
+                  ref={epubViewerRef}
+                  docId={activeDoc.id}
+                  title={activeDoc.title}
+                  filePath={activeDoc.filePath}
+                  proseFontClass={effectiveProseFontClass}
+                  onConvertToMarkdown={handleOpenConvertedMarkdown}
+                  onOutlineChange={setEpubOutlineItems}
+                  onActiveChapterChange={setActiveEpubOutlineId}
+                  onNotify={showToast}
+                />
+              </div>
             )}
 
-            {activeDocKind === 'markdown' && mode === 'split' && (
-              <div
-                ref={splitContainerRef}
-                style={{ '--split-left': `${splitPercent}%` } as React.CSSProperties}
-                className={`print-canvas flex-1 min-w-0 min-h-0 flex flex-col md:flex-row ${
-                  isDraggingSplit ? 'select-none' : ''
-                }`}
-              >
-                <div className="no-print w-full h-1/2 md:h-full md:w-[var(--split-left)] shrink-0 min-w-0 min-h-0 border-b md:border-b-0 border-hairline overflow-hidden">
-                  <SourceEditor
-                    ref={sourceEditorRef}
-                    docId={activeDoc.id}
-                    value={activeDoc.content}
-                    onChange={updateActiveContent}
-                    onPasteImages={handleUploadImages}
-                    onEditorBlur={() => {
-                      void handleAutoSaveDoc(activeDoc.id);
-                    }}
-                    enableMultiCursorSelectWord={false}
-                    typewriterScroll={Boolean(settings.typewriterScroll)}
-                    showLineNumbers={Boolean(settings.showLineNumbers)}
-                    focusMode={Boolean(settings.focusMode)}
-                    isSplitPane={true}
-                    onScrollLine={(line) => {
-                      setActiveOutlineLine(line);
-                      handleSourceScrollLine(line);
-                    }}
-                    searchMatches={sourceSearchMatches}
-                    activeSearchMatchIndex={safeMatchIndex}
-                  />
-                </div>
+            {activeDocKind === 'markdown' && (
+              <div className="print-canvas flex-1 min-w-0 min-h-0 flex flex-col">
+                {(isStructuredTextFileName(activeDoc.filePath || activeDoc.title) ||
+                  Boolean(activeDoc.truncatedBytes)) && (
+                  <div className="no-print h-8 px-4 border-b border-hairline bg-surface/80 flex items-center justify-between gap-3 shrink-0 text-[11px] text-ink-secondary">
+                    <div className="flex items-center gap-2 min-w-0 truncate">
+                      {getStructuredLanguageLabel(activeDoc.filePath || activeDoc.title) && (
+                        <span className="font-medium text-ink">
+                          {getStructuredLanguageLabel(activeDoc.filePath || activeDoc.title)} 结构化文件
+                        </span>
+                      )}
+                      {activeDoc.truncatedBytes && (
+                        <span className="text-amber-700 dark:text-amber-400 truncate tabular-nums">
+                          大文件流畅保护：已截取前 1.5 MB 预览（原文件{' '}
+                          {(activeDoc.truncatedBytes / (1024 * 1024)).toFixed(2)} MB）
+                        </span>
+                      )}
+                    </div>
+                    {isJsonFileName(activeDoc.filePath || activeDoc.title) && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleFormatActiveJson(false)}
+                          className="px-2 py-0.5 rounded-md border border-hairline bg-canvas hover:bg-subtle text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          格式化 JSON
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleFormatActiveJson(true)}
+                          className="px-2 py-0.5 rounded-md border border-hairline bg-canvas hover:bg-subtle text-ink-secondary hover:text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          压缩 JSON
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
 
-                {/* Draggable Split Divider */}
-                <div
-                  role="separator"
-                  aria-orientation="vertical"
-                  aria-label="拖动调整左右分栏宽度"
-                  title="左右拖动调整栏宽（双击恢复 50:50）"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    setIsDraggingSplit(true);
-                  }}
-                  onDoubleClick={() => setSplitPercent(50)}
-                  className="no-print hidden md:flex w-1.5 -mx-[2px] z-10 cursor-col-resize items-center justify-center shrink-0 group hover:bg-accent/15 transition-colors"
-                >
-                  <div
-                    className={`w-px h-full transition-colors ${
-                      isDraggingSplit
-                        ? 'bg-accent'
-                        : 'bg-hairline group-hover:bg-accent'
-                    }`}
-                  />
-                </div>
+                <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
+                  {(() => {
+                    const structuredLabel = getStructuredLanguageLabel(
+                      activeDoc.filePath || activeDoc.title
+                    );
+                    const structuredLang = structuredLabel
+                      ? structuredLabel.toLowerCase()
+                      : undefined;
+                    const effectiveShowLineNumbers = Boolean(
+                      settings.showLineNumbers || structuredLang
+                    );
 
-                <div className="print-canvas flex-1 min-w-0 min-h-0 h-1/2 md:h-full overflow-hidden">
-                  <DirectPreview
-                    ref={directPreviewRef}
-                    markdown={splitPreviewMarkdown}
-                    onChange={updateActiveContent}
-                    onOpenRelativeDoc={(href) => {
-                      void handleOpenRelativeDoc(href);
-                    }}
-                    imageAssets={imageAssets}
-                    docFilePath={activeDoc.filePath}
-                    interactive={false}
-                    proseFontClass={effectiveProseFontClass}
-                    enableRichDiagrams={settings.enableRichDiagrams !== false}
-                    isSplitPane={true}
-                    onScrollLine={handlePreviewScrollLine}
-                  />
+                    if (
+                      mode === 'preview' &&
+                      !structuredLang
+                    ) {
+                      return (
+                        <div className="print-canvas flex-1 min-w-0 min-h-0">
+                          <DirectPreview
+                            ref={directPreviewRef}
+                            markdown={activeDoc.content}
+                            onChange={updateActiveContent}
+                            onPasteImages={persistImagesForActiveDoc}
+                            onEditorBlur={() => {
+                              void handleAutoSaveDoc(activeDoc.id);
+                            }}
+                            onOpenRelativeDoc={(href) => {
+                              void handleOpenRelativeDoc(href);
+                            }}
+                            onScrollLine={setActiveOutlineLine}
+                            imageAssets={imageAssets}
+                            docFilePath={activeDoc.filePath}
+                            interactive={true}
+                            proseFontClass={effectiveProseFontClass}
+                            canvasWidth={settings.canvasWidth}
+                            enableRichDiagrams={settings.enableRichDiagrams !== false}
+                            focusMode={Boolean(settings.focusMode)}
+                            searchQuery={findOpen ? findQuery : undefined}
+                            searchCaseSensitive={findCaseSensitive}
+                            activeSearchBlockId={activeSearchBlockId}
+                          />
+                        </div>
+                      );
+                    }
+
+                    if (mode === 'source' || (mode === 'preview' && structuredLang)) {
+                      const printableContent = structuredLang
+                        ? `\`\`\`${structuredLang}\n${activeDoc.content}\n\`\`\``
+                        : activeDoc.content;
+                      return (
+                        <>
+                          <div className="no-print flex-1 min-w-0 min-h-0">
+                            <SourceEditor
+                              ref={sourceEditorRef}
+                              docId={activeDoc.id}
+                              language={structuredLang}
+                              value={activeDoc.content}
+                              onChange={updateActiveContent}
+                              onPasteImages={handleUploadImages}
+                              onEditorBlur={() => {
+                                void handleAutoSaveDoc(activeDoc.id);
+                              }}
+                              enableMultiCursorSelectWord={true}
+                              typewriterScroll={Boolean(settings.typewriterScroll)}
+                              showLineNumbers={effectiveShowLineNumbers}
+                              focusMode={Boolean(settings.focusMode)}
+                              canvasWidth={settings.canvasWidth}
+                              onScrollLine={setActiveOutlineLine}
+                              searchMatches={sourceSearchMatches}
+                              activeSearchMatchIndex={safeMatchIndex}
+                            />
+                          </div>
+                          <div className="hidden print:block w-full">
+                            <DirectPreview
+                              markdown={printableContent}
+                              onChange={updateActiveContent}
+                              imageAssets={imageAssets}
+                              docFilePath={activeDoc.filePath}
+                              interactive={false}
+                              proseFontClass={effectiveProseFontClass}
+                              canvasWidth={settings.canvasWidth}
+                              enableRichDiagrams={settings.enableRichDiagrams !== false}
+                            />
+                          </div>
+                        </>
+                      );
+                    }
+
+                    const splitPreviewDoc = structuredLang
+                      ? `\`\`\`${structuredLang}\n${splitPreviewMarkdown}\n\`\`\``
+                      : splitPreviewMarkdown;
+
+                    return (
+                      <div
+                        ref={splitContainerRef}
+                        style={{ '--split-left': `${splitPercent}%` } as React.CSSProperties}
+                        className={`print-canvas flex-1 min-w-0 min-h-0 flex flex-col md:flex-row ${
+                          isDraggingSplit ? 'select-none' : ''
+                        }`}
+                      >
+                        <div className="no-print w-full h-1/2 md:h-full md:w-[var(--split-left)] shrink-0 min-w-0 min-h-0 border-b md:border-b-0 border-hairline overflow-hidden">
+                          <SourceEditor
+                            ref={sourceEditorRef}
+                            docId={activeDoc.id}
+                            language={structuredLang}
+                            value={activeDoc.content}
+                            onChange={updateActiveContent}
+                            onPasteImages={handleUploadImages}
+                            onEditorBlur={() => {
+                              void handleAutoSaveDoc(activeDoc.id);
+                            }}
+                            enableMultiCursorSelectWord={false}
+                            typewriterScroll={Boolean(settings.typewriterScroll)}
+                            showLineNumbers={effectiveShowLineNumbers}
+                            focusMode={Boolean(settings.focusMode)}
+                            isSplitPane={true}
+                            onScrollLine={(line) => {
+                              setActiveOutlineLine(line);
+                              handleSourceScrollLine(line);
+                            }}
+                            searchMatches={sourceSearchMatches}
+                            activeSearchMatchIndex={safeMatchIndex}
+                          />
+                        </div>
+
+                        {/* Draggable Split Divider */}
+                        <div
+                          role="separator"
+                          aria-orientation="vertical"
+                          aria-label="拖动调整左右分栏宽度"
+                          title="左右拖动调整栏宽（双击恢复 50:50）"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            setIsDraggingSplit(true);
+                          }}
+                          onDoubleClick={() => setSplitPercent(50)}
+                          className="no-print hidden md:flex w-1.5 -mx-[2px] z-10 cursor-col-resize items-center justify-center shrink-0 group hover:bg-accent/15 transition-colors"
+                        >
+                          <div
+                            className={`w-px h-full transition-colors ${
+                              isDraggingSplit
+                                ? 'bg-accent'
+                                : 'bg-hairline group-hover:bg-accent'
+                            }`}
+                          />
+                        </div>
+
+                        <div className="print-canvas flex-1 min-w-0 min-h-0 h-1/2 md:h-full overflow-hidden">
+                          <DirectPreview
+                            ref={directPreviewRef}
+                            markdown={splitPreviewDoc}
+                            onChange={updateActiveContent}
+                            onOpenRelativeDoc={(href) => {
+                              void handleOpenRelativeDoc(href);
+                            }}
+                            imageAssets={imageAssets}
+                            docFilePath={activeDoc.filePath}
+                            interactive={false}
+                            proseFontClass={effectiveProseFontClass}
+                            enableRichDiagrams={settings.enableRichDiagrams !== false}
+                            isSplitPane={true}
+                            onScrollLine={handlePreviewScrollLine}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             )}
@@ -3958,7 +4784,8 @@ export default function App() {
             )}
 
             {/* Whisper-Quiet Clickable Corner Word Count & Detailed Stats Popover */}
-            {settings.showWordCount && (
+            {settings.showWordCount &&
+              (activeDocKind === 'markdown' || activeDocKind === 'docx') && (
               <div
                 ref={statsPopoverRef}
                 aria-live="polite"
@@ -4007,12 +4834,31 @@ export default function App() {
                           : `${stats.byteSize} B`}
                       </span>
                     </div>
+                    <div className="flex items-center justify-between pt-1 border-t border-hairline/70">
+                      <span className="text-ink-muted">文件编码</span>
+                      <span className="flex items-center gap-1.5">
+                        <span className="font-code font-medium text-[11px]">
+                          {activeDoc.encoding || 'UTF-8'}
+                        </span>
+                        {activeDocKind === 'markdown' &&
+                          activeDoc.encoding &&
+                          activeDoc.encoding !== 'UTF-8' && (
+                            <button
+                              type="button"
+                              onClick={handleConvertActiveEncodingToUtf8}
+                              className="px-1.5 py-0.5 rounded border border-hairline bg-canvas hover:bg-subtle text-[10px] text-accent whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              转为 UTF-8
+                            </button>
+                          )}
+                      </span>
+                    </div>
                   </div>
                 )}
                 <button
                   type="button"
                   onClick={() => setStatsPopoverOpen((prev) => !prev)}
-                  title="点击查看字数、行数、待办进度与阅读耗时详情"
+                  title="点击查看字数、行数、编码格式与阅读耗时详情"
                   className={`px-2 py-0.5 rounded-md text-[11px] tabular-nums transition-colors cursor-pointer ${
                     statsPopoverOpen
                       ? 'bg-subtle text-ink border border-hairline'
@@ -4020,6 +4866,9 @@ export default function App() {
                   }`}
                 >
                   {stats.totalUnits} 字
+                  {activeDoc.encoding && activeDoc.encoding !== 'UTF-8'
+                    ? ` · ${activeDoc.encoding}`
+                    : ''}
                 </button>
               </div>
             )}
@@ -4032,9 +4881,16 @@ export default function App() {
             emptyHint={
               activeDocKind === 'pdf'
                 ? '当前 PDF 未内嵌书签目录'
-                : '当前文档暂无标题大纲'
+                : activeDocKind === 'epub'
+                  ? '当前 EPUB 未包含章节目录'
+                  : '当前文档暂无标题大纲'
             }
+            showBacklinksTab={activeDocKind === 'markdown'}
+            backlinks={activeBacklinks}
             onSelect={handleSelectOutlineItem}
+            onSelectBacklink={(ref) => {
+              void handleSelectBacklink(ref);
+            }}
             onClose={() => handleUpdateSettings({ outlineOpen: false })}
           />
         </div>
@@ -4052,6 +4908,12 @@ export default function App() {
         onResetCustomImageDir={handleResetCustomImageDir}
         onPickDefaultDocDir={handlePickDefaultDocDir}
         onResetDefaultDocDir={handleResetDefaultDocDir}
+        workspaceRootPaths={workspaceRootPaths}
+        onExportWorkspaceZip={() => {
+          void handleExportZipBundle();
+        }}
+        onWebDavPush={handleWebDavPush}
+        onWebDavPull={handleWebDavPull}
         updateController={updateController}
       />
 

@@ -1,9 +1,16 @@
-import type { DocKind, MarkdownDocument } from '../types/editor';
+import type { DocKind, MarkdownDocument, TextFileEncoding } from '../types/editor';
 import {
   detectDocKindFromName,
   isSupportedDocFileName,
+  isZipBundleFileName,
   stripDocExtension,
 } from './docType';
+import { decodeTextBufferWithEncoding } from './encodingDetect';
+import {
+  parseDelimitedRows,
+  parseXlsxBytes,
+  serializeWorkbookState,
+} from './sheetCodec';
 import {
   clearBrowserDefaultDocDirHandle,
   clearBrowserImageDirHandle,
@@ -15,6 +22,10 @@ import {
   type CompressedImageResult,
 } from './imageStore';
 import { deriveDocumentFileStem } from './markdown';
+import {
+  isWebCompatibilityMode,
+  shouldFallbackFromBrowserPickerError,
+} from './safeStorage';
 
 interface TauriInvokeGlobal {
   core?: {
@@ -47,6 +58,8 @@ export interface OpenedLocalFile {
   name: string;
   content: string;
   docKind?: DocKind;
+  encoding?: TextFileEncoding;
+  truncatedBytes?: number;
   binaryBytes?: Uint8Array;
   browserHandle?: FileSystemFileHandle;
   browserRootHandle?: unknown;
@@ -72,6 +85,7 @@ interface TauriLocalFilePayload {
   name: string;
   content: string;
   docKind?: string;
+  encoding?: string;
   base64Data?: string;
 }
 
@@ -93,16 +107,129 @@ function uint8ArrayToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+function normalizeEncodingLabel(raw?: string): TextFileEncoding | undefined {
+  if (
+    raw === 'UTF-8' ||
+    raw === 'UTF-8 BOM' ||
+    raw === 'GB18030' ||
+    raw === 'UTF-16LE' ||
+    raw === 'UTF-16BE'
+  ) {
+    return raw;
+  }
+  return undefined;
+}
+
+export function decodeOpenedFileFromBytes(
+  fileNameOrPath: string,
+  bytes: Uint8Array,
+  explicitStemName?: string
+): OpenedLocalFile {
+  const docKind = detectDocKindFromName(fileNameOrPath);
+  const baseFileName = fileNameOrPath.split(/[\\/]/).pop() || fileNameOrPath;
+  const stemName = explicitStemName || stripDocExtension(baseFileName);
+
+  if (
+    docKind === 'docx' ||
+    docKind === 'pdf' ||
+    docKind === 'image' ||
+    docKind === 'epub'
+  ) {
+    return {
+      path: fileNameOrPath,
+      name: stemName,
+      content: '',
+      docKind,
+      binaryBytes: bytes,
+    };
+  }
+
+  if (docKind === 'sheet') {
+    if (/\.xlsx$/i.test(fileNameOrPath)) {
+      const wb = parseXlsxBytes(bytes);
+      return {
+        path: fileNameOrPath,
+        name: stemName,
+        content: serializeWorkbookState(wb),
+        docKind: 'sheet',
+      };
+    }
+    const decoded = decodeTextBufferWithEncoding(bytes);
+    const delimiter = /\.tsv$/i.test(fileNameOrPath) ? '\t' : ',';
+    const rows = parseDelimitedRows(decoded.text, delimiter);
+    return {
+      path: fileNameOrPath,
+      name: stemName,
+      content: serializeWorkbookState({
+        format: delimiter === '\t' ? 'tsv' : 'csv',
+        activeSheetIndex: 0,
+        sheets: [{ id: 'sheet-1', name: stemName || 'Sheet1', rows }],
+      }),
+      docKind: 'sheet',
+      encoding: decoded.encoding,
+    };
+  }
+
+  const decoded = decodeTextBufferWithEncoding(bytes);
+  return {
+    path: fileNameOrPath,
+    name: stemName,
+    content: decoded.text,
+    docKind: 'markdown',
+    encoding: decoded.encoding,
+    truncatedBytes: decoded.truncatedBytes,
+  };
+}
+
 function normalizeTauriOpenedPayload(res: TauriLocalFilePayload): OpenedLocalFile {
+  if (res.base64Data && isZipBundleFileName(res.path)) {
+    return {
+      path: res.path,
+      name: res.name,
+      content: '',
+      binaryBytes: base64ToUint8Array(res.base64Data),
+    };
+  }
+
   const kind: DocKind =
-    res.docKind === 'docx' || res.docKind === 'pdf' || res.docKind === 'image'
+    res.docKind === 'docx' ||
+    res.docKind === 'pdf' ||
+    res.docKind === 'image' ||
+    res.docKind === 'sheet' ||
+    res.docKind === 'epub'
       ? res.docKind
       : detectDocKindFromName(res.path);
+
+  if (res.base64Data && (kind === 'sheet' || res.encoding === 'RAW_BYTES')) {
+    return decodeOpenedFileFromBytes(
+      res.path,
+      base64ToUint8Array(res.base64Data),
+      res.name
+    );
+  }
+
+  if (kind === 'sheet') {
+    const delimiter = /\.tsv$/i.test(res.path) ? '\t' : ',';
+    const rows = parseDelimitedRows(res.content || '', delimiter);
+    return {
+      path: res.path,
+      name: res.name,
+      content: serializeWorkbookState({
+        format: delimiter === '\t' ? 'tsv' : 'csv',
+        activeSheetIndex: 0,
+        sheets: [{ id: 'sheet-1', name: res.name || 'Sheet1', rows }],
+      }),
+      docKind: 'sheet',
+      encoding: normalizeEncodingLabel(res.encoding) || 'UTF-8',
+    };
+  }
+
   return {
     path: res.path,
     name: res.name,
     content: res.content,
     docKind: kind,
+    encoding: normalizeEncodingLabel(res.encoding),
     binaryBytes: res.base64Data ? base64ToUint8Array(res.base64Data) : undefined,
   };
 }
@@ -164,20 +291,57 @@ function getTauriInvoke(): (<T = unknown>(cmd: string, args?: Record<string, unk
   return null;
 }
 
+export interface VirtualWorkspaceRoot {
+  kind: 'virtual-files';
+  folderName: string;
+  filesMap: Map<string, File>;
+  virtualDirs: Set<string>;
+}
+
+export function isVirtualWorkspaceRoot(val: unknown): val is VirtualWorkspaceRoot {
+  return (
+    Boolean(val) &&
+    typeof val === 'object' &&
+    (val as { kind?: unknown }).kind === 'virtual-files' &&
+    (val as { filesMap?: unknown }).filesMap instanceof Map
+  );
+}
+
+const browserDocVirtualRoots = new Map<
+  string,
+  { root: VirtualWorkspaceRoot; docRelDir: string }
+>();
+
 export function isTauriNativeClient(): boolean {
   return getTauriInvoke() !== null;
 }
 
+/**
+ * Native File System Access API pickers (`showOpenFilePicker` / `showSaveFilePicker`)
+ * throw `SecurityError` inside cross-origin subframes (e.g. AI Studio preview iframe).
+ * Returning false when embedded inside an iframe routes directly to `<input type="file">`
+ * and Blob download fallbacks while preserving synchronous user gesture activation.
+ */
 export function hasBrowserFsAccess(): boolean {
   if (typeof window === 'undefined') return false;
+  if (isWebCompatibilityMode()) return false;
   const win = window as BrowserPickerWindow;
   return typeof win.showOpenFilePicker === 'function' && typeof win.showSaveFilePicker === 'function';
 }
 
 export function hasBrowserDirectoryPicker(): boolean {
   if (typeof window === 'undefined') return false;
+  if (isWebCompatibilityMode()) return false;
   const win = window as BrowserPickerWindow;
   return typeof win.showDirectoryPicker === 'function';
+}
+
+/**
+ * Returns true if the current environment can open/import a local folder workspace
+ * (via Tauri native dialog, `showDirectoryPicker`, or `<input webkitdirectory>` fallback).
+ */
+export function supportsWorkspaceFolderPicker(): boolean {
+  return isTauriNativeClient() || typeof document !== 'undefined';
 }
 
 export function bindBrowserFileHandle(docId: string, handle: unknown): void {
@@ -189,6 +353,7 @@ export function bindBrowserFileHandle(docId: string, handle: unknown): void {
 export function releaseBrowserFileHandle(docId: string): void {
   browserDocFileHandles.delete(docId);
   browserDocWorkspaceRoots.delete(docId);
+  browserDocVirtualRoots.delete(docId);
 }
 
 export function bindBrowserDocWorkspaceRoot(
@@ -196,6 +361,13 @@ export function bindBrowserDocWorkspaceRoot(
   rootHandle: unknown,
   docRelDir: string
 ): void {
+  if (isVirtualWorkspaceRoot(rootHandle)) {
+    browserDocVirtualRoots.set(docId, {
+      root: rootHandle,
+      docRelDir,
+    });
+    return;
+  }
   if (
     rootHandle &&
     typeof (rootHandle as BrowserDirectoryHandleLike).getDirectoryHandle === 'function'
@@ -208,7 +380,7 @@ export function bindBrowserDocWorkspaceRoot(
 }
 
 export function hasBoundBrowserWorkspaceRoot(docId: string): boolean {
-  return browserDocWorkspaceRoots.has(docId);
+  return browserDocWorkspaceRoots.has(docId) || browserDocVirtualRoots.has(docId);
 }
 
 export function hasBoundLocalTarget(doc: MarkdownDocument): boolean {
@@ -264,7 +436,7 @@ export async function pickDefaultDocDirectory(
   }
 
   const win = window as BrowserPickerWindow;
-  if (typeof win.showDirectoryPicker === 'function') {
+  if (!isWebCompatibilityMode() && typeof win.showDirectoryPicker === 'function') {
     try {
       const dirHandle = await win.showDirectoryPicker({ mode: 'readwrite' });
       cachedBrowserDefaultDocDirHandle = dirHandle;
@@ -273,6 +445,9 @@ export async function pickDefaultDocDirectory(
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') {
         return null;
+      }
+      if (shouldFallbackFromBrowserPickerError(err)) {
+        throw new Error('浏览器兼容沙箱不支持直接挂载写入目录，按 Ctrl+S 将自动导出下载');
       }
       throw err;
     }
@@ -292,7 +467,7 @@ export async function pickCustomImageDirectory(
   }
 
   const win = window as BrowserPickerWindow;
-  if (typeof win.showDirectoryPicker === 'function') {
+  if (!isWebCompatibilityMode() && typeof win.showDirectoryPicker === 'function') {
     try {
       const dirHandle = await win.showDirectoryPicker({ mode: 'readwrite' });
       cachedBrowserImageDirHandle = dirHandle;
@@ -301,6 +476,9 @@ export async function pickCustomImageDirectory(
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') {
         return null;
+      }
+      if (shouldFallbackFromBrowserPickerError(err)) {
+        throw new Error('浏览器兼容沙箱下粘贴的图片会自动保存在会话缓存中');
       }
       throw err;
     }
@@ -316,6 +494,10 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
     return normalizeTauriOpenedPayload(res);
   }
 
+  if (isWebCompatibilityMode()) {
+    return 'unsupported-browser';
+  }
+
   const win = window as BrowserPickerWindow;
   if (typeof win.showOpenFilePicker === 'function') {
     try {
@@ -323,13 +505,30 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
         multiple: false,
         types: [
           {
-            description: '全部支持文件（Markdown / Word / PDF / 图片）',
+            description:
+              '全部支持文件（Markdown / Word / 表格 / EPUB / PDF / 配置与日志 / 图片）',
             accept: {
               'text/markdown': ['.md', '.markdown'],
-              'text/plain': ['.txt'],
+              'text/plain': ['.txt', '.json', '.yaml', '.yml', '.toml', '.ini', '.log', '.csv', '.tsv'],
               'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
+              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
+              'application/epub+zip': ['.epub'],
               'application/pdf': ['.pdf'],
+              'application/zip': ['.zip'],
               'image/*': ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg', '.ico', '.avif'],
+            },
+          },
+          {
+            description: '表格数据 (.xlsx / .csv / .tsv)',
+            accept: {
+              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
+              'text/csv': ['.csv', '.tsv'],
+            },
+          },
+          {
+            description: 'EPUB 电子书 (.epub)',
+            accept: {
+              'application/epub+zip': ['.epub'],
             },
           },
           {
@@ -354,30 +553,32 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
       });
       if (!handle) return null;
       const file = await handle.getFile();
-      const docKind = detectDocKindFromName(file.name);
-      const name = stripDocExtension(file.name);
-      if (docKind === 'docx' || docKind === 'pdf' || docKind === 'image') {
-        const binaryBytes = new Uint8Array(await file.arrayBuffer());
+      const rawBytes = new Uint8Array(await file.arrayBuffer());
+      if (isZipBundleFileName(file.name)) {
         return {
           path: file.name,
-          name,
+          name: stripDocExtension(file.name),
           content: '',
-          docKind,
-          binaryBytes,
-          browserHandle: docKind === 'docx' ? (handle as unknown as FileSystemFileHandle) : undefined,
+          binaryBytes: rawBytes,
         };
       }
-      const content = await file.text();
+      const decoded = decodeOpenedFileFromBytes(file.name, rawBytes);
+      const isWritableFormat =
+        decoded.docKind === 'markdown' ||
+        decoded.docKind === 'docx' ||
+        decoded.docKind === 'sheet';
       return {
-        path: file.name,
-        name,
-        content,
-        docKind: 'markdown',
-        browserHandle: handle as unknown as FileSystemFileHandle,
+        ...decoded,
+        browserHandle: isWritableFormat
+          ? (handle as unknown as FileSystemFileHandle)
+          : undefined,
       };
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') {
         return null;
+      }
+      if (shouldFallbackFromBrowserPickerError(err)) {
+        return 'unsupported-browser';
       }
       throw err;
     }
@@ -403,7 +604,9 @@ export async function readLocalFileContent(path: string): Promise<string | null>
   try {
     return await invoke<string>('read_local_text_file', { path });
   } catch {
-    return null;
+    const rawBytes = await readLocalBinaryFile(path);
+    if (!rawBytes) return null;
+    return decodeTextBufferWithEncoding(rawBytes).text;
   }
 }
 
@@ -658,7 +861,7 @@ export async function saveMarkdownDocumentToLocal(
     }
   }
 
-  if (typeof win.showSaveFilePicker === 'function') {
+  if (!isWebCompatibilityMode() && typeof win.showSaveFilePicker === 'function') {
     try {
       const safeName = (doc.title || '新文稿').replace(/[\\/:*?"<>|]/g, '_');
       const suggested = /\.(md|markdown|txt)$/i.test(safeName)
@@ -693,7 +896,10 @@ export async function saveMarkdownDocumentToLocal(
       if ((err as { name?: string })?.name === 'AbortError') {
         return { result: { saved: false }, migratedPreviewMap: {} };
       }
-      throw err;
+      if (!shouldFallbackFromBrowserPickerError(err)) {
+        throw err;
+      }
+      // Fall through to direct download in cross-origin iframes / restricted contexts
     }
   }
 
@@ -762,7 +968,7 @@ export async function saveDocxDocumentToLocal(
   const safeName = (doc.title || '新文档').replace(/[\\/:*?"<>|]/g, '_');
   const suggested = /\.docx$/i.test(safeName) ? safeName : `${safeName}.docx`;
 
-  if (typeof win.showSaveFilePicker === 'function') {
+  if (!isWebCompatibilityMode() && typeof win.showSaveFilePicker === 'function') {
     try {
       const handle = await win.showSaveFilePicker({
         suggestedName: suggested,
@@ -790,11 +996,120 @@ export async function saveDocxDocumentToLocal(
       if ((err as { name?: string })?.name === 'AbortError') {
         return { saved: false };
       }
-      throw err;
+      if (!shouldFallbackFromBrowserPickerError(err)) {
+        throw err;
+      }
+      // Fall through to direct download in cross-origin iframes / restricted contexts
     }
   }
 
   options.onDownloadFallback(suggested, docxBytes);
+  return {
+    saved: true,
+    name: stripDocExtension(suggested),
+  };
+}
+
+export async function saveBinaryDocumentToLocal(params: {
+  docId?: string;
+  existingPath?: string;
+  defaultName: string;
+  ext: string;
+  mimeType: string;
+  description: string;
+  bytes: Uint8Array;
+  forceSaveAs?: boolean;
+  defaultDocDir?: string;
+  onDownloadFallback: (filename: string, bytes: Uint8Array) => void;
+}): Promise<SavedLocalFileResult> {
+  const cleanExt = params.ext.replace(/^\./, '').toLowerCase();
+  const extRegex = new RegExp(`\\.${cleanExt}$`, 'i');
+  const safeName = (params.defaultName || '新文件').replace(/[\\/:*?"<>|]/g, '_');
+  const suggested = extRegex.test(safeName) ? safeName : `${safeName}.${cleanExt}`;
+
+  const invoke = getTauriInvoke();
+  const base64Data = uint8ArrayToBase64(params.bytes);
+
+  if (invoke) {
+    const targetPath = !params.forceSaveAs ? params.existingPath : undefined;
+    if (targetPath && extRegex.test(targetPath)) {
+      await invoke('write_local_binary_file', { path: targetPath, base64Data });
+      return {
+        saved: true,
+        path: targetPath,
+        name: stripDocExtension(targetPath.split(/[\\/]/).pop() || suggested),
+      };
+    }
+    const picked = await invoke<TauriLocalFilePayload | null>('pick_save_binary_file', {
+      defaultName: suggested,
+      defaultDir: params.existingPath || params.defaultDocDir || null,
+      ext: cleanExt,
+      description: params.description,
+      base64Data,
+    });
+    if (!picked) return { saved: false };
+    return {
+      saved: true,
+      path: picked.path,
+      name: picked.name,
+    };
+  }
+
+  const win = window as BrowserPickerWindow;
+  const existingHandle =
+    !params.forceSaveAs && params.docId
+      ? browserDocFileHandles.get(params.docId)
+      : undefined;
+  if (existingHandle && extRegex.test(existingHandle.name)) {
+    const writable = await existingHandle.createWritable();
+    await writable.write(
+      new Blob([params.bytes.slice().buffer], { type: params.mimeType })
+    );
+    await writable.close();
+    return {
+      saved: true,
+      path: existingHandle.name,
+      name: stripDocExtension(existingHandle.name),
+    };
+  }
+
+  if (!isWebCompatibilityMode() && typeof win.showSaveFilePicker === 'function') {
+    try {
+      const handle = await win.showSaveFilePicker({
+        suggestedName: suggested,
+        types: [
+          {
+            description: params.description,
+            accept: {
+              [params.mimeType]: [`.${cleanExt}`],
+            },
+          },
+        ],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(
+        new Blob([params.bytes.slice().buffer], { type: params.mimeType })
+      );
+      await writable.close();
+      if (params.docId) {
+        browserDocFileHandles.set(params.docId, handle);
+      }
+      return {
+        saved: true,
+        path: handle.name,
+        name: stripDocExtension(handle.name),
+      };
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        return { saved: false };
+      }
+      if (!shouldFallbackFromBrowserPickerError(err)) {
+        throw err;
+      }
+    }
+  }
+
+  params.onDownloadFallback(suggested, params.bytes);
   return {
     saved: true,
     name: stripDocExtension(suggested),
@@ -823,7 +1138,7 @@ export async function exportHtmlDocumentToLocal(options: {
 
   const win = window as BrowserPickerWindow;
 
-  if (typeof win.showSaveFilePicker === 'function') {
+  if (!isWebCompatibilityMode() && typeof win.showSaveFilePicker === 'function') {
     try {
       const handle = await win.showSaveFilePicker({
         suggestedName: suggested,
@@ -956,8 +1271,6 @@ export async function readBrowserWorkspaceRelativeImage(
   docId: string,
   imageSrc: string
 ): Promise<string | null> {
-  const binding = browserDocWorkspaceRoots.get(docId);
-  if (!binding) return null;
   const trimmed = imageSrc.trim();
   if (
     !trimmed ||
@@ -969,6 +1282,40 @@ export async function readBrowserWorkspaceRelativeImage(
     return null;
   }
   const cleanRel = decodeURIComponent(trimmed.split(/[?#]/)[0]).replace(/\\/g, '/');
+
+  const virtualBinding = browserDocVirtualRoots.get(docId);
+  if (virtualBinding) {
+    const combined = cleanRel.startsWith('/')
+      ? cleanRel.slice(1)
+      : virtualBinding.docRelDir
+        ? `${virtualBinding.docRelDir}/${cleanRel}`
+        : cleanRel;
+    const segments: string[] = [];
+    for (const part of combined.split('/')) {
+      if (!part || part === '.') continue;
+      if (part === '..') {
+        if (segments.length > 0) segments.pop();
+        continue;
+      }
+      segments.push(part);
+    }
+    const targetRel = segments.join('/');
+    if (!targetRel) return null;
+    const direct = virtualBinding.root.filesMap.get(targetRel);
+    if (direct) {
+      return await fileToDataUrl(direct);
+    }
+    const targetLower = targetRel.toLowerCase();
+    for (const [k, f] of virtualBinding.root.filesMap.entries()) {
+      if (k.toLowerCase() === targetLower) {
+        return await fileToDataUrl(f);
+      }
+    }
+    return null;
+  }
+
+  const binding = browserDocWorkspaceRoots.get(docId);
+  if (!binding) return null;
   const combined = cleanRel.startsWith('/')
     ? cleanRel.slice(1)
     : binding.docRelDir
@@ -1204,7 +1551,17 @@ export async function renameLocalMarkdownFile(
 
 export async function revealLocalFileInFolder(path: string): Promise<void> {
   const invoke = getTauriInvoke();
-  if (!invoke) return;
+  if (!invoke) {
+    try {
+      await navigator.clipboard.writeText(path);
+      throw new Error(`浏览器模式无法直接唤起系统文件管理器，已复制路径：${path}`);
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('浏览器模式')) {
+        throw err;
+      }
+      throw new Error(`仅桌面客户端支持打开系统文件位置（${path}）`);
+    }
+  }
   await invoke('reveal_in_explorer', { path });
 }
 
@@ -1285,6 +1642,188 @@ async function scanBrowserDir(
   return [...dirs, ...files];
 }
 
+export function buildVirtualWorkspaceTree(root: VirtualWorkspaceRoot): WorkspaceTreeEntry[] {
+  interface DirBucket {
+    name: string;
+    relativePath: string;
+    dirs: Map<string, DirBucket>;
+    files: WorkspaceTreeEntry[];
+  }
+
+  const rootBucket: DirBucket = {
+    name: root.folderName,
+    relativePath: '',
+    dirs: new Map(),
+    files: [],
+  };
+
+  const ensureDirBucket = (segments: string[]): DirBucket | null => {
+    if (segments.length > 5) return null;
+    let cur = rootBucket;
+    let prefix = '';
+    for (const seg of segments) {
+      if (!seg || IGNORED_DIRS.has(seg) || seg.startsWith('.')) {
+        return null;
+      }
+      prefix = prefix ? `${prefix}/${seg}` : seg;
+      let child = cur.dirs.get(seg);
+      if (!child) {
+        child = {
+          name: seg,
+          relativePath: prefix,
+          dirs: new Map(),
+          files: [],
+        };
+        cur.dirs.set(seg, child);
+      }
+      cur = child;
+    }
+    return cur;
+  };
+
+  for (const dirRel of root.virtualDirs) {
+    const parts = dirRel.split('/').filter(Boolean);
+    if (parts.length > 0) {
+      ensureDirBucket(parts);
+    }
+  }
+
+  for (const [relPath, file] of root.filesMap.entries()) {
+    const parts = relPath.split('/').filter(Boolean);
+    if (parts.length === 0) continue;
+    const fileName = parts[parts.length - 1];
+    if (!isSupportedDocFileName(fileName)) continue;
+    const dirSegments = parts.slice(0, -1);
+    const parentBucket = ensureDirBucket(dirSegments);
+    if (!parentBucket) continue;
+    const relativeDir = dirSegments.join('/');
+    parentBucket.files.push({
+      name: fileName,
+      relativePath: relPath,
+      isDir: false,
+      handle: {
+        kind: 'file',
+        name: fileName,
+        getFile: async () => root.filesMap.get(relPath) || file,
+      },
+      rootDirHandle: root,
+      relativeDir,
+    });
+  }
+
+  const finalizeBucket = (bucket: DirBucket, keepEmptyDirs: boolean): WorkspaceTreeEntry[] => {
+    const dirEntries: WorkspaceTreeEntry[] = [];
+    for (const sub of bucket.dirs.values()) {
+      const children = finalizeBucket(sub, keepEmptyDirs);
+      if (children.length > 0 || (keepEmptyDirs && root.virtualDirs.has(sub.relativePath))) {
+        dirEntries.push({
+          name: sub.name,
+          relativePath: sub.relativePath,
+          isDir: true,
+          children,
+        });
+      }
+    }
+    dirEntries.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+    const sortedFiles = [...bucket.files].sort((a, b) =>
+      a.name.localeCompare(b.name, 'zh-CN')
+    );
+    return [...dirEntries, ...sortedFiles];
+  };
+
+  return finalizeBucket(rootBucket, true);
+}
+
+export function buildVirtualWorkspaceFromFileList(
+  rawFiles: Iterable<File>,
+  fallbackFolderName: string = '导入文件夹'
+): {
+  folderName: string;
+  rootDirHandle: VirtualWorkspaceRoot;
+  entries: WorkspaceTreeEntry[];
+} | null {
+  const fileArray = Array.from(rawFiles);
+  if (fileArray.length === 0) return null;
+
+  let detectedFolderName = '';
+  const filesMap = new Map<string, File>();
+
+  for (const file of fileArray) {
+    const webkitRel = (
+      (file as File & { webkitRelativePath?: string }).webkitRelativePath || ''
+    )
+      .replace(/\\/g, '/')
+      .replace(/^\/+/, '');
+
+    if (webkitRel && webkitRel.includes('/')) {
+      const firstSlash = webkitRel.indexOf('/');
+      const topName = webkitRel.slice(0, firstSlash).trim();
+      const innerRel = webkitRel.slice(firstSlash + 1).trim();
+      if (!detectedFolderName && topName) {
+        detectedFolderName = topName;
+      }
+      if (innerRel) {
+        filesMap.set(innerRel, file);
+      }
+    } else if (file.name) {
+      filesMap.set(file.name, file);
+    }
+  }
+
+  const root: VirtualWorkspaceRoot = {
+    kind: 'virtual-files',
+    folderName: detectedFolderName || fallbackFolderName,
+    filesMap,
+    virtualDirs: new Set<string>(),
+  };
+
+  return {
+    folderName: root.folderName,
+    rootDirHandle: root,
+    entries: buildVirtualWorkspaceTree(root),
+  };
+}
+
+function pickWorkspaceFolderViaDirectoryInput(): Promise<{
+  folderName: string;
+  rootDirHandle: VirtualWorkspaceRoot;
+  entries: WorkspaceTreeEntry[];
+} | null> {
+  if (typeof document === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.setAttribute('webkitdirectory', '');
+    input.setAttribute('directory', '');
+    input.style.position = 'fixed';
+    input.style.left = '-9999px';
+    input.style.opacity = '0';
+    document.body.appendChild(input);
+
+    let settled = false;
+    const finish = (
+      val: {
+        folderName: string;
+        rootDirHandle: VirtualWorkspaceRoot;
+        entries: WorkspaceTreeEntry[];
+      } | null
+    ) => {
+      if (settled) return;
+      settled = true;
+      input.remove();
+      resolve(val);
+    };
+
+    input.addEventListener('change', () => {
+      const files = input.files ? Array.from(input.files) : [];
+      finish(files.length > 0 ? buildVirtualWorkspaceFromFileList(files) : null);
+    });
+    input.addEventListener('cancel', () => finish(null));
+    input.click();
+  });
+}
+
 export async function pickWorkspaceMarkdownFolder(): Promise<{
   folderName: string;
   rootPath?: string;
@@ -1303,25 +1842,29 @@ export async function pickWorkspaceMarkdownFolder(): Promise<{
 
   if (typeof window === 'undefined') return null;
   const win = window as BrowserPickerWindow;
-  if (typeof win.showDirectoryPicker !== 'function') {
-    throw new Error('当前环境不支持直接浏览文件夹，请使用「打开本地」选择文稿');
-  }
-  try {
-    const dirHandle = (await win.showDirectoryPicker({
-      mode: 'readwrite',
-    })) as unknown as DirEntryHandleLike;
-    const entries = await scanBrowserDir(dirHandle, dirHandle, '', 0);
-    return {
-      folderName: dirHandle.name || '工作区',
-      rootDirHandle: dirHandle,
-      entries,
-    };
-  } catch (err) {
-    if ((err as { name?: string })?.name === 'AbortError') {
-      return null;
+  if (!isWebCompatibilityMode() && typeof win.showDirectoryPicker === 'function') {
+    try {
+      const dirHandle = (await win.showDirectoryPicker({
+        mode: 'readwrite',
+      })) as unknown as DirEntryHandleLike;
+      const entries = await scanBrowserDir(dirHandle, dirHandle, '', 0);
+      return {
+        folderName: dirHandle.name || '工作区',
+        rootDirHandle: dirHandle,
+        entries,
+      };
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        return null;
+      }
+      if (!shouldFallbackFromBrowserPickerError(err)) {
+        throw err;
+      }
+      // Fall back to `<input webkitdirectory>` when cross-origin iframe blocks showDirectoryPicker
     }
-    throw err;
   }
+
+  return await pickWorkspaceFolderViaDirectoryInput();
 }
 
 export async function refreshWorkspaceFolder(params: {
@@ -1340,6 +1883,13 @@ export async function refreshWorkspaceFolder(params: {
     } catch {
       return null;
     }
+  }
+
+  if (isVirtualWorkspaceRoot(params.rootDirHandle)) {
+    return {
+      folderName: params.rootDirHandle.folderName,
+      entries: buildVirtualWorkspaceTree(params.rootDirHandle),
+    };
   }
 
   const dirHandle = params.rootDirHandle as
@@ -1396,6 +1946,29 @@ export async function createWorkspaceMarkdownFile(params: {
     };
   }
 
+  if (isVirtualWorkspaceRoot(params.rootDirHandle)) {
+    const cleanSubDir = (params.targetDir || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const relPath = cleanSubDir ? `${cleanSubDir}/${finalFile}` : finalFile;
+    if (params.rootDirHandle.filesMap.has(relPath)) {
+      throw new Error(`文件「${finalFile}」已存在`);
+    }
+    const virtualFile = new File([initialContent], finalFile, {
+      type: 'text/markdown;charset=utf-8',
+    });
+    params.rootDirHandle.filesMap.set(relPath, virtualFile);
+    const entries = buildVirtualWorkspaceTree(params.rootDirHandle);
+    return {
+      opened: {
+        path: relPath,
+        name: stem,
+        content: initialContent,
+        browserRootHandle: params.rootDirHandle,
+        docRelDir: cleanSubDir,
+      },
+      entries,
+    };
+  }
+
   const rootDir = params.rootDirHandle as
     | (BrowserDirectoryHandleLike & DirEntryHandleLike)
     | undefined;
@@ -1440,54 +2013,30 @@ export async function openWorkspaceFileHandle(
 ): Promise<OpenedLocalFile | null> {
   const maybeEntry = handleOrEntry as WorkspaceTreeEntry | undefined;
   if (maybeEntry && typeof maybeEntry === 'object' && 'relativePath' in maybeEntry) {
-    const docKind = detectDocKindFromName(maybeEntry.name);
     const stemName = stripDocExtension(maybeEntry.name);
 
     if (maybeEntry.fullPath) {
-      if (docKind === 'docx' || docKind === 'pdf' || docKind === 'image') {
-        const binaryBytes = await readLocalBinaryFile(maybeEntry.fullPath);
-        if (!binaryBytes) return null;
-        return {
-          path: maybeEntry.fullPath,
-          name: stemName,
-          content: '',
-          docKind,
-          binaryBytes,
-        };
-      }
-      const content = await readLocalFileContent(maybeEntry.fullPath);
-      if (content === null) return null;
-      return {
-        path: maybeEntry.fullPath,
-        name: stemName,
-        content,
-        docKind: 'markdown',
-      };
+      const rawBytes = await readLocalBinaryFile(maybeEntry.fullPath);
+      if (!rawBytes) return null;
+      return decodeOpenedFileFromBytes(maybeEntry.fullPath, rawBytes, stemName);
     }
 
     const fileHandle = maybeEntry.handle as FileSystemFileHandle | undefined;
     if (!fileHandle || typeof fileHandle.getFile !== 'function') return null;
     const file = await fileHandle.getFile();
-    if (docKind === 'docx' || docKind === 'pdf' || docKind === 'image') {
-      const binaryBytes = new Uint8Array(await file.arrayBuffer());
-      return {
-        path: maybeEntry.relativePath || fileHandle.name || file.name,
-        name: stripDocExtension(file.name),
-        content: '',
-        docKind,
-        binaryBytes,
-        browserHandle: docKind === 'docx' ? fileHandle : undefined,
-        browserRootHandle: maybeEntry.rootDirHandle,
-        docRelDir: maybeEntry.relativeDir || '',
-      };
-    }
-    const content = await file.text();
+    const rawBytes = new Uint8Array(await file.arrayBuffer());
+    const decoded = decodeOpenedFileFromBytes(
+      maybeEntry.relativePath || fileHandle.name || file.name,
+      rawBytes,
+      stripDocExtension(file.name)
+    );
+    const isWritable =
+      decoded.docKind === 'markdown' ||
+      decoded.docKind === 'docx' ||
+      decoded.docKind === 'sheet';
     return {
-      path: maybeEntry.relativePath || fileHandle.name || file.name,
-      name: stripDocExtension(file.name),
-      content,
-      docKind: 'markdown',
-      browserHandle: fileHandle,
+      ...decoded,
+      browserHandle: isWritable ? fileHandle : undefined,
       browserRootHandle: maybeEntry.rootDirHandle,
       docRelDir: maybeEntry.relativeDir || '',
     };
@@ -1496,26 +2045,32 @@ export async function openWorkspaceFileHandle(
   const fileHandle = handleOrEntry as FileSystemFileHandle | undefined;
   if (!fileHandle || typeof fileHandle.getFile !== 'function') return null;
   const file = await fileHandle.getFile();
-  const docKind = detectDocKindFromName(file.name);
-  if (docKind === 'docx' || docKind === 'pdf' || docKind === 'image') {
-    const binaryBytes = new Uint8Array(await file.arrayBuffer());
-    return {
-      path: fileHandle.name || file.name,
-      name: stripDocExtension(file.name),
-      content: '',
-      docKind,
-      binaryBytes,
-      browserHandle: docKind === 'docx' ? fileHandle : undefined,
-    };
-  }
-  const content = await file.text();
+  const rawBytes = new Uint8Array(await file.arrayBuffer());
+  const decoded = decodeOpenedFileFromBytes(
+    fileHandle.name || file.name,
+    rawBytes,
+    stripDocExtension(file.name)
+  );
+  const isWritable =
+    decoded.docKind === 'markdown' ||
+    decoded.docKind === 'docx' ||
+    decoded.docKind === 'sheet';
   return {
-    path: fileHandle.name || file.name,
-    name: stripDocExtension(file.name),
-    content,
-    docKind: 'markdown',
-    browserHandle: fileHandle,
+    ...decoded,
+    browserHandle: isWritable ? fileHandle : undefined,
   };
+}
+
+export async function getWorkspaceDirFingerprint(
+  dirPath: string
+): Promise<string | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke || !dirPath) return null;
+  try {
+    return await invoke<string>('get_workspace_dir_fingerprint', { dirPath });
+  } catch {
+    return null;
+  }
 }
 
 export interface DiskWorkspaceSearchHit {
@@ -1569,6 +2124,16 @@ export async function createWorkspaceSubfolder(
       ? await refreshWorkspaceFolder({ rootPath: folder.rootPath })
       : null;
     return { path: createdPath, entries: refreshed?.entries || [] };
+  }
+
+  if (isVirtualWorkspaceRoot(folder.dirHandle)) {
+    const parentRel = (targetParentDir || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const nextRel = parentRel ? `${parentRel}/${cleanName}` : cleanName;
+    folder.dirHandle.virtualDirs.add(nextRel);
+    return {
+      path: nextRel,
+      entries: buildVirtualWorkspaceTree(folder.dirHandle),
+    };
   }
 
   const rootDir = folder.dirHandle as

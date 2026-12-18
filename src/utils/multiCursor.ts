@@ -657,3 +657,60 @@ export function handlePairBackspace(
   }));
   return applyMultiReplace(text, ranges, '', clamped.primaryIndex);
 }
+
+export interface CharBoundingBox {
+  index: number;
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+/**
+ * Resolves a line-relative character offset [0..lineLen] from measured character bounding boxes
+ * and a pointer click (clientX, clientY). Handles mid-character left/right snapping and soft-wrapped visual rows.
+ */
+export function pickCaretOffsetFromCharBoxes(
+  boxes: CharBoundingBox[],
+  clientX: number,
+  clientY: number,
+  lineLen: number
+): number {
+  if (lineLen <= 0 || boxes.length === 0) return 0;
+
+  // 1. Find the visual row closest vertically to clientY (supports soft-wrapped lines)
+  let minVertDist = Infinity;
+  let anchorBox = boxes[0];
+  for (const b of boxes) {
+    const dist =
+      clientY < b.top
+        ? b.top - clientY
+        : clientY > b.bottom
+          ? clientY - b.bottom
+          : 0;
+    if (dist < minVertDist) {
+      minVertDist = dist;
+      anchorBox = b;
+      if (dist === 0) break;
+    }
+  }
+
+  const anchorMidY = (anchorBox.top + anchorBox.bottom) / 2;
+  const anchorHeight = Math.max(8, anchorBox.bottom - anchorBox.top);
+  const rowBoxes = boxes.filter((b) => {
+    const midY = (b.top + b.bottom) / 2;
+    return Math.abs(midY - anchorMidY) <= anchorHeight * 0.55;
+  });
+
+  const activeRow = rowBoxes.length > 0 ? rowBoxes : boxes;
+  for (const b of activeRow) {
+    const midX = (b.left + b.right) / 2;
+    if (clientX < midX) {
+      return Math.max(0, Math.min(lineLen, b.index));
+    }
+  }
+
+  const lastOnRow = activeRow[activeRow.length - 1];
+  return Math.max(0, Math.min(lineLen, lastOnRow.index + 1));
+}
+

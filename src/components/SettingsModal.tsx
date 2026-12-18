@@ -2,8 +2,15 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   ChevronDown,
+  CloudDownload,
+  CloudUpload,
   ExternalLink,
+  FileArchive,
   FolderOpen,
+  GitBranch,
+  Info,
+  Palette,
+  PenLine,
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
@@ -13,6 +20,8 @@ import { MINIMALIST_THEMES } from '../constants/themes';
 import {
   APP_VERSION,
   DEFAULT_GITHUB_REPO,
+  detectRuntimeCarrier,
+  getRuntimeCarrierLabel,
   OPEN_SOURCE_LICENSE,
 } from '../constants/version';
 import type { DesktopUpdateController } from '../hooks/useDesktopUpdate';
@@ -36,6 +45,11 @@ import {
   setMarkdownContextMenu,
   type PdfRuntimeStatus,
 } from '../utils/localFileBridge';
+import {
+  queryWorkspaceGitStatus,
+  runWorkspaceGitQuickSync,
+  type GitRepoStatusResult,
+} from '../utils/syncBridge';
 import { detectClientOs, parseGitHubRepo } from '../utils/updater';
 import { BrandMark } from './BrandMark';
 import { ReleaseNotes } from './ReleaseNotes';
@@ -52,15 +66,113 @@ interface SettingsModalProps {
   onResetCustomImageDir: () => void;
   onPickDefaultDocDir: () => void;
   onResetDefaultDocDir: () => void;
+  workspaceRootPaths?: string[];
+  onExportWorkspaceZip?: () => void;
+  onWebDavPush?: () => Promise<string>;
+  onWebDavPull?: () => Promise<string>;
   updateController: DesktopUpdateController;
 }
 
-const THEME_SWATCH_CLASSES: Record<ThemeId, string> = {
-  pure: 'bg-[#fafafa] border-[#d4d4d8]',
-  paper: 'bg-[#f6f4ef] border-[#d0c9bc]',
-  mist: 'bg-[#e6ebef] border-[#c2ced7]',
-  obsidian: 'bg-[#17191d] border-[#363b45]',
-  pine: 'bg-[#171e1c] border-[#33423e]',
+type SettingsCategoryId =
+  | 'appearance'
+  | 'editor'
+  | 'storage'
+  | 'sync'
+  | 'about';
+
+const SETTINGS_CATEGORIES: ReadonlyArray<{
+  id: SettingsCategoryId;
+  label: string;
+  Icon: React.ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>;
+}> = [
+  { id: 'appearance', label: '外观与排版', Icon: Palette },
+  { id: 'editor', label: '编辑与书写', Icon: PenLine },
+  { id: 'storage', label: '文件与图床', Icon: FolderOpen },
+  { id: 'sync', label: '同步与备份', Icon: CloudUpload },
+  { id: 'about', label: '系统与关于', Icon: Info },
+];
+
+const THEME_PREVIEW_STYLES: Record<
+  ThemeId,
+  { surface: string; bar: string; line: string; accent: string }
+> = {
+  pure: {
+    surface: 'bg-[#fafafa] border-[#d4d4d8]',
+    bar: 'bg-[#ffffff]',
+    line: 'bg-[#a1a1aa]',
+    accent: 'bg-[#2563eb]',
+  },
+  paper: {
+    surface: 'bg-[#f6f4ef] border-[#d0c9bc]',
+    bar: 'bg-[#fbfaf7]',
+    line: 'bg-[#a8a29e]',
+    accent: 'bg-[#9a3412]',
+  },
+  mist: {
+    surface: 'bg-[#e6ebef] border-[#c2ced7]',
+    bar: 'bg-[#f8fafb]',
+    line: 'bg-[#94a3b8]',
+    accent: 'bg-[#0f766e]',
+  },
+  obsidian: {
+    surface: 'bg-[#111215] border-[#363b45]',
+    bar: 'bg-[#1f2228]',
+    line: 'bg-[#64748b]',
+    accent: 'bg-[#3b82f6]',
+  },
+  pine: {
+    surface: 'bg-[#121716] border-[#33423e]',
+    bar: 'bg-[#1e2725]',
+    line: 'bg-[#64748b]',
+    accent: 'bg-[#10b981]',
+  },
+};
+
+interface SettingToggleRowProps {
+  title: string;
+  description: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (next: boolean) => void;
+}
+
+const SettingToggleRow: React.FC<SettingToggleRowProps> = ({
+  title,
+  description,
+  checked,
+  disabled = false,
+  onChange,
+}) => {
+  return (
+    <div className="flex items-center justify-between gap-6 py-3 border-b border-hairline/70 last:border-b-0">
+      <div className="min-w-0 space-y-0.5">
+        <div className="text-xs font-medium text-ink">{title}</div>
+        <div className="text-[11px] text-ink-muted leading-relaxed">
+          {description}
+        </div>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={title}
+        disabled={disabled}
+        onClick={() => onChange(!checked)}
+        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150 cursor-pointer disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+          checked
+            ? 'bg-accent border-accent'
+            : 'bg-subtle border-strong/80 hover:border-ink-muted'
+        }`}
+      >
+        <span
+          aria-hidden="true"
+          className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform duration-150 ${
+            checked ? 'translate-x-4' : 'translate-x-0.5'
+          }`}
+        />
+      </button>
+    </div>
+  );
 };
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -74,6 +186,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onResetCustomImageDir,
   onPickDefaultDocDir,
   onResetDefaultDocDir,
+  workspaceRootPaths = [],
+  onExportWorkspaceZip,
+  onWebDavPush,
+  onWebDavPull,
   updateController,
 }) => {
   const { updateResult, checking: checkingUpdate, installer, check } =
@@ -81,21 +197,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const updateResultRef = useRef<HTMLDivElement>(null);
   const isNative = isTauriNativeClient();
   const isWindowsNative = isNative && detectClientOs() === 'windows';
+  const runtimeCarrier = detectRuntimeCarrier();
+  const isWebCompat = runtimeCarrier === 'web-compat';
 
+  const [activeCategory, setActiveCategory] =
+    useState<SettingsCategoryId>('appearance');
   const [contextMenuEnabled, setContextMenuEnabled] = useState(false);
   const [contextMenuBusy, setContextMenuBusy] = useState(false);
   const [imageMenuEnabled, setImageMenuEnabled] = useState(false);
   const [imageMenuBusy, setImageMenuBusy] = useState(false);
   const [integrationHint, setIntegrationHint] = useState<string | null>(null);
-  const [pdfExtStatus, setPdfExtStatus] = useState<PdfRuntimeStatus | null>(null);
+  const [pdfExtStatus, setPdfExtStatus] = useState<PdfRuntimeStatus | null>(
+    null
+  );
   const [pdfExtBusy, setPdfExtBusy] = useState(false);
   const [pdfExtHint, setPdfExtHint] = useState<string | null>(null);
   const [showRepoEditor, setShowRepoEditor] = useState(false);
+  const [gitStatus, setGitStatus] = useState<GitRepoStatusResult | null>(null);
+  const [gitBusy, setGitBusy] = useState(false);
+  const [syncHint, setSyncHint] = useState<string | null>(null);
+  const [webdavBusy, setWebdavBusy] = useState<'push' | 'pull' | null>(null);
+
+  const primaryWorkspaceDir = workspaceRootPaths[0] || '';
 
   useEffect(() => {
     if (!open || !isNative) return;
     void getPdfRuntimeStatus().then(setPdfExtStatus);
   }, [open, isNative]);
+
+  useEffect(() => {
+    if (!open || !isNative || !primaryWorkspaceDir) {
+      setGitStatus(null);
+      return;
+    }
+    void queryWorkspaceGitStatus(primaryWorkspaceDir).then(setGitStatus);
+  }, [open, isNative, primaryWorkspaceDir]);
 
   useEffect(() => {
     if (!open || !isWindowsNative) return;
@@ -135,7 +271,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-40 bg-black/35 flex items-center justify-center p-4"
+      className="fixed inset-0 z-40 bg-black/40 flex items-center justify-center p-3 sm:p-5"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
@@ -146,786 +282,1143 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-modal-title"
-        className="w-full max-w-lg max-h-[88vh] rounded-2xl bg-surface border border-hairline text-ink flex flex-col overflow-hidden shadow-xl"
+        className="w-full max-w-[760px] h-[min(600px,88vh)] rounded-2xl bg-surface border border-hairline text-ink flex flex-col overflow-hidden shadow-xl"
       >
-        {/* Minimalist Header */}
-        <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between shrink-0">
+        {/* Top Header */}
+        <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <BrandMark className="w-7 h-7 shrink-0" />
-            <div className="min-w-0">
+            <BrandMark className="w-6 h-6 shrink-0" />
+            <div className="flex items-baseline gap-2.5 min-w-0">
               <h2
                 id="settings-modal-title"
-                className="text-sm font-semibold text-ink tracking-tight"
+                className="text-sm font-semibold text-ink tracking-tight whitespace-nowrap"
               >
                 偏好设置
               </h2>
-              <p className="text-[11px] text-ink-muted tabular-nums flex items-center gap-1.5">
+              <p className="text-xs text-ink-muted tabular-nums truncate">
                 <span>v{APP_VERSION}</span>
-                <span aria-hidden="true">·</span>
+                <span aria-hidden="true" className="mx-1.5">
+                  ·
+                </span>
                 <span>{OPEN_SOURCE_LICENSE}</span>
-                <span aria-hidden="true">·</span>
-                <a
-                  href={`https://github.com/${activeRepoSlug}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="hover:text-ink underline underline-offset-2"
-                >
-                  GitHub
-                </a>
+                {isWebCompat && (
+                  <>
+                    <span aria-hidden="true" className="mx-1.5">
+                      ·
+                    </span>
+                    <span className="text-ink-secondary">
+                      {getRuntimeCarrierLabel(runtimeCarrier)}
+                    </span>
+                  </>
+                )}
               </p>
             </div>
           </div>
+
           <button
             type="button"
             onClick={onClose}
             aria-label="关闭设置"
-            className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+            className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
-        {/* Compact Scrollable Body */}
-        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
-          {/* 1. Appearance */}
-          <section aria-labelledby="settings-appearance-heading" className="space-y-3">
-            <h3
-              id="settings-appearance-heading"
-              className="text-xs font-semibold text-ink-secondary"
-            >
-              外观与阅读
-            </h3>
-
-            <div
-              role="group"
-              aria-label="主题风格"
-              className="grid grid-cols-5 gap-1.5"
-            >
-              {MINIMALIST_THEMES.map((item) => {
-                const active = theme === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => onThemeChange(item.id)}
-                    aria-pressed={active}
-                    title={item.subtitle}
-                    className={`flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg border text-xs transition-colors cursor-pointer whitespace-nowrap ${
-                      active
-                        ? 'border-accent bg-accent-soft text-ink font-semibold'
-                        : 'border-hairline bg-canvas text-ink-secondary hover:text-ink hover:bg-subtle'
-                    }`}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`w-2.5 h-2.5 rounded-full border shrink-0 ${THEME_SWATCH_CLASSES[item.id]}`}
-                    />
-                    <span>{item.name}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="space-y-1">
-                <div className="text-[11px] text-ink-muted">正文字体</div>
-                <div
-                  role="group"
-                  aria-label="正文字体"
-                  className="flex items-center p-0.5 rounded-lg bg-subtle border border-hairline"
-                >
-                  {(
-                    [
-                      { id: 'auto', label: '默认' },
-                      { id: 'sans', label: '无衬线' },
-                      { id: 'serif', label: '衬线' },
-                    ] as ReadonlyArray<{ id: ProseFontMode; label: string }>
-                  ).map((opt) => {
-                    const active = settings.proseFont === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => onUpdateSettings({ proseFont: opt.id })}
-                        className={`flex-1 py-1 text-[11px] rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                          active
-                            ? 'bg-surface text-ink font-semibold'
-                            : 'text-ink-muted hover:text-ink'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <div className="text-[11px] text-ink-muted">页面宽度</div>
-                <div
-                  role="group"
-                  aria-label="页面宽度"
-                  className="flex items-center p-0.5 rounded-lg bg-subtle border border-hairline"
-                >
-                  {(
-                    [
-                      { id: 'narrow', label: '窄版' },
-                      { id: 'standard', label: '标准' },
-                      { id: 'wide', label: '宽屏' },
-                    ] as ReadonlyArray<{ id: CanvasWidthMode; label: string }>
-                  ).map((opt) => {
-                    const active = settings.canvasWidth === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => onUpdateSettings({ canvasWidth: opt.id })}
-                        className={`flex-1 py-1 text-[11px] rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                          active
-                            ? 'bg-surface text-ink font-semibold'
-                            : 'text-ink-muted hover:text-ink'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-              <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={settings.showWordCount}
-                  onChange={(e) =>
-                    onUpdateSettings({ showWordCount: e.target.checked })
-                  }
-                  className="w-3.5 h-3.5 rounded accent-accent cursor-pointer"
-                />
-                <span>显示右下角字数统计</span>
-              </label>
-
-              <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings.typewriterScroll)}
-                  onChange={(e) =>
-                    onUpdateSettings({ typewriterScroll: e.target.checked })
-                  }
-                  className="w-3.5 h-3.5 rounded accent-accent cursor-pointer"
-                />
-                <span>打字机居中滚动</span>
-              </label>
-
-              <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings.showLineNumbers)}
-                  onChange={(e) =>
-                    onUpdateSettings({ showLineNumbers: e.target.checked })
-                  }
-                  className="w-3.5 h-3.5 rounded accent-accent cursor-pointer"
-                />
-                <span>源码显示行号与当前行高亮</span>
-              </label>
-
-              <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={settings.enableRichDiagrams !== false}
-                  onChange={(e) =>
-                    onUpdateSettings({ enableRichDiagrams: e.target.checked })
-                  }
-                  className="w-3.5 h-3.5 rounded accent-accent cursor-pointer"
-                />
-                <span>离线数学公式与 Mermaid 图表</span>
-              </label>
-
-              <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings.focusMode)}
-                  onChange={(e) =>
-                    onUpdateSettings({ focusMode: e.target.checked })
-                  }
-                  className="w-3.5 h-3.5 rounded accent-accent cursor-pointer"
-                />
-                <span>专注写作模式（柔化非当前段落）</span>
-              </label>
-
-              <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings.outlineOpen)}
-                  onChange={(e) =>
-                    onUpdateSettings({ outlineOpen: e.target.checked })
-                  }
-                  className="w-3.5 h-3.5 rounded accent-accent cursor-pointer"
-                />
-                <span>展开右侧大纲目录面板</span>
-              </label>
-            </div>
-          </section>
-
-          {/* 2. Files & Images */}
-          <section
-            aria-labelledby="settings-files-heading"
-            className="pt-4 border-t border-hairline space-y-3"
+        {/* 2-Column Workspace Split: Left Navigation Rail + Right Focused Pane */}
+        <div className="flex-1 min-h-0 flex flex-col sm:flex-row">
+          {/* Left Category Navigation */}
+          <nav
+            aria-label="设置分类"
+            role="tablist"
+            className="sm:w-44 shrink-0 border-b sm:border-b-0 sm:border-r border-hairline bg-subtle/40 px-2.5 py-2 sm:py-3.5 flex sm:flex-col gap-1 overflow-x-auto"
           >
-            <h3
-              id="settings-files-heading"
-              className="text-xs font-semibold text-ink-secondary"
-            >
-              文件与图片
-            </h3>
-
-            {/* Default New Document Save Directory */}
-            <div className="space-y-1">
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="text-[11px] text-ink-muted">默认新文稿保存目录</span>
-                <span className="text-[10px] text-ink-muted">
-                  {settings.defaultDocDir ? '新文稿自动落盘' : '按 Ctrl+S 时选择路径'}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <div
-                  title={
-                    settings.defaultDocDir ||
-                    '未设置：新建文稿先存草稿，首次 Ctrl+S 时选择位置'
-                  }
-                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink-secondary truncate"
+            {SETTINGS_CATEGORIES.map(({ id, label, Icon }) => {
+              const active = activeCategory === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setActiveCategory(id)}
+                  className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer text-left ${
+                    active
+                      ? 'bg-surface text-ink font-semibold border border-hairline/80'
+                      : 'text-ink-secondary hover:text-ink hover:bg-hover/60 border border-transparent'
+                  }`}
                 >
-                  {settings.defaultDocDir || '未设置（新建先暂存草稿）'}
-                </div>
-
-                {(isNative || hasBrowserDirectoryPicker()) && (
-                  <button
-                    type="button"
-                    onClick={onPickDefaultDocDir}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>选择</span>
-                  </button>
-                )}
-
-                {settings.defaultDocDir && (
-                  <button
-                    type="button"
-                    onClick={onResetDefaultDocDir}
-                    title="清除默认文稿目录"
-                    className="p-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-ink-secondary hover:text-ink transition-colors shrink-0 cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Image Save Directory */}
-            <div className="space-y-1">
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="text-[11px] text-ink-muted">图片保存目录</span>
-                <span className="text-[10px] text-ink-muted">
-                  {settings.customImageDir ? '自定义目录' : '同级 /images'}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <div
-                  title={settings.customImageDir || '默认：保存在当前文档同级 /images 目录'}
-                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink-secondary truncate"
-                >
-                  {settings.customImageDir ||
-                    (isNative
-                      ? '默认：文档同级 /images 目录'
-                      : '默认：浏览器本地存储')}
-                </div>
-
-                {(isNative || hasBrowserDirectoryPicker()) && (
-                  <button
-                    type="button"
-                    onClick={onPickCustomImageDir}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>更改</span>
-                  </button>
-                )}
-
-                {settings.customImageDir && (
-                  <button
-                    type="button"
-                    onClick={onResetCustomImageDir}
-                    title="恢复默认（文档同级 /images）"
-                    className="p-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-ink-secondary hover:text-ink transition-colors shrink-0 cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="space-y-1.5 pt-1">
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="text-[11px] text-ink-muted">
-                  本地保存方式{isNative ? '（客户端）' : '（已授权文件）'}
-                </span>
-                <span className="text-[10px] text-ink-muted">
-                  {(settings.saveMode || 'blur') === 'auto'
-                    ? '停顿约 1 秒自动落盘'
-                    : (settings.saveMode || 'blur') === 'manual'
-                      ? '仅 Ctrl+S 手动落盘'
-                      : '离开或失焦时自动落盘'}
-                </span>
-              </div>
-              <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-canvas border border-hairline">
-                {(
-                  [
-                    { id: 'auto', label: '自动保存' },
-                    { id: 'blur', label: '失去焦点保存' },
-                    { id: 'manual', label: '手动保存' },
-                  ] as ReadonlyArray<{ id: SaveMode; label: string }>
-                ).map((opt) => {
-                  const active = (settings.saveMode || 'blur') === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => onUpdateSettings({ saveMode: opt.id })}
-                      className={`flex-1 py-1 text-[11px] rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                        active
-                          ? 'bg-surface text-ink font-semibold'
-                          : 'text-ink-muted hover:text-ink'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Optional Image Host (PicGo / Custom Webhook) */}
-            <div className="pt-2 border-t border-hairline/70 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(settings.imageHostEnabled)}
-                    onChange={(e) =>
-                      onUpdateSettings({ imageHostEnabled: e.target.checked })
-                    }
-                    className="w-3.5 h-3.5 rounded accent-accent cursor-pointer"
+                  <Icon
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      active ? 'text-accent' : 'text-ink-muted'
+                    }`}
+                    aria-hidden="true"
                   />
-                  <span>粘贴图片自动上传图床（失败自动回退本地）</span>
-                </label>
-              </div>
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </nav>
 
-              {settings.imageHostEnabled && (
-                <div className="space-y-2 pl-5">
-                  <div className="flex items-center gap-1.5 text-[11px]">
-                    {(
-                      [
-                        { id: 'picgo', label: 'PicGo 本地服务' },
-                        { id: 'custom', label: '自定义上传接口' },
-                      ] as const
-                    ).map((opt) => {
-                      const active = (settings.imageHostMode || 'picgo') === opt.id;
+          {/* Right Focused Content Pane */}
+          <div className="flex-1 min-w-0 min-h-0 overflow-y-auto px-6 py-5">
+            {/* 1. 外观与排版 */}
+            {activeCategory === 'appearance' && (
+              <div className="space-y-6">
+                <div className="space-y-2.5">
+                  <div>
+                    <h3 className="text-xs font-semibold text-ink">主题配色</h3>
+                    <p className="text-[11px] text-ink-muted mt-0.5">
+                      选择适合日间阅读或夜间沉浸写作的纸张色调
+                    </p>
+                  </div>
+
+                  <div
+                    role="group"
+                    aria-label="主题风格"
+                    className="grid grid-cols-5 gap-2"
+                  >
+                    {MINIMALIST_THEMES.map((item) => {
+                      const active = theme === item.id;
+                      const preview = THEME_PREVIEW_STYLES[item.id];
                       return (
                         <button
-                          key={opt.id}
+                          key={item.id}
                           type="button"
-                          onClick={() =>
-                            onUpdateSettings({
-                              imageHostMode: opt.id,
-                              imageHostEndpoint:
-                                opt.id === 'picgo' && !settings.imageHostEndpoint
-                                  ? 'http://127.0.0.1:36677/upload'
-                                  : settings.imageHostEndpoint,
-                            })
-                          }
-                          className={`px-2 py-1 rounded-md border transition-colors cursor-pointer ${
+                          onClick={() => onThemeChange(item.id)}
+                          aria-pressed={active}
+                          title={item.subtitle}
+                          className={`group flex flex-col items-stretch gap-2 p-2 rounded-xl border text-left transition-colors cursor-pointer ${
                             active
-                              ? 'border-accent/50 bg-subtle text-accent font-medium'
-                              : 'border-hairline bg-canvas text-ink-secondary hover:text-ink'
+                              ? 'border-accent bg-accent-soft/70'
+                              : 'border-hairline bg-canvas hover:bg-subtle/70'
                           }`}
                         >
-                          {opt.label}
+                          <div
+                            aria-hidden="true"
+                            className={`h-10 w-full rounded-lg border p-1.5 flex flex-col justify-between ${preview.surface}`}
+                          >
+                            <div className="flex items-center gap-1">
+                              <span
+                                className={`h-1.5 w-3.5 rounded-full ${preview.accent}`}
+                              />
+                              <span
+                                className={`h-1.5 w-6 rounded-full opacity-50 ${preview.line}`}
+                              />
+                            </div>
+                            <div
+                              className={`h-3 w-full rounded ${preview.bar} opacity-90`}
+                            />
+                          </div>
+                          <div className="flex items-center justify-between gap-1 px-0.5">
+                            <span
+                              className={`text-xs whitespace-nowrap ${
+                                active
+                                  ? 'font-semibold text-ink'
+                                  : 'text-ink-secondary group-hover:text-ink'
+                              }`}
+                            >
+                              {item.name}
+                            </span>
+                          </div>
                         </button>
                       );
                     })}
                   </div>
+                </div>
 
-                  <input
-                    type="text"
-                    value={settings.imageHostEndpoint || ''}
-                    onChange={(e) =>
-                      onUpdateSettings({ imageHostEndpoint: e.target.value })
+                <div className="border-t border-hairline/70 pt-2">
+                  {/* Prose Font */}
+                  <div className="flex items-center justify-between gap-6 py-3 border-b border-hairline/70">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-xs font-medium text-ink">正文字体</div>
+                      <div className="text-[11px] text-ink-muted">
+                        切换阅读视图与电子书排版的字体气质
+                      </div>
+                    </div>
+                    <div
+                      role="group"
+                      aria-label="正文字体"
+                      className="flex items-center p-0.5 rounded-lg bg-subtle border border-hairline shrink-0"
+                    >
+                      {(
+                        [
+                          { id: 'auto', label: '跟随主题' },
+                          { id: 'sans', label: '无衬线' },
+                          { id: 'serif', label: '人文衬线' },
+                        ] as ReadonlyArray<{ id: ProseFontMode; label: string }>
+                      ).map((opt) => {
+                        const active = settings.proseFont === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() =>
+                              onUpdateSettings({ proseFont: opt.id })
+                            }
+                            className={`px-3 py-1 text-xs rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              active
+                                ? 'bg-surface text-ink font-semibold'
+                                : 'text-ink-muted hover:text-ink'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Canvas Width */}
+                  <div className="flex items-center justify-between gap-6 py-3 border-b border-hairline/70">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-xs font-medium text-ink">画布版心宽度</div>
+                      <div className="text-[11px] text-ink-muted">
+                        控制单栏写作与阅读区域的最大行宽
+                      </div>
+                    </div>
+                    <div
+                      role="group"
+                      aria-label="页面宽度"
+                      className="flex items-center p-0.5 rounded-lg bg-subtle border border-hairline shrink-0"
+                    >
+                      {(
+                        [
+                          { id: 'narrow', label: '窄版' },
+                          { id: 'standard', label: '标准' },
+                          { id: 'wide', label: '宽屏' },
+                        ] as ReadonlyArray<{
+                          id: CanvasWidthMode;
+                          label: string;
+                        }>
+                      ).map((opt) => {
+                        const active = settings.canvasWidth === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() =>
+                              onUpdateSettings({ canvasWidth: opt.id })
+                            }
+                            className={`px-3 py-1 text-xs rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              active
+                                ? 'bg-surface text-ink font-semibold'
+                                : 'text-ink-muted hover:text-ink'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <SettingToggleRow
+                    title="显示右下角字数统计"
+                    description="在文稿画布右下角显示实时字数；点击可展开行数、预计阅读时长与编码信息"
+                    checked={settings.showWordCount}
+                    onChange={(next) =>
+                      onUpdateSettings({ showWordCount: next })
                     }
-                    placeholder={
-                      (settings.imageHostMode || 'picgo') === 'picgo'
-                        ? 'http://127.0.0.1:36677/upload'
-                        : 'https://your-image-host.example/api/upload'
-                    }
-                    spellCheck={false}
-                    className="w-full px-2.5 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
                   />
 
-                  {(settings.imageHostMode || 'picgo') === 'custom' && (
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
-                      <input
-                        type="password"
-                        value={settings.imageHostToken || ''}
-                        onChange={(e) =>
-                          onUpdateSettings({ imageHostToken: e.target.value })
-                        }
-                        placeholder="Bearer Token（可选）"
-                        spellCheck={false}
-                        className="px-2 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
-                      />
-                      <input
-                        type="text"
-                        value={settings.imageHostFieldName || ''}
-                        onChange={(e) =>
-                          onUpdateSettings({ imageHostFieldName: e.target.value })
-                        }
-                        placeholder="字段名 (默认 file)"
-                        spellCheck={false}
-                        className="px-2 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
-                      />
-                      <input
-                        type="text"
-                        value={settings.imageHostResponsePath || ''}
-                        onChange={(e) =>
-                          onUpdateSettings({ imageHostResponsePath: e.target.value })
-                        }
-                        placeholder="JSON 路径 (如 data.url)"
-                        spellCheck={false}
-                        className="px-2 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
-                      />
-                    </div>
-                  )}
+                  <SettingToggleRow
+                    title="展开右侧大纲与反向链接面板"
+                    description="自动展示文档章节目录与当前笔记的双链引用关系"
+                    checked={Boolean(settings.outlineOpen)}
+                    onChange={(next) => onUpdateSettings({ outlineOpen: next })}
+                  />
+
+                  <SettingToggleRow
+                    title="离线数学公式与 Mermaid 图表"
+                    description="在阅读与分栏模式下本地渲染 LaTeX 公式块与流程图"
+                    checked={settings.enableRichDiagrams !== false}
+                    onChange={(next) =>
+                      onUpdateSettings({ enableRichDiagrams: next })
+                    }
+                  />
                 </div>
-              )}
-            </div>
-
-            {isWindowsNative && (
-              <div className="pt-1 space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={contextMenuEnabled}
-                      disabled={contextMenuBusy}
-                      onChange={async (e) => {
-                        const next = e.target.checked;
-                        setContextMenuBusy(true);
-                        setIntegrationHint(null);
-                        try {
-                          const res = await setMarkdownContextMenu(next);
-                          setContextMenuEnabled(res);
-                          setIntegrationHint(
-                            res
-                              ? '已启用 .md / .docx / .pdf 右键「使用 MarkLite 打开」'
-                              : '已移除右键菜单'
-                          );
-                        } catch (err) {
-                          setIntegrationHint(
-                            err instanceof Error ? err.message : '操作失败'
-                          );
-                        } finally {
-                          setContextMenuBusy(false);
-                        }
-                      }}
-                      className="w-3.5 h-3.5 rounded accent-accent cursor-pointer"
-                    />
-                    <span>右键「使用 MarkLite 打开」(.md / .docx / .pdf)</span>
-                  </label>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void openWindowsDefaultApps().catch(() => {});
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-[11px] text-ink-secondary hover:text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                    <span>设为默认文档 / 图片应用</span>
-                  </button>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={imageMenuEnabled}
-                      disabled={imageMenuBusy}
-                      onChange={async (e) => {
-                        const next = e.target.checked;
-                        setImageMenuBusy(true);
-                        setIntegrationHint(null);
-                        try {
-                          const res = await setImageContextMenu(next);
-                          setImageMenuEnabled(res);
-                          setIntegrationHint(
-                            res
-                              ? '已启用图片右键「使用 MarkLite 查看图片」，并在系统默认应用中注册全部图片格式'
-                              : '已移除图片右键菜单'
-                          );
-                        } catch (err) {
-                          setIntegrationHint(
-                            err instanceof Error ? err.message : '操作失败'
-                          );
-                        } finally {
-                          setImageMenuBusy(false);
-                        }
-                      }}
-                      className="w-3.5 h-3.5 rounded accent-accent cursor-pointer"
-                    />
-                    <span>右键「使用 MarkLite 查看图片」(.png / .jpg / .webp / .gif)</span>
-                  </label>
-
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        if (!imageMenuEnabled) {
-                          const ok = await setImageContextMenu(true);
-                          setImageMenuEnabled(ok);
-                        }
-                        await openWindowsDefaultApps();
-                        setIntegrationHint(
-                          '已跳转 Windows 默认应用页，请在 MarkLite 中勾选所需图片格式设为默认查看器'
-                        );
-                      } catch (err) {
-                        setIntegrationHint(
-                          err instanceof Error ? err.message : '打开系统设置失败'
-                        );
-                      }
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-[11px] text-ink-secondary hover:text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                    <span>设为默认图片查看器</span>
-                  </button>
-                </div>
-                {integrationHint && (
-                  <p className="text-[11px] text-accent">{integrationHint}</p>
-                )}
               </div>
             )}
 
-            {isNative && (
-              <div className="pt-2 space-y-1.5 border-t border-hairline/60">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-xs text-ink-secondary">
-                      PDF 按需阅读扩展
-                    </div>
-                    <div className="text-[10px] text-ink-muted truncate">
-                      {pdfExtStatus?.installed
-                        ? `已离线安装 (v${pdfExtStatus.version} · ${(pdfExtStatus.totalBytes / (1024 * 1024)).toFixed(2)} MB)`
-                        : '默认未打包以维持 < 2MB 体积，打开 .pdf 时自动按需下载'}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {!pdfExtStatus?.installed ? (
-                      <button
-                        type="button"
-                        disabled={pdfExtBusy}
-                        onClick={async () => {
-                          setPdfExtBusy(true);
-                          setPdfExtHint(null);
-                          try {
-                            const next = await installPdfRuntime(activeRepoSlug);
-                            setPdfExtStatus(next);
-                            setPdfExtHint('PDF 离线阅读扩展已安装完成');
-                          } catch (err) {
-                            setPdfExtHint(
-                              err instanceof Error ? err.message : '安装 PDF 扩展失败'
-                            );
-                          } finally {
-                            setPdfExtBusy(false);
-                          }
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-[11px] text-ink-secondary hover:text-ink disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
-                      >
-                        <span>{pdfExtBusy ? '下载中...' : '预安装'}</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={pdfExtBusy}
-                        onClick={async () => {
-                          setPdfExtBusy(true);
-                          setPdfExtHint(null);
-                          try {
-                            const next = await removePdfRuntime();
-                            if (next) setPdfExtStatus(next);
-                            setPdfExtHint('已清理本地 PDF 扩展缓存，需要时将重新按需获取');
-                          } catch (err) {
-                            setPdfExtHint(
-                              err instanceof Error ? err.message : '清理失败'
-                            );
-                          } finally {
-                            setPdfExtBusy(false);
-                          }
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-[11px] text-ink-secondary hover:text-ink disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
-                      >
-                        <span>清理缓存</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-                {pdfExtHint && (
-                  <p className="text-[11px] text-accent">{pdfExtHint}</p>
-                )}
-              </div>
-            )}
-          </section>
-
-          {/* 3. Updates (Dual-engine & portable cards hidden) */}
-          <section
-            aria-labelledby="settings-update-heading"
-            className="pt-4 border-t border-hairline space-y-2.5"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <h3
-                  id="settings-update-heading"
-                  className="text-xs font-semibold text-ink-secondary"
-                >
-                  软件更新
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setShowRepoEditor((prev) => !prev)}
-                  title="自定义更新仓库"
-                  className="p-1 rounded text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
-                >
-                  <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={handleCheckUpdates}
-                disabled={checkingUpdate}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-accent text-accent-fg hover:opacity-90 disabled:opacity-60 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`}
-                  aria-hidden="true"
-                />
-                <span>{checkingUpdate ? '检查中...' : '检查更新'}</span>
-              </button>
-            </div>
-
-            <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={settings.autoCheckUpdates}
-                onChange={(e) =>
-                  onUpdateSettings({ autoCheckUpdates: e.target.checked })
-                }
-                className="w-3.5 h-3.5 rounded accent-accent cursor-pointer"
-              />
-              <span>启动时自动检查新版本</span>
-            </label>
-
-            {showRepoEditor && (
-              <input
-                id="github-repo-input"
-                type="text"
-                aria-label="GitHub 更新仓库"
-                value={settings.githubRepo}
-                onChange={(e) =>
-                  onUpdateSettings({ githubRepo: e.target.value })
-                }
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleCheckUpdates();
-                  }
-                }}
-                placeholder="owner/repo"
-                spellCheck={false}
-                className="w-full px-2.5 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
-              />
-            )}
-
-            {!updateResult && installer.status === 'error' && (
-              <div
-                role="alert"
-                className="rounded-xl border border-hairline bg-canvas p-3 text-xs text-red-500"
-              >
-                {installer.message}
-              </div>
-            )}
-
-            {updateResult && (
-              <div
-                ref={updateResultRef}
-                aria-live="polite"
-                className="rounded-xl border border-hairline bg-canvas p-3 space-y-2 text-xs"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <p
-                    className={`font-medium ${
-                      updateResult.status === 'update-available'
-                        ? 'text-accent'
-                        : 'text-ink-secondary'
-                    }`}
-                  >
-                    {updateResult.message}
+            {/* 2. 编辑与书写 */}
+            {activeCategory === 'editor' && (
+              <div className="space-y-4">
+                <div>
+                  <h3 className="text-xs font-semibold text-ink">书写体验与保存</h3>
+                  <p className="text-[11px] text-ink-muted mt-0.5">
+                    管理源码编辑辅助、段落聚焦以及文件落盘策略
                   </p>
-                  {updateResult.htmlUrl && (
-                    <a
-                      href={updateResult.htmlUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-0.5 text-[11px] text-ink-muted hover:text-ink underline underline-offset-2 whitespace-nowrap shrink-0"
-                    >
-                      <span>发行页</span>
-                      <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
-                    </a>
-                  )}
                 </div>
 
-                {updateResult.status === 'update-available' && (
-                  <>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <UpdateControls
-                        update={updateResult}
-                        controller={updateController}
-                      />
+                <div className="border-t border-hairline/70 pt-1">
+                  {/* Save Mode */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 py-3 border-b border-hairline/70">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-xs font-medium text-ink">
+                        本地保存方式
+                      </div>
+                      <div className="text-[11px] text-ink-muted">
+                        {(settings.saveMode || 'blur') === 'auto'
+                          ? '输入停顿约 1 秒后自动写入磁盘文件'
+                          : (settings.saveMode || 'blur') === 'manual'
+                            ? '仅在按 Ctrl+S 时手动写入文件'
+                            : '切换标签或离开编辑器焦点时自动保存'}
+                      </div>
                     </div>
+                    <div
+                      role="group"
+                      aria-label="本地保存方式"
+                      className="flex items-center p-0.5 rounded-lg bg-subtle border border-hairline shrink-0 self-start sm:self-center"
+                    >
+                      {(
+                        [
+                          { id: 'auto', label: '自动保存' },
+                          { id: 'blur', label: '失焦保存' },
+                          { id: 'manual', label: '手动保存' },
+                        ] as ReadonlyArray<{ id: SaveMode; label: string }>
+                      ).map((opt) => {
+                        const active = (settings.saveMode || 'blur') === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() =>
+                              onUpdateSettings({ saveMode: opt.id })
+                            }
+                            className={`px-3 py-1 text-xs rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              active
+                                ? 'bg-surface text-ink font-semibold'
+                                : 'text-ink-muted hover:text-ink'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
 
-                    {updateResult.notes && (
-                      <details className="group border-t border-hairline pt-2">
-                        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:text-ink">
-                          <span>更新日志</span>
-                          <ChevronDown
-                            className="w-3.5 h-3.5 transition-transform group-open:rotate-180"
+                  <SettingToggleRow
+                    title="源码显示行号与当前行高亮"
+                    description="在 Markdown 源码视图左侧显示行号标尺（JSON 等结构化文件默认开启）"
+                    checked={Boolean(settings.showLineNumbers)}
+                    onChange={(next) =>
+                      onUpdateSettings({ showLineNumbers: next })
+                    }
+                  />
+
+                  <SettingToggleRow
+                    title="打字机居中滚动"
+                    description="单光标输入时自动保持当前编辑行处于屏幕视觉中心偏上位置"
+                    checked={Boolean(settings.typewriterScroll)}
+                    onChange={(next) =>
+                      onUpdateSettings({ typewriterScroll: next })
+                    }
+                  />
+
+                  <SettingToggleRow
+                    title="专注写作模式"
+                    description="柔和淡化非当前光标所在段落，减少长文写作时的视觉干扰"
+                    checked={Boolean(settings.focusMode)}
+                    onChange={(next) => onUpdateSettings({ focusMode: next })}
+                  />
+                </div>
+
+                <div className="pt-2 border-t border-hairline/70 text-[11px] text-ink-muted leading-relaxed">
+                  提示：在源码视图中按住 <span className="font-code text-ink">Alt</span> 并点击任意文字位置可添加多个并行光标，按 <span className="font-code text-ink">Ctrl+D</span> 可连续选中相同词组，按 <span className="font-code text-ink">Esc</span> 退出多光标。
+                </div>
+              </div>
+            )}
+
+            {/* 3. 文件与图床 */}
+            {activeCategory === 'storage' && (
+              <div className="space-y-5">
+                <div>
+                  <h3 className="text-xs font-semibold text-ink">目录与图片存储</h3>
+                  <p className="text-[11px] text-ink-muted mt-0.5">
+                    配置新建文稿默认位置、粘贴图片落盘路径以及可选图床上传
+                  </p>
+                </div>
+
+                {isWebCompat && (
+                  <div className="rounded-xl border border-hairline bg-subtle/50 px-3.5 py-2.5 text-xs text-ink-secondary leading-relaxed">
+                    当前运行于 <span className="font-medium text-ink">Web 兼容模式</span>：草稿与粘贴图片自动暂存于本地安全缓存，按 <span className="font-code text-ink">Ctrl+S</span> 可直接导出下载文件。
+                  </div>
+                )}
+
+                <div className="space-y-4 border-t border-hairline/70 pt-4">
+                  {/* Default Doc Dir */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-xs font-medium text-ink">
+                        默认新文稿保存目录
+                      </span>
+                      <span className="text-[11px] text-ink-muted">
+                        {settings.defaultDocDir
+                          ? '新文稿自动落盘'
+                          : '首次 Ctrl+S 时选择路径'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <div
+                        title={
+                          settings.defaultDocDir ||
+                          '未设置：新建文稿先存草稿，首次 Ctrl+S 时选择位置'
+                        }
+                        className="flex-1 min-w-0 px-3 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink-secondary truncate"
+                      >
+                        {settings.defaultDocDir || '未设置（新建先暂存草稿）'}
+                      </div>
+
+                      {(isNative || hasBrowserDirectoryPicker()) && (
+                        <button
+                          type="button"
+                          onClick={onPickDefaultDocDir}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <FolderOpen
+                            className="w-3.5 h-3.5 text-ink-muted"
                             aria-hidden="true"
                           />
-                        </summary>
-                        <div className="mt-2 border-l-2 border-hairline pl-2.5 max-h-40 overflow-y-auto">
-                          <ReleaseNotes notes={updateResult.notes} />
+                          <span>选择目录</span>
+                        </button>
+                      )}
+
+                      {settings.defaultDocDir && (
+                        <button
+                          type="button"
+                          onClick={onResetDefaultDocDir}
+                          title="清除默认文稿目录"
+                          aria-label="清除默认文稿目录"
+                          className="p-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-ink-secondary hover:text-ink transition-colors shrink-0 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Image Save Directory */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-xs font-medium text-ink">
+                        本地图片保存目录
+                      </span>
+                      <span className="text-[11px] text-ink-muted">
+                        {settings.customImageDir ? '自定义目录' : '默认同级 /images'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <div
+                        title={
+                          settings.customImageDir ||
+                          '默认：保存在当前文档同级 /images 目录'
+                        }
+                        className="flex-1 min-w-0 px-3 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink-secondary truncate"
+                      >
+                        {settings.customImageDir ||
+                          (isNative
+                            ? '默认：文档同级 /images 目录'
+                            : '默认：浏览器本地安全存储')}
+                      </div>
+
+                      {(isNative || hasBrowserDirectoryPicker()) && (
+                        <button
+                          type="button"
+                          onClick={onPickCustomImageDir}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <FolderOpen
+                            className="w-3.5 h-3.5 text-ink-muted"
+                            aria-hidden="true"
+                          />
+                          <span>更改目录</span>
+                        </button>
+                      )}
+
+                      {settings.customImageDir && (
+                        <button
+                          type="button"
+                          onClick={onResetCustomImageDir}
+                          title="恢复默认（文档同级 /images）"
+                          aria-label="恢复默认图片目录"
+                          className="p-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-ink-secondary hover:text-ink transition-colors shrink-0 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Image Host Upload */}
+                <div className="border-t border-hairline/70 pt-2 space-y-3">
+                  <SettingToggleRow
+                    title="粘贴图片自动上传图床"
+                    description="支持 PicGo 本地服务或自定义 HTTP 接口；上传失败时自动回退至本地保存"
+                    checked={Boolean(settings.imageHostEnabled)}
+                    onChange={(next) =>
+                      onUpdateSettings({ imageHostEnabled: next })
+                    }
+                  />
+
+                  {settings.imageHostEnabled && (
+                    <div className="space-y-2.5 pt-1">
+                      <div
+                        role="group"
+                        aria-label="图床服务类型"
+                        className="inline-flex items-center p-0.5 rounded-lg bg-subtle border border-hairline"
+                      >
+                        {(
+                          [
+                            { id: 'picgo', label: 'PicGo 本地服务' },
+                            { id: 'custom', label: '自定义上传接口' },
+                          ] as const
+                        ).map((opt) => {
+                          const active =
+                            (settings.imageHostMode || 'picgo') === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() =>
+                                onUpdateSettings({
+                                  imageHostMode: opt.id,
+                                  imageHostEndpoint:
+                                    opt.id === 'picgo' &&
+                                    !settings.imageHostEndpoint
+                                      ? 'http://127.0.0.1:36677/upload'
+                                      : settings.imageHostEndpoint,
+                                })
+                              }
+                              className={`px-3 py-1 rounded-md text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                                active
+                                  ? 'bg-surface text-ink font-semibold'
+                                  : 'text-ink-muted hover:text-ink'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <input
+                        type="text"
+                        aria-label="图床上传接口地址"
+                        value={settings.imageHostEndpoint || ''}
+                        onChange={(e) =>
+                          onUpdateSettings({
+                            imageHostEndpoint: e.target.value,
+                          })
+                        }
+                        placeholder={
+                          (settings.imageHostMode || 'picgo') === 'picgo'
+                            ? 'http://127.0.0.1:36677/upload'
+                            : 'https://your-image-host.example/api/upload'
+                        }
+                        spellCheck={false}
+                        className="w-full px-3 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
+                      />
+
+                      {(settings.imageHostMode || 'picgo') === 'custom' && (
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <input
+                            type="password"
+                            aria-label="图床 Bearer Token"
+                            value={settings.imageHostToken || ''}
+                            onChange={(e) =>
+                              onUpdateSettings({
+                                imageHostToken: e.target.value,
+                              })
+                            }
+                            placeholder="Bearer Token（可选）"
+                            spellCheck={false}
+                            className="px-2.5 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
+                          />
+                          <input
+                            type="text"
+                            aria-label="表单文件字段名"
+                            value={settings.imageHostFieldName || ''}
+                            onChange={(e) =>
+                              onUpdateSettings({
+                                imageHostFieldName: e.target.value,
+                              })
+                            }
+                            placeholder="字段名 (默认 file)"
+                            spellCheck={false}
+                            className="px-2.5 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
+                          />
+                          <input
+                            type="text"
+                            aria-label="返回 URL JSON 路径"
+                            value={settings.imageHostResponsePath || ''}
+                            onChange={(e) =>
+                              onUpdateSettings({
+                                imageHostResponsePath: e.target.value,
+                              })
+                            }
+                            placeholder="JSON 路径 (如 data.url)"
+                            spellCheck={false}
+                            className="px-2.5 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
+                          />
                         </div>
-                      </details>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* 4. 同步与备份 */}
+            {activeCategory === 'sync' && (
+              <div className="space-y-5">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <h3 className="text-xs font-semibold text-ink">
+                      知识库备份与多端同步
+                    </h3>
+                    <p className="text-[11px] text-ink-muted mt-0.5">
+                      使用离线便携压缩包、本机 Git 或 WebDAV 协议跨设备同步文稿
+                    </p>
+                  </div>
+
+                  {onExportWorkspaceZip && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onExportWorkspaceZip();
+                        setSyncHint('已打包导出当前已打开笔记与本地图片 (.zip)');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <FileArchive
+                        className="w-3.5 h-3.5 text-ink-muted"
+                        aria-hidden="true"
+                      />
+                      <span>导出便携包 (.zip)</span>
+                    </button>
+                  )}
+                </div>
+
+                {isNative && primaryWorkspaceDir && (
+                  <div className="border-t border-hairline/70 pt-4 flex items-center justify-between gap-4">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-1.5 text-xs font-medium text-ink">
+                        <GitBranch
+                          className="w-3.5 h-3.5 text-ink-muted shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">系统 Git 工作区同步</span>
+                      </div>
+                      <div className="text-[11px] text-ink-muted truncate tabular-nums">
+                        {gitStatus
+                          ? gitStatus.isRepo
+                            ? `${gitStatus.branch || 'HEAD'} · ${gitStatus.changedCount} 项变更 · ${gitStatus.hasRemote ? '已关联远端' : '仅本地仓库'}`
+                            : gitStatus.summary
+                          : '正在检测本机 Git 仓库状态...'}
+                      </div>
+                    </div>
+                    {gitStatus?.available && gitStatus.isRepo && (
+                      <button
+                        type="button"
+                        disabled={gitBusy}
+                        onClick={async () => {
+                          setGitBusy(true);
+                          setSyncHint(null);
+                          try {
+                            const res = await runWorkspaceGitQuickSync({
+                              repoDir: primaryWorkspaceDir,
+                            });
+                            setSyncHint(res.message);
+                            const refreshed =
+                              await queryWorkspaceGitStatus(
+                                primaryWorkspaceDir
+                              );
+                            setGitStatus(refreshed);
+                          } catch (err) {
+                            setSyncHint(
+                              err instanceof Error
+                                ? err.message
+                                : 'Git 同步失败'
+                            );
+                          } finally {
+                            setGitBusy(false);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs font-medium text-ink disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {gitBusy ? '同步中...' : 'Git 提交并同步'}
+                      </button>
                     )}
-                  </>
+                  </div>
+                )}
+
+                <div className="border-t border-hairline/70 pt-4 space-y-3">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-xs font-medium text-ink">
+                      WebDAV 云端同步
+                    </span>
+                    <span className="text-[11px] text-ink-muted">
+                      兼容坚果云 · Nextcloud · Alist
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      aria-label="WebDAV 服务地址"
+                      value={settings.webdavEndpoint || ''}
+                      onChange={(e) =>
+                        onUpdateSettings({ webdavEndpoint: e.target.value })
+                      }
+                      placeholder="https://dav.jianguoyun.com/dav/"
+                      spellCheck={false}
+                      className="sm:col-span-2 px-3 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
+                    />
+                    <input
+                      type="text"
+                      aria-label="WebDAV 远程目录"
+                      value={settings.webdavRemoteDir ?? 'MarkLite'}
+                      onChange={(e) =>
+                        onUpdateSettings({ webdavRemoteDir: e.target.value })
+                      }
+                      placeholder="远程目录 (MarkLite)"
+                      spellCheck={false}
+                      className="px-3 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      aria-label="WebDAV 账号"
+                      value={settings.webdavUsername || ''}
+                      onChange={(e) =>
+                        onUpdateSettings({ webdavUsername: e.target.value })
+                      }
+                      placeholder="账号 / 邮箱"
+                      spellCheck={false}
+                      className="px-3 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
+                    />
+                    <input
+                      type="password"
+                      aria-label="WebDAV 应用密码"
+                      value={settings.webdavPassword || ''}
+                      onChange={(e) =>
+                        onUpdateSettings({ webdavPassword: e.target.value })
+                      }
+                      placeholder="应用专用密码"
+                      spellCheck={false}
+                      className="px-3 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {onWebDavPush && (
+                      <button
+                        type="button"
+                        disabled={webdavBusy !== null}
+                        onClick={async () => {
+                          setWebdavBusy('push');
+                          setSyncHint(null);
+                          try {
+                            const msg = await onWebDavPush();
+                            setSyncHint(msg);
+                          } catch (err) {
+                            setSyncHint(
+                              err instanceof Error
+                                ? err.message
+                                : 'WebDAV 推送失败'
+                            );
+                          } finally {
+                            setWebdavBusy(null);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs text-ink disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <CloudUpload
+                          className="w-3.5 h-3.5 text-ink-muted"
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {webdavBusy === 'push'
+                            ? '推送中...'
+                            : '推送备份至云端'}
+                        </span>
+                      </button>
+                    )}
+
+                    {onWebDavPull && (
+                      <button
+                        type="button"
+                        disabled={webdavBusy !== null}
+                        onClick={async () => {
+                          setWebdavBusy('pull');
+                          setSyncHint(null);
+                          try {
+                            const msg = await onWebDavPull();
+                            setSyncHint(msg);
+                          } catch (err) {
+                            setSyncHint(
+                              err instanceof Error
+                                ? err.message
+                                : 'WebDAV 拉取失败'
+                            );
+                          } finally {
+                            setWebdavBusy(null);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs text-ink disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <CloudDownload
+                          className="w-3.5 h-3.5 text-ink-muted"
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {webdavBusy === 'pull'
+                            ? '拉取中...'
+                            : '从云端拉取恢复'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {syncHint && (
+                  <p className="text-xs text-accent leading-relaxed">
+                    {syncHint}
+                  </p>
                 )}
               </div>
             )}
-          </section>
+
+            {/* 5. 系统与关于 */}
+            {activeCategory === 'about' && (
+              <div className="space-y-5">
+                {/* Version & Update Header Row */}
+                <div className="flex items-center justify-between gap-4 pb-4 border-b border-hairline/70">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <BrandMark className="w-9 h-9 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-semibold text-ink">
+                          MarkLite
+                        </span>
+                        <span className="text-xs text-ink-muted tabular-nums">
+                          v{APP_VERSION}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-ink-muted flex items-center gap-1.5 mt-0.5">
+                        <span>{OPEN_SOURCE_LICENSE} 开源协议</span>
+                        <span aria-hidden="true">·</span>
+                        <a
+                          href={`https://github.com/${activeRepoSlug}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="hover:text-ink underline underline-offset-2"
+                        >
+                          GitHub 仓库
+                        </a>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setShowRepoEditor((prev) => !prev)}
+                      title="自定义更新仓库"
+                      aria-label="自定义更新仓库"
+                      className="p-2 rounded-lg border border-hairline bg-canvas text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+                    >
+                      <SlidersHorizontal
+                        className="w-3.5 h-3.5"
+                        aria-hidden="true"
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCheckUpdates}
+                      disabled={checkingUpdate}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-accent text-accent-fg hover:opacity-90 disabled:opacity-60 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`}
+                        aria-hidden="true"
+                      />
+                      <span>{checkingUpdate ? '检查中...' : '检查更新'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {showRepoEditor && (
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="github-repo-input"
+                      className="block text-[11px] text-ink-muted"
+                    >
+                      自定义 GitHub 发行源（owner/repo）
+                    </label>
+                    <input
+                      id="github-repo-input"
+                      type="text"
+                      aria-label="GitHub 更新仓库"
+                      value={settings.githubRepo}
+                      onChange={(e) =>
+                        onUpdateSettings({ githubRepo: e.target.value })
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleCheckUpdates();
+                        }
+                      }}
+                      placeholder="owner/repo"
+                      spellCheck={false}
+                      className="w-full px-3 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
+                    />
+                  </div>
+                )}
+
+                {!updateResult && installer.status === 'error' && (
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-hairline bg-canvas p-3 text-xs text-red-500"
+                  >
+                    {installer.message}
+                  </div>
+                )}
+
+                {updateResult && (
+                  <div
+                    ref={updateResultRef}
+                    aria-live="polite"
+                    className="rounded-xl border border-hairline bg-canvas p-3.5 space-y-2.5 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <p
+                        className={`font-medium ${
+                          updateResult.status === 'update-available'
+                            ? 'text-accent'
+                            : 'text-ink-secondary'
+                        }`}
+                      >
+                        {updateResult.message}
+                      </p>
+                      {updateResult.htmlUrl && (
+                        <a
+                          href={updateResult.htmlUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-0.5 text-[11px] text-ink-muted hover:text-ink underline underline-offset-2 whitespace-nowrap shrink-0"
+                        >
+                          <span>发行页</span>
+                          <ArrowUpRight
+                            className="w-3 h-3"
+                            aria-hidden="true"
+                          />
+                        </a>
+                      )}
+                    </div>
+
+                    {updateResult.status === 'update-available' && (
+                      <>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <UpdateControls
+                            update={updateResult}
+                            controller={updateController}
+                          />
+                        </div>
+
+                        {updateResult.notes && (
+                          <details className="group border-t border-hairline pt-2">
+                            <summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:text-ink">
+                              <span>版本更新日志</span>
+                              <ChevronDown
+                                className="w-3.5 h-3.5 transition-transform group-open:rotate-180"
+                                aria-hidden="true"
+                              />
+                            </summary>
+                            <div className="mt-2 rounded-lg bg-subtle/60 p-2.5 max-h-40 overflow-y-auto">
+                              <ReleaseNotes notes={updateResult.notes} />
+                            </div>
+                          </details>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+
+                <div>
+                  <SettingToggleRow
+                    title="启动时自动检查新版本"
+                    description="在后台静默对比 GitHub 最新 Release，有更新时温和提醒"
+                    checked={settings.autoCheckUpdates}
+                    onChange={(next) =>
+                      onUpdateSettings({ autoCheckUpdates: next })
+                    }
+                  />
+
+                  {isNative && (
+                    <div className="flex items-center justify-between gap-4 py-3 border-b border-hairline/70 last:border-b-0">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="text-xs font-medium text-ink">
+                          PDF 按需离线阅读扩展
+                        </div>
+                        <div className="text-[11px] text-ink-muted tabular-nums">
+                          {pdfExtStatus?.installed
+                            ? `已离线安装 (v${pdfExtStatus.version} · ${(pdfExtStatus.totalBytes / (1024 * 1024)).toFixed(2)} MB)`
+                            : '默认未内置以保持 < 2MB 安装包体积，打开 .pdf 时自动按需下载'}
+                        </div>
+                        {pdfExtHint && (
+                          <div className="text-[11px] text-accent">
+                            {pdfExtHint}
+                          </div>
+                        )}
+                      </div>
+                      <div className="shrink-0">
+                        {!pdfExtStatus?.installed ? (
+                          <button
+                            type="button"
+                            disabled={pdfExtBusy}
+                            onClick={async () => {
+                              setPdfExtBusy(true);
+                              setPdfExtHint(null);
+                              try {
+                                const next =
+                                  await installPdfRuntime(activeRepoSlug);
+                                setPdfExtStatus(next);
+                                setPdfExtHint('PDF 离线阅读扩展已安装完成');
+                              } catch (err) {
+                                setPdfExtHint(
+                                  err instanceof Error
+                                    ? err.message
+                                    : '安装 PDF 扩展失败'
+                                );
+                              } finally {
+                                setPdfExtBusy(false);
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs text-ink disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            {pdfExtBusy ? '下载中...' : '预安装扩展'}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={pdfExtBusy}
+                            onClick={async () => {
+                              setPdfExtBusy(true);
+                              setPdfExtHint(null);
+                              try {
+                                const next = await removePdfRuntime();
+                                if (next) setPdfExtStatus(next);
+                                setPdfExtHint(
+                                  '已清理本地 PDF 扩展缓存，需要时将重新按需获取'
+                                );
+                              } catch (err) {
+                                setPdfExtHint(
+                                  err instanceof Error
+                                    ? err.message
+                                    : '清理失败'
+                                );
+                              } finally {
+                                setPdfExtBusy(false);
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs text-ink-secondary hover:text-ink disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            清理缓存
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {isWindowsNative && (
+                    <>
+                      <SettingToggleRow
+                        title="文档系统右键菜单集成"
+                        description="为 .md / .docx / .pdf 文件注册右键「使用 MarkLite 打开」"
+                        checked={contextMenuEnabled}
+                        disabled={contextMenuBusy}
+                        onChange={async (next) => {
+                          setContextMenuBusy(true);
+                          setIntegrationHint(null);
+                          try {
+                            const res = await setMarkdownContextMenu(next);
+                            setContextMenuEnabled(res);
+                            setIntegrationHint(
+                              res
+                                ? '已启用文档右键「使用 MarkLite 打开」'
+                                : '已移除文档右键菜单'
+                            );
+                          } catch (err) {
+                            setIntegrationHint(
+                              err instanceof Error ? err.message : '操作失败'
+                            );
+                          } finally {
+                            setContextMenuBusy(false);
+                          }
+                        }}
+                      />
+
+                      <SettingToggleRow
+                        title="图片查看器右键菜单集成"
+                        description="为 .png / .jpg / .webp / .gif 注册右键「使用 MarkLite 查看图片」"
+                        checked={imageMenuEnabled}
+                        disabled={imageMenuBusy}
+                        onChange={async (next) => {
+                          setImageMenuBusy(true);
+                          setIntegrationHint(null);
+                          try {
+                            const res = await setImageContextMenu(next);
+                            setImageMenuEnabled(res);
+                            setIntegrationHint(
+                              res
+                                ? '已启用图片右键菜单并注册图片格式关联'
+                                : '已移除图片右键菜单'
+                            );
+                          } catch (err) {
+                            setIntegrationHint(
+                              err instanceof Error ? err.message : '操作失败'
+                            );
+                          } finally {
+                            setImageMenuBusy(false);
+                          }
+                        }}
+                      />
+
+                      <div className="pt-3 flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void openWindowsDefaultApps().catch(() => {});
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs text-ink-secondary hover:text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                          <span>打开系统默认应用设置</span>
+                        </button>
+                      </div>
+
+                      {integrationHint && (
+                        <p className="pt-2 text-xs text-accent">
+                          {integrationHint}
+                        </p>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

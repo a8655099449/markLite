@@ -802,13 +802,17 @@ const CodeBlockCard: React.FC<{
             const cls =
               tok.type === 'keyword'
                 ? 'tok-kw'
-                : tok.type === 'string'
-                  ? 'tok-str'
-                  : tok.type === 'comment'
-                    ? 'tok-cmt'
-                    : tok.type === 'number'
-                      ? 'tok-num'
-                      : '';
+                : tok.type === 'property'
+                  ? 'tok-prop'
+                  : tok.type === 'string'
+                    ? 'tok-str'
+                    : tok.type === 'comment'
+                      ? 'tok-cmt'
+                      : tok.type === 'number'
+                        ? 'tok-num'
+                        : tok.type === 'punctuation'
+                          ? 'tok-punc'
+                          : '';
             const content = searchQuery ? (
               <HighlightedText
                 text={tok.value}

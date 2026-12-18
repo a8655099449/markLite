@@ -6,24 +6,41 @@ const BROWSER_DEFAULT_DOC_DIR_KEY = 'default_doc_dir_handle';
 const BROWSER_WORKSPACE_FOLDERS_KEY = 'workspace_folders_handles';
 const DB_VERSION = 2;
 
+const memoryImageAssets = new Map<string, string>();
+
 function openAssetDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        db.createObjectStore(STORE_NAME);
+    try {
+      const idb =
+        typeof window !== 'undefined'
+          ? window.indexedDB
+          : typeof indexedDB !== 'undefined'
+            ? indexedDB
+            : undefined;
+      if (!idb) {
+        reject(new Error('IndexedDB unavailable'));
+        return;
       }
-      if (!db.objectStoreNames.contains(HANDLE_STORE_NAME)) {
-        db.createObjectStore(HANDLE_STORE_NAME);
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+      const req = idb.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          db.createObjectStore(STORE_NAME);
+        }
+        if (!db.objectStoreNames.contains(HANDLE_STORE_NAME)) {
+          db.createObjectStore(HANDLE_STORE_NAME);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    } catch (err) {
+      reject(err);
+    }
   });
 }
 
 export async function saveImageAssetToDb(id: string, dataUrl: string): Promise<void> {
+  memoryImageAssets.set(id, dataUrl);
   try {
     const db = await openAssetDb();
     await new Promise<void>((resolve, reject) => {
@@ -34,23 +51,25 @@ export async function saveImageAssetToDb(id: string, dataUrl: string): Promise<v
     });
     db.close();
   } catch {
-    // Fallback to session memory if IndexedDB is unavailable
+    // Fallback to session memory if IndexedDB is unavailable or blocked in iframe
   }
 }
 
 export async function loadAllImageAssetsFromDb(): Promise<Record<string, string>> {
+  const memSnapshot = Object.fromEntries(memoryImageAssets);
   try {
     const db = await openAssetDb();
     const result = await new Promise<Record<string, string>>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readonly');
       const store = tx.objectStore(STORE_NAME);
-      const map: Record<string, string> = {};
+      const map: Record<string, string> = { ...memSnapshot };
       const cursorReq = store.openCursor();
       cursorReq.onsuccess = () => {
         const cursor = cursorReq.result;
         if (cursor) {
           if (typeof cursor.key === 'string' && typeof cursor.value === 'string') {
             map[cursor.key] = cursor.value;
+            memoryImageAssets.set(cursor.key, cursor.value);
           }
           cursor.continue();
         } else {
@@ -62,7 +81,7 @@ export async function loadAllImageAssetsFromDb(): Promise<Record<string, string>
     db.close();
     return result;
   } catch {
-    return {};
+    return memSnapshot;
   }
 }
 

@@ -1,6 +1,13 @@
 export type EditorMode = 'preview' | 'source' | 'split';
 
-export type DocKind = 'markdown' | 'docx' | 'pdf' | 'image';
+export type DocKind = 'markdown' | 'docx' | 'pdf' | 'image' | 'sheet' | 'epub';
+
+export type TextFileEncoding =
+  | 'UTF-8'
+  | 'UTF-8 BOM'
+  | 'GB18030'
+  | 'UTF-16LE'
+  | 'UTF-16BE';
 
 export type ThemeId = 'pure' | 'paper' | 'mist' | 'obsidian' | 'pine';
 
@@ -33,6 +40,10 @@ export interface EditorSettings {
   imageHostToken?: string;
   imageHostFieldName?: string;
   imageHostResponsePath?: string;
+  webdavEndpoint?: string;
+  webdavUsername?: string;
+  webdavPassword?: string;
+  webdavRemoteDir?: string;
 }
 
 export interface RecentFileEntry {
@@ -59,6 +70,8 @@ export interface MarkdownDocument {
   isDirty?: boolean;
   isPinned?: boolean;
   readOnly?: boolean;
+  encoding?: TextFileEncoding;
+  truncatedBytes?: number;
 }
 
 export interface HeadingItem {
@@ -81,7 +94,14 @@ export type InlineToken =
   | { type: 'image'; alt: string; src: string };
 
 export interface CodeToken {
-  type: 'plain' | 'keyword' | 'string' | 'comment' | 'number';
+  type:
+    | 'plain'
+    | 'keyword'
+    | 'string'
+    | 'comment'
+    | 'number'
+    | 'property'
+    | 'punctuation';
   value: string;
 }
 

@@ -13,12 +13,14 @@ const STORE_NAME = 'doc_binaries';
 const DB_VERSION = 1;
 
 const memoryPdfBytes = new Map<string, Uint8Array>();
+const memoryEpubBytes = new Map<string, Uint8Array>();
 const memoryImageBytes = new Map<string, StoredImageBinary>();
 const memoryDocxPreserved = new Map<string, DocxPreservedContext>();
 
 interface StoredRecord {
-  kind: 'pdf' | 'docx-preserved' | 'image';
+  kind: 'pdf' | 'epub' | 'docx-preserved' | 'image';
   pdfBytes?: Uint8Array;
+  epubBytes?: Uint8Array;
   imageBytes?: Uint8Array;
   mimeType?: string;
   preservedEntries?: Record<string, Uint8Array>;
@@ -26,19 +28,29 @@ interface StoredRecord {
 
 function openBinaryDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    if (typeof indexedDB === 'undefined') {
-      reject(new Error('IndexedDB unavailable'));
-      return;
-    }
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        db.createObjectStore(STORE_NAME);
+    try {
+      const idb =
+        typeof window !== 'undefined'
+          ? window.indexedDB
+          : typeof indexedDB !== 'undefined'
+            ? indexedDB
+            : undefined;
+      if (!idb) {
+        reject(new Error('IndexedDB unavailable'));
+        return;
       }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+      const req = idb.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          db.createObjectStore(STORE_NAME);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    } catch (err) {
+      reject(err);
+    }
   });
 }
 
@@ -104,6 +116,22 @@ export async function loadPdfBytesForDoc(docId: string): Promise<Uint8Array | nu
   return null;
 }
 
+export async function saveEpubBytesForDoc(docId: string, bytes: Uint8Array): Promise<void> {
+  memoryEpubBytes.set(docId, bytes);
+  await putRecord(docId, { kind: 'epub', epubBytes: bytes });
+}
+
+export async function loadEpubBytesForDoc(docId: string): Promise<Uint8Array | null> {
+  const mem = memoryEpubBytes.get(docId);
+  if (mem) return mem;
+  const rec = await getRecord(docId);
+  if (rec?.kind === 'epub' && rec.epubBytes) {
+    memoryEpubBytes.set(docId, rec.epubBytes);
+    return rec.epubBytes;
+  }
+  return null;
+}
+
 export async function saveDocxPreservedContext(
   docId: string,
   ctx: DocxPreservedContext
@@ -158,6 +186,7 @@ export async function loadImageBytesForDoc(
 
 export async function removeBinaryAssetsForDoc(docId: string): Promise<void> {
   memoryPdfBytes.delete(docId);
+  memoryEpubBytes.delete(docId);
   memoryImageBytes.delete(docId);
   memoryDocxPreserved.delete(docId);
   await deleteRecord(docId);

@@ -19,6 +19,7 @@ import {
   type DesktopInstallerState,
   type ReleaseUpdateResult,
 } from '../utils/updater';
+import { safeLocalStorage } from '../utils/safeStorage';
 
 const SKIPPED_VERSIONS_STORAGE_KEY = 'marklite_skipped_update_versions_v1';
 
@@ -68,7 +69,7 @@ export function useDesktopUpdate(options: {
           if (nativeSkipped) {
             return new Set(nativeSkipped);
           }
-          const raw = localStorage.getItem(SKIPPED_VERSIONS_STORAGE_KEY);
+          const raw = safeLocalStorage.getItem(SKIPPED_VERSIONS_STORAGE_KEY);
           const parsed = raw ? (JSON.parse(raw) as unknown) : [];
           return Array.isArray(parsed)
             ? new Set(parsed.filter((v): v is string => typeof v === 'string'))
@@ -231,7 +232,7 @@ export function useDesktopUpdate(options: {
           () => false
         );
         if (!savedNatively) {
-          localStorage.setItem(
+          safeLocalStorage.setItem(
             SKIPPED_VERSIONS_STORAGE_KEY,
             JSON.stringify([...skipped])
           );

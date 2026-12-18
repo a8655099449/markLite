@@ -403,6 +403,27 @@ test('offline LaTeX math AST and Mermaid diagram parser handle core syntax', asy
   }
 });
 
+test('highlightCodeTokens and tokenizeStructuredSourceLine distinguish JSON keys, strings, numbers, booleans, null, and punctuation', async () => {
+  const { highlightCodeTokens, tokenizeStructuredSourceLine } = await import('./markdown');
 
+  const sampleJson = '{\n  "name": "MarkLite",\n  "count": 42,\n  "enabled": true,\n  "extra": null\n}';
+  const tokens = highlightCodeTokens(sampleJson, 'json');
+  // Reconstruct lossless original text
+  assert.equal(tokens.map((t) => t.value).join(''), sampleJson);
 
+  const props = tokens.filter((t) => t.type === 'property').map((t) => t.value);
+  const strings = tokens.filter((t) => t.type === 'string').map((t) => t.value);
+  const numbers = tokens.filter((t) => t.type === 'number').map((t) => t.value);
+  const keywords = tokens.filter((t) => t.type === 'keyword').map((t) => t.value);
 
+  assert.deepEqual(props, ['"name"', '"count"', '"enabled"', '"extra"']);
+  assert.deepEqual(strings, ['"MarkLite"']);
+  assert.deepEqual(numbers, ['42']);
+  assert.deepEqual(keywords, ['true', 'null']);
+
+  const lineSpans = tokenizeStructuredSourceLine('  "name": "MarkLite", "port": 3000, "ok": false', 'json');
+  assert.ok(lineSpans.some((s) => s.cls.includes('text-sky-700')));
+  assert.ok(lineSpans.some((s) => s.cls.includes('text-emerald-700')));
+  assert.ok(lineSpans.some((s) => s.cls.includes('text-amber-700')));
+  assert.ok(lineSpans.some((s) => s.cls.includes('text-violet-700')));
+});

@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BookOpen,
   ChevronDown,
   Code2,
   Columns2,
   Command,
   Copy,
   Eye,
+  FileArchive,
   FileCode,
   FileDown,
   FileText,
@@ -34,10 +36,10 @@ import { DocContextMenu } from './DocContextMenu';
 import { FileTypeIcon } from './FileTypeIcon';
 import {
   closeNativeWindow,
-  hasBrowserDirectoryPicker,
   isTauriNativeClient,
   minimizeNativeWindow,
   subscribeNativeWindowMaximized,
+  supportsWorkspaceFolderPicker,
   toggleMaximizeNativeWindow,
 } from '../utils/localFileBridge';
 
@@ -56,6 +58,7 @@ interface TopHeaderProps {
   onSelectDoc: (id: string) => void;
   onCreateDoc: () => void;
   onCreateWordDoc: () => void;
+  onCreateSheetDoc?: () => void;
   onCloseDoc: (id: string) => void;
   onCloseOtherDocs: (keepId: string) => void;
   onTogglePinDoc: (id: string) => void;
@@ -65,7 +68,11 @@ interface TopHeaderProps {
   onRevealDoc: (filePath: string) => void;
   onExportHtml: (doc: MarkdownDocument) => void;
   onExportDocx: (doc: MarkdownDocument) => void;
+  onExportEpub?: (doc: MarkdownDocument) => void;
+  onExportZipBundle?: (doc: MarkdownDocument) => void;
+  onExportMarkdownTablesToXlsx?: (doc: MarkdownDocument) => void;
   onConvertWordToMarkdown: (doc: MarkdownDocument) => void;
+  onConvertSheetToMarkdown?: (doc: MarkdownDocument) => void;
   onPrintPdf: (docId: string) => void;
   onCopyRichText: (doc: MarkdownDocument) => void;
   onCopyWeChatHtml?: (doc: MarkdownDocument) => void;
@@ -102,6 +109,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onSelectDoc,
   onCreateDoc,
   onCreateWordDoc,
+  onCreateSheetDoc,
   onCloseDoc,
   onCloseOtherDocs,
   onTogglePinDoc,
@@ -111,7 +119,11 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onRevealDoc,
   onExportHtml,
   onExportDocx,
+  onExportEpub,
+  onExportZipBundle,
+  onExportMarkdownTablesToXlsx,
   onConvertWordToMarkdown,
+  onConvertSheetToMarkdown,
   onPrintPdf,
   onCopyRichText,
   onCopyWeChatHtml,
@@ -139,7 +151,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   const wordMenuRef = useRef<HTMLDivElement>(null);
   const tabListRef = useRef<HTMLDivElement>(null);
   const isNativeDesktop = isTauriNativeClient();
-  const supportsFolderPicker = isNativeDesktop || hasBrowserDirectoryPicker();
+  const supportsFolderPicker = supportsWorkspaceFolderPicker();
 
   useEffect(() => {
     if (!isNativeDesktop) return;
@@ -270,6 +282,23 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   </span>
                 </button>
 
+                {onCreateSheetDoc && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setLogoMenuOpen(false);
+                      onCreateSheetDoc();
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <FileTypeIcon kind="sheet" className="w-3.5 h-3.5 shrink-0" />
+                      <span>新建表格 (.xlsx)</span>
+                    </span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   role="menuitem"
@@ -309,7 +338,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   return (
                     <>
                       {getDocumentKind(activeDoc) !== 'pdf' &&
-                        getDocumentKind(activeDoc) !== 'image' && (
+                        getDocumentKind(activeDoc) !== 'image' &&
+                        getDocumentKind(activeDoc) !== 'sheet' &&
+                        getDocumentKind(activeDoc) !== 'epub' && (
                           <button
                             type="button"
                             role="menuitem"
@@ -324,18 +355,70 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                           </button>
                         )}
 
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setLogoMenuOpen(false);
-                          onExportHtml(activeDoc);
-                        }}
-                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
-                      >
-                        <FileCode className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                        <span>导出独立 HTML</span>
-                      </button>
+                      {onExportEpub &&
+                        (getDocumentKind(activeDoc) === 'markdown' ||
+                          getDocumentKind(activeDoc) === 'docx') && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setLogoMenuOpen(false);
+                              onExportEpub(activeDoc);
+                            }}
+                            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                          >
+                            <BookOpen className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
+                            <span>导出 EPUB 电子书 (.epub)</span>
+                          </button>
+                        )}
+
+                      {onExportMarkdownTablesToXlsx &&
+                        getDocumentKind(activeDoc) === 'markdown' &&
+                        /\|.+\|/.test(activeDoc.content) && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setLogoMenuOpen(false);
+                              onExportMarkdownTablesToXlsx(activeDoc);
+                            }}
+                            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                          >
+                            <FileTypeIcon kind="sheet" className="w-3.5 h-3.5 shrink-0" />
+                            <span>提取表格为 .xlsx</span>
+                          </button>
+                        )}
+
+                      {onExportZipBundle &&
+                        getDocumentKind(activeDoc) === 'markdown' && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setLogoMenuOpen(false);
+                              onExportZipBundle(activeDoc);
+                            }}
+                            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                          >
+                            <FileArchive className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+                            <span>打包导出 .zip（含图片）</span>
+                          </button>
+                        )}
+
+                      {getDocumentKind(activeDoc) === 'markdown' && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setLogoMenuOpen(false);
+                            onExportHtml(activeDoc);
+                          }}
+                          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                        >
+                          <FileCode className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                          <span>导出独立 HTML</span>
+                        </button>
+                      )}
 
                       <button
                         type="button"
@@ -812,12 +895,88 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             if (activeKind === 'image') {
               return (
                 <div
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 text-[11px] font-medium shrink-0 ${
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 text-[11px] font-medium whitespace-nowrap shrink-0 ${
                     isNativeDesktop ? 'mr-1.5' : 'mr-2.5'
                   }`}
                 >
                   <FileTypeIcon kind="image" className="w-3.5 h-3.5" />
                   <span>图片预览</span>
+                </div>
+              );
+            }
+            if (activeKind === 'sheet') {
+              return (
+                <div
+                  ref={wordMenuRef}
+                  className={`relative shrink-0 ${isNativeDesktop ? 'mr-1.5' : 'mr-2.5'}`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setWordMenuOpen((prev) => !prev)}
+                    aria-haspopup="menu"
+                    aria-expanded={wordMenuOpen}
+                    title="表格操作（保存表格、转为 Markdown 表格）"
+                    className={`h-7 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                      wordMenuOpen
+                        ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/15'
+                    }`}
+                  >
+                    <FileTypeIcon kind="sheet" className="w-3.5 h-3.5" />
+                    <span>表格编辑</span>
+                    <ChevronDown className="w-3 h-3 opacity-75" aria-hidden="true" />
+                  </button>
+
+                  {wordMenuOpen && activeDoc && (
+                    <div
+                      role="menu"
+                      aria-label="表格操作菜单"
+                      className="absolute right-0 top-full mt-1.5 w-44 rounded-xl border border-hairline bg-surface p-1 shadow-xl text-xs text-ink z-50"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setWordMenuOpen(false);
+                          onSaveDoc(activeDoc.id);
+                        }}
+                        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2">
+                          <FileDown className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                          <span>保存表格</span>
+                        </span>
+                        <span className="text-[10px] text-ink-muted">Ctrl+S</span>
+                      </button>
+
+                      {onConvertSheetToMarkdown && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setWordMenuOpen(false);
+                            onConvertSheetToMarkdown(activeDoc);
+                          }}
+                          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                        >
+                          <FileText className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                          <span>转为 Markdown 表格</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            }
+            if (activeKind === 'epub') {
+              return (
+                <div
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-400 text-[11px] font-medium whitespace-nowrap shrink-0 ${
+                    isNativeDesktop ? 'mr-1.5' : 'mr-2.5'
+                  }`}
+                >
+                  <FileTypeIcon kind="epub" className="w-3.5 h-3.5" />
+                  <span>EPUB 阅读</span>
                 </div>
               );
             }

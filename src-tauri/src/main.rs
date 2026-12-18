@@ -5,19 +5,22 @@ use serde::Serialize;
 use std::fs;
 #[cfg(windows)]
 use std::io::{BufRead, BufReader};
+#[cfg(not(windows))]
+use std::io::Write;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 #[cfg(windows)]
-use std::process::{Child, Stdio};
-use std::process::Command;
+use std::process::Child;
+use std::process::{Command, Stdio};
 #[cfg(windows)]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(windows)]
 use std::sync::Arc;
 use std::sync::Mutex;
 #[cfg(windows)]
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 
@@ -34,6 +37,8 @@ struct LocalFilePayload {
     content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     doc_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    encoding: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     base64_data: Option<String>,
 }
@@ -132,7 +137,17 @@ fn is_supported_markdown_path(path: &Path) -> bool {
         Some(
             "md" | "markdown"
                 | "txt"
+                | "json"
+                | "yaml"
+                | "yml"
+                | "toml"
+                | "ini"
+                | "log"
                 | "docx"
+                | "xlsx"
+                | "csv"
+                | "tsv"
+                | "epub"
                 | "pdf"
                 | "png"
                 | "jpg"
@@ -155,43 +170,79 @@ fn infer_doc_kind_from_path(path: &Path) -> &'static str {
         .as_deref()
     {
         Some("docx") => "docx",
+        Some("xlsx" | "csv" | "tsv") => "sheet",
+        Some("epub") => "epub",
         Some("pdf") => "pdf",
+        Some("zip") => "zip",
         Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ico" | "avif") => "image",
         _ => "markdown",
+    }
+}
+
+fn build_local_file_payload(display_path: String, path: &Path, bytes: Vec<u8>) -> LocalFilePayload {
+    let doc_kind = infer_doc_kind_from_path(path);
+    let name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("无标题")
+        .to_string();
+    if matches!(doc_kind, "docx" | "pdf" | "image" | "epub" | "sheet" | "zip") {
+        return LocalFilePayload {
+            path: display_path,
+            name,
+            content: String::new(),
+            doc_kind: Some(doc_kind.to_string()),
+            encoding: None,
+            base64_data: Some(encode_base64(&bytes)),
+        };
+    }
+
+    // Text / Markdown / Structured Config / Log:
+    // Decode clean UTF-8 / UTF-8 BOM directly when <= 1.5MB; otherwise pass RAW_BYTES
+    // so the frontend encoding detector decodes GB18030 / UTF-16 and applies large-log truncation.
+    const MAX_DIRECT_TEXT_BYTES: usize = 1_536_000;
+    if bytes.len() <= MAX_DIRECT_TEXT_BYTES {
+        if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            if let Ok(s) = std::str::from_utf8(&bytes[3..]) {
+                return LocalFilePayload {
+                    path: display_path,
+                    name,
+                    content: s.to_string(),
+                    doc_kind: Some("markdown".to_string()),
+                    encoding: Some("UTF-8 BOM".to_string()),
+                    base64_data: None,
+                };
+            }
+        } else if !bytes.starts_with(&[0xFF, 0xFE]) && !bytes.starts_with(&[0xFE, 0xFF]) {
+            if let Ok(s) = std::str::from_utf8(&bytes) {
+                return LocalFilePayload {
+                    path: display_path,
+                    name,
+                    content: s.to_string(),
+                    doc_kind: Some("markdown".to_string()),
+                    encoding: Some("UTF-8".to_string()),
+                    base64_data: None,
+                };
+            }
+        }
+    }
+
+    LocalFilePayload {
+        path: display_path,
+        name,
+        content: String::new(),
+        doc_kind: Some("markdown".to_string()),
+        encoding: Some("RAW_BYTES".to_string()),
+        base64_data: Some(encode_base64(&bytes)),
     }
 }
 
 fn read_markdown_payload(path: &Path) -> Option<LocalFilePayload> {
     let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     // Strip Windows UNC verbatim prefix `\\?\` for clean display paths
-    let display_path = {
-        let raw = canonical.to_string_lossy().into_owned();
-        raw.strip_prefix(r"\\?\").map(|s| s.to_string()).unwrap_or(raw)
-    };
+    let display_path = clean_display_path(&canonical);
     let bytes = fs::read(&canonical).ok()?;
-    let doc_kind = infer_doc_kind_from_path(&canonical);
-    let name = canonical
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("无标题")
-        .to_string();
-    if doc_kind == "docx" || doc_kind == "pdf" || doc_kind == "image" {
-        return Some(LocalFilePayload {
-            path: display_path,
-            name,
-            content: String::new(),
-            doc_kind: Some(doc_kind.to_string()),
-            base64_data: Some(encode_base64(&bytes)),
-        });
-    }
-    let content = strip_utf8_bom(String::from_utf8_lossy(&bytes).into_owned());
-    Some(LocalFilePayload {
-        path: display_path,
-        name,
-        content,
-        doc_kind: Some("markdown".to_string()),
-        base64_data: None,
-    })
+    Some(build_local_file_payload(display_path, &canonical, bytes))
 }
 
 fn collect_markdown_files_from_args(args: &[String], cwd: Option<&str>) -> Vec<LocalFilePayload> {
@@ -379,17 +430,24 @@ async fn pick_open_markdown_file(
         let mut builder = app
             .dialog()
             .file()
-            .set_title("打开文件（Markdown / Word / PDF / 图片）")
+            .set_title("打开文件（Markdown / Word / 表格 / EPUB / PDF / 配置与日志 / 图片）")
             .add_filter(
                 "全部支持文件",
                 &[
-                    "md", "markdown", "txt", "docx", "pdf", "png", "jpg", "jpeg", "webp", "gif",
-                    "bmp", "svg", "ico", "avif",
+                    "md", "markdown", "txt", "json", "yaml", "yml", "toml", "ini", "log",
+                    "docx", "xlsx", "csv", "tsv", "epub", "pdf", "zip", "png", "jpg", "jpeg",
+                    "webp", "gif", "bmp", "svg", "ico", "avif",
                 ],
             )
-            .add_filter("Markdown 文档", &["md", "markdown", "txt"])
+            .add_filter(
+                "Markdown 与配置文本",
+                &["md", "markdown", "txt", "json", "yaml", "yml", "toml", "ini", "log"],
+            )
+            .add_filter("轻量表格 (.xlsx / .csv / .tsv)", &["xlsx", "csv", "tsv"])
+            .add_filter("EPUB 电子书 (.epub)", &["epub"])
             .add_filter("Word 文档 (.docx)", &["docx"])
             .add_filter("PDF 文档 (只读)", &["pdf"])
+            .add_filter("知识库便携包 (.zip)", &["zip"])
             .add_filter(
                 "图片文件",
                 &["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "ico", "avif"],
@@ -404,29 +462,8 @@ async fn pick_open_markdown_file(
         };
         let path = picked.into_path().map_err(|e| e.to_string())?;
         let bytes = fs::read(&path).map_err(|e| format!("读取文件失败: {e}"))?;
-        let doc_kind = infer_doc_kind_from_path(&path);
-        let name = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("无标题")
-            .to_string();
-        if doc_kind == "docx" || doc_kind == "pdf" || doc_kind == "image" {
-            return Ok(Some(LocalFilePayload {
-                path: clean_display_path(&path),
-                name,
-                content: String::new(),
-                doc_kind: Some(doc_kind.to_string()),
-                base64_data: Some(encode_base64(&bytes)),
-            }));
-        }
-        let content = strip_utf8_bom(String::from_utf8_lossy(&bytes).into_owned());
-        Ok(Some(LocalFilePayload {
-            path: clean_display_path(&path),
-            name,
-            content,
-            doc_kind: Some("markdown".to_string()),
-            base64_data: None,
-        }))
+        let display_path = clean_display_path(&path);
+        Ok(Some(build_local_file_payload(display_path, &path, bytes)))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -442,16 +479,24 @@ async fn pick_save_markdown_file(
     tauri::async_runtime::spawn_blocking(move || {
         let mut safe_name = sanitize_file_name(&default_name, "新文稿.md");
         let lower = safe_name.to_ascii_lowercase();
-        if !lower.ends_with(".md") && !lower.ends_with(".markdown") && !lower.ends_with(".txt") {
+        let has_known_text_ext = [
+            ".md", ".markdown", ".txt", ".json", ".yaml", ".yml", ".toml", ".ini", ".log",
+        ]
+        .iter()
+        .any(|ext| lower.ends_with(ext));
+        if !has_known_text_ext {
             safe_name.push_str(".md");
         }
 
         let mut builder = app
             .dialog()
             .file()
-            .set_title("保存 Markdown 文件")
+            .set_title("保存文稿文件")
             .set_file_name(&safe_name)
-            .add_filter("Markdown 文档", &["md", "markdown", "txt"]);
+            .add_filter(
+                "Markdown 与文本文件",
+                &["md", "markdown", "txt", "json", "yaml", "yml", "toml", "ini", "log"],
+            );
 
         let mut dir_applied = false;
         if let Some(ref dir_str) = default_dir {
@@ -495,6 +540,7 @@ async fn pick_save_markdown_file(
             name,
             content,
             doc_kind: Some("markdown".to_string()),
+            encoding: Some("UTF-8".to_string()),
             base64_data: None,
         }))
     })
@@ -561,6 +607,92 @@ async fn pick_save_docx_file(
             name,
             content: String::new(),
             doc_kind: Some("docx".to_string()),
+            encoding: None,
+            base64_data: None,
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn pick_save_binary_file(
+    app: tauri::AppHandle,
+    default_name: String,
+    default_dir: Option<String>,
+    ext: String,
+    description: String,
+    base64_data: String,
+) -> Result<Option<LocalFilePayload>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let clean_ext = ext
+            .trim()
+            .trim_start_matches('.')
+            .to_ascii_lowercase();
+        let final_ext = if clean_ext.is_empty() {
+            "bin".to_string()
+        } else {
+            clean_ext
+        };
+        let mut safe_name = sanitize_file_name(&default_name, &format!("新文件.{final_ext}"));
+        let suffix = format!(".{final_ext}");
+        if !safe_name.to_ascii_lowercase().ends_with(&suffix) {
+            safe_name.push_str(&suffix);
+        }
+        let bytes = decode_base64(&base64_data)?;
+        let filter_label = if description.trim().is_empty() {
+            format!("{} 文件", final_ext.to_ascii_uppercase())
+        } else {
+            description.trim().to_string()
+        };
+
+        let mut builder = app
+            .dialog()
+            .file()
+            .set_title(&format!("保存 {filter_label}"))
+            .set_file_name(&safe_name)
+            .add_filter(&filter_label, &[final_ext.as_str()]);
+
+        let mut dir_applied = false;
+        if let Some(ref dir_str) = default_dir {
+            let trimmed = dir_str.trim();
+            if !trimmed.is_empty() {
+                let p = Path::new(trimmed);
+                let target = if p.is_file() { p.parent().unwrap_or(p) } else { p };
+                if target.is_dir() {
+                    builder = builder.set_directory(target);
+                    dir_applied = true;
+                }
+            }
+        }
+        if !dir_applied {
+            if let Ok(doc_dir) = app.path().document_dir() {
+                if doc_dir.is_dir() {
+                    builder = builder.set_directory(doc_dir);
+                }
+            }
+        }
+
+        let Some(picked) = builder.blocking_save_file() else {
+            return Ok(None);
+        };
+        let path = picked.into_path().map_err(|e| e.to_string())?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+        }
+        fs::write(&path, &bytes).map_err(|e| format!("保存文件失败: {e}"))?;
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("无标题")
+            .to_string();
+        let doc_kind = infer_doc_kind_from_path(&path).to_string();
+        Ok(Some(LocalFilePayload {
+            path: clean_display_path(&path),
+            name,
+            content: String::new(),
+            doc_kind: Some(doc_kind),
+            encoding: None,
             base64_data: None,
         }))
     })
@@ -675,6 +807,72 @@ fn refresh_workspace_markdown_dir(dir_path: String) -> Result<WorkspaceDirResult
     })
 }
 
+fn accumulate_dir_fingerprint(
+    dir: &Path,
+    depth: usize,
+    file_count: &mut u64,
+    total_bytes: &mut u64,
+    max_mtime_ms: &mut u128,
+) {
+    if depth > 4 || *file_count > 5000 {
+        return;
+    }
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            if matches!(name.as_str(), "node_modules" | "dist" | "build" | "target") {
+                continue;
+            }
+            accumulate_dir_fingerprint(
+                &path,
+                depth + 1,
+                file_count,
+                total_bytes,
+                max_mtime_ms,
+            );
+        } else if is_supported_markdown_path(&path) {
+            *file_count += 1;
+            if let Ok(meta) = entry.metadata() {
+                *total_bytes = total_bytes.saturating_add(meta.len());
+                if let Ok(modified) = meta.modified() {
+                    if let Ok(dur) = modified.duration_since(UNIX_EPOCH) {
+                        let ms = dur.as_millis();
+                        if ms > *max_mtime_ms {
+                            *max_mtime_ms = ms;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[tauri::command]
+fn get_workspace_dir_fingerprint(dir_path: String) -> Result<String, String> {
+    let path = PathBuf::from(dir_path.trim());
+    if !path.is_dir() {
+        return Err("文件夹不存在或已移动".to_string());
+    }
+    let mut file_count = 0u64;
+    let mut total_bytes = 0u64;
+    let mut max_mtime_ms = 0u128;
+    accumulate_dir_fingerprint(
+        &path,
+        0,
+        &mut file_count,
+        &mut total_bytes,
+        &mut max_mtime_ms,
+    );
+    Ok(format!("{file_count}:{total_bytes}:{max_mtime_ms}"))
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WorkspaceSearchHit {
@@ -696,7 +894,18 @@ fn is_searchable_text_path(path: &Path) -> bool {
             .and_then(|s| s.to_str())
             .map(|s| s.to_ascii_lowercase())
             .as_deref(),
-        Some("md" | "markdown" | "txt")
+        Some(
+            "md" | "markdown"
+                | "txt"
+                | "json"
+                | "yaml"
+                | "yml"
+                | "toml"
+                | "ini"
+                | "log"
+                | "csv"
+                | "tsv"
+        )
     )
 }
 
@@ -992,6 +1201,7 @@ fn create_local_markdown_file(
         name,
         content,
         doc_kind: Some("markdown".to_string()),
+        encoding: Some("UTF-8".to_string()),
         base64_data: None,
     })
 }
@@ -1825,21 +2035,14 @@ fn rename_local_file(old_path: String, new_name: String) -> Result<LocalFilePayl
         return Err("文件名不能为空。".to_string());
     }
     let lower = clean_name.to_ascii_lowercase();
-    if !lower.ends_with(".md")
-        && !lower.ends_with(".markdown")
-        && !lower.ends_with(".txt")
-        && !lower.ends_with(".docx")
-        && !lower.ends_with(".pdf")
-        && !lower.ends_with(".png")
-        && !lower.ends_with(".jpg")
-        && !lower.ends_with(".jpeg")
-        && !lower.ends_with(".webp")
-        && !lower.ends_with(".gif")
-        && !lower.ends_with(".bmp")
-        && !lower.ends_with(".svg")
-        && !lower.ends_with(".ico")
-        && !lower.ends_with(".avif")
-    {
+    let has_supported_ext = [
+        ".md", ".markdown", ".txt", ".json", ".yaml", ".yml", ".toml", ".ini", ".log",
+        ".docx", ".xlsx", ".csv", ".tsv", ".epub", ".pdf", ".png", ".jpg", ".jpeg",
+        ".webp", ".gif", ".bmp", ".svg", ".ico", ".avif",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext));
+    if !has_supported_ext {
         clean_name.push('.');
         clean_name.push_str(old_ext);
     }
@@ -1860,6 +2063,7 @@ fn rename_local_file(old_path: String, new_name: String) -> Result<LocalFilePayl
             name: stem,
             content: String::new(),
             doc_kind: Some(doc_kind),
+            encoding: None,
             base64_data: None,
         });
     }
@@ -1879,6 +2083,7 @@ fn rename_local_file(old_path: String, new_name: String) -> Result<LocalFilePayl
         name: stem,
         content: String::new(),
         doc_kind: Some(doc_kind),
+        encoding: None,
         base64_data: None,
     })
 }
@@ -1887,7 +2092,7 @@ fn rename_local_file(old_path: String, new_name: String) -> Result<LocalFilePayl
 fn reveal_in_explorer(path: String) -> Result<(), String> {
     let target = PathBuf::from(path.trim());
     if !target.exists() {
-        return Err("文件不存在。".to_string());
+        return Err("路径不存在。".to_string());
     }
     #[cfg(windows)]
     {
@@ -1895,9 +2100,13 @@ fn reveal_in_explorer(path: String) -> Result<(), String> {
         let win_path = clean_display_path(&canonical)
             .replace('/', "\\")
             .replace('"', "");
-        Command::new("explorer.exe")
-            .raw_arg(format!("/select,\"{}\"", win_path))
-            .spawn()
+        let mut cmd = Command::new("explorer.exe");
+        if canonical.is_dir() && canonical.parent().is_none() {
+            cmd.raw_arg(format!("\"{}\"", win_path));
+        } else {
+            cmd.raw_arg(format!("/select,\"{}\"", win_path));
+        }
+        cmd.spawn()
             .map_err(|e| format!("打开文件夹失败: {e}"))?;
     }
     #[cfg(target_os = "macos")]
@@ -1909,9 +2118,14 @@ fn reveal_in_explorer(path: String) -> Result<(), String> {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        if let Some(parent) = target.parent() {
+        let open_dir = if target.is_dir() {
+            Some(target.as_path())
+        } else {
+            target.parent()
+        };
+        if let Some(dir) = open_dir {
             Command::new("xdg-open")
-                .arg(parent)
+                .arg(dir)
                 .spawn()
                 .map_err(|e| format!("打开文件夹失败: {e}"))?;
         }
@@ -2159,6 +2373,12 @@ const IMAGE_ASSOC_EXTS: [&str; 9] = [
 ];
 
 #[cfg(windows)]
+const DOC_ASSOC_EXTS: [&str; 13] = [
+    ".md", ".markdown", ".txt", ".docx", ".xlsx", ".csv", ".epub", ".pdf",
+    ".json", ".yaml", ".yml", ".toml", ".log",
+];
+
+#[cfg(windows)]
 fn register_windows_default_app_capabilities(exe: &str) {
     let icon_val = format!("\"{exe}\",0");
     let cmd_val = format!("\"{exe}\" \"%1\"");
@@ -2180,10 +2400,10 @@ fn register_windows_default_app_capabilities(exe: &str) {
         "/v",
         "ApplicationDescription",
         "/d",
-        "极简轻量文档编辑器与图片查看器（支持 Markdown / Word / PDF / 图片）",
+        "极简轻量全能文档编辑器（支持 Markdown / Word / 表格 / EPUB / PDF / 配置与图片）",
         "/f",
     ]);
-    for ext in [".md", ".markdown", ".docx", ".pdf"] {
+    for ext in DOC_ASSOC_EXTS {
         let _ = run_reg_hidden(&[
             "ADD",
             &format!(r"{cap_key}\FileAssociations"),
@@ -2321,7 +2541,7 @@ fn set_markdown_context_menu(enabled: bool) -> Result<bool, String> {
             .and_then(|s| s.to_str())
             .unwrap_or("marklite.exe");
 
-        let exts = [".md", ".markdown", ".docx", ".pdf"];
+        let exts = DOC_ASSOC_EXTS;
         if enabled {
             let icon_val = format!("\"{exe}\",0");
             let cmd_val = format!("\"{exe}\" \"%1\"");
@@ -2706,6 +2926,526 @@ fn remove_pdf_runtime(app: tauri::AppHandle) -> Result<PdfRuntimeStatus, String>
     })
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GitRepoStatusPayload {
+    available: bool,
+    is_repo: bool,
+    branch: String,
+    changed_count: usize,
+    has_remote: bool,
+    summary: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GitQuickSyncPayload {
+    ok: bool,
+    committed: bool,
+    pushed: bool,
+    pulled: bool,
+    message: String,
+}
+
+fn run_git_cmd(repo_dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(repo_dir)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.output().map_err(|e| format!("未检测到系统 Git 命令: {e}"))
+}
+
+#[tauri::command]
+fn git_repo_status(repo_dir: String) -> Result<GitRepoStatusPayload, String> {
+    let dir = PathBuf::from(repo_dir.trim());
+    if !dir.is_dir() {
+        return Ok(GitRepoStatusPayload {
+            available: false,
+            is_repo: false,
+            branch: String::new(),
+            changed_count: 0,
+            has_remote: false,
+            summary: "工作区目录不存在".to_string(),
+        });
+    }
+    let Ok(ver_out) = run_git_cmd(&dir, &["--version"]) else {
+        return Ok(GitRepoStatusPayload {
+            available: false,
+            is_repo: false,
+            branch: String::new(),
+            changed_count: 0,
+            has_remote: false,
+            summary: "系统未安装 Git".to_string(),
+        });
+    };
+    if !ver_out.status.success() {
+        return Ok(GitRepoStatusPayload {
+            available: false,
+            is_repo: false,
+            branch: String::new(),
+            changed_count: 0,
+            has_remote: false,
+            summary: "系统 Git 不可用".to_string(),
+        });
+    }
+    let inside_out = run_git_cmd(&dir, &["rev-parse", "--is-inside-work-tree"])?;
+    if !inside_out.status.success() {
+        return Ok(GitRepoStatusPayload {
+            available: true,
+            is_repo: false,
+            branch: String::new(),
+            changed_count: 0,
+            has_remote: false,
+            summary: "当前工作区尚未初始化 Git 仓库".to_string(),
+        });
+    }
+
+    let branch = run_git_cmd(&dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "HEAD".to_string());
+
+    let changed_count = run_git_cmd(&dir, &["status", "--porcelain"])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .count()
+        })
+        .unwrap_or(0);
+
+    let has_remote = run_git_cmd(&dir, &["remote"])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+        .unwrap_or(false);
+
+    let remote_note = if has_remote {
+        "已关联远程"
+    } else {
+        "仅本地仓库"
+    };
+    let summary = if changed_count == 0 {
+        format!("分支 {branch} · 工作区干净（{remote_note}）")
+    } else {
+        format!("分支 {branch} · {changed_count} 项变更待同步（{remote_note}）")
+    };
+
+    Ok(GitRepoStatusPayload {
+        available: true,
+        is_repo: true,
+        branch,
+        changed_count,
+        has_remote,
+        summary,
+    })
+}
+
+#[tauri::command]
+async fn git_quick_sync(
+    repo_dir: String,
+    commit_message: Option<String>,
+) -> Result<GitQuickSyncPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = PathBuf::from(repo_dir.trim());
+        if !dir.is_dir() {
+            return Err("工作区目录不存在。".to_string());
+        }
+        let inside = run_git_cmd(&dir, &["rev-parse", "--is-inside-work-tree"])?;
+        if !inside.status.success() {
+            return Err("当前工作区尚未初始化 Git 仓库。".to_string());
+        }
+
+        let status_out = run_git_cmd(&dir, &["status", "--porcelain"])?;
+        let has_changes = String::from_utf8_lossy(&status_out.stdout)
+            .lines()
+            .any(|l| !l.trim().is_empty());
+
+        let mut committed = false;
+        if has_changes {
+            let add_out = run_git_cmd(&dir, &["add", "-A"])?;
+            if !add_out.status.success() {
+                let err = String::from_utf8_lossy(&add_out.stderr).trim().to_string();
+                return Err(format!("Git 暂存失败: {err}"));
+            }
+            let msg = commit_message
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("chore(marklite): quick sync notes");
+            let commit_out = run_git_cmd(&dir, &["commit", "-m", msg])?;
+            if commit_out.status.success() {
+                committed = true;
+            } else {
+                let err = String::from_utf8_lossy(&commit_out.stderr).trim().to_string();
+                let out = String::from_utf8_lossy(&commit_out.stdout).trim().to_string();
+                if !out.contains("nothing to commit") && !err.contains("nothing to commit") {
+                    return Err(format!("Git 提交失败: {}", if err.is_empty() { out } else { err }));
+                }
+            }
+        }
+
+        let has_upstream = run_git_cmd(
+            &dir,
+            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+        )
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+        let mut pulled = false;
+        let mut pushed = false;
+        if has_upstream {
+            let pull_out = run_git_cmd(&dir, &["pull", "--rebase", "--autostash"])?;
+            if !pull_out.status.success() {
+                let err = String::from_utf8_lossy(&pull_out.stderr).trim().to_string();
+                return Err(format!("Git 拉取远程失败: {err}"));
+            }
+            pulled = true;
+
+            let push_out = run_git_cmd(&dir, &["push"])?;
+            if !push_out.status.success() {
+                let err = String::from_utf8_lossy(&push_out.stderr).trim().to_string();
+                return Err(format!("Git 推送远程失败: {err}"));
+            }
+            pushed = true;
+        }
+
+        let message = match (committed, pushed) {
+            (true, true) => "已完成本地 Git 提交并推送至远程仓库".to_string(),
+            (true, false) => "已完成本地 Git 提交（当前分支未配置远程上游）".to_string(),
+            (false, true) => "已与远程 Git 仓库完成拉取与推送同步".to_string(),
+            (false, false) => "工作区无新增变更，已是最新状态".to_string(),
+        };
+
+        Ok(GitQuickSyncPayload {
+            ok: true,
+            committed,
+            pushed,
+            pulled,
+            message,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn validate_webdav_http_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
+        return Err("WebDAV 地址必须以 https:// 或 http:// 开头".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c == '"') {
+        return Err("WebDAV 地址包含非法字符".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+#[cfg(not(windows))]
+fn escape_curl_cfg_str(raw: &str) -> String {
+    raw.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\r', "")
+        .replace('\n', "")
+}
+
+#[tauri::command]
+async fn webdav_put_binary(
+    target_url: String,
+    collection_url: Option<String>,
+    username: Option<String>,
+    password: Option<String>,
+    base64_data: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let clean_target = validate_webdav_http_url(&target_url)?;
+        let clean_col = match collection_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(u) => Some(validate_webdav_http_url(u)?),
+            None => None,
+        };
+        let bytes = decode_base64(&base64_data)?;
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let temp_file = std::env::temp_dir().join(format!(
+            "marklite_webdav_put_{}_{}.zip",
+            std::process::id(),
+            ts
+        ));
+        fs::write(&temp_file, &bytes).map_err(|e| format!("写入临时备份文件失败: {e}"))?;
+
+        let user = username.unwrap_or_default();
+        let pass = password.unwrap_or_default();
+
+        let res: Result<(), String> = (|| {
+            #[cfg(windows)]
+            {
+                let script = r#"
+$ErrorActionPreference = 'Stop'
+try {
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]'Tls12,Tls13'
+} catch {
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+}
+$headers = @{}
+if ($env:MARKLITE_WEBDAV_USER) {
+  $pair = "$($env:MARKLITE_WEBDAV_USER):$($env:MARKLITE_WEBDAV_PASS)"
+  $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pair))
+  $headers['Authorization'] = "Basic $b64"
+}
+if ($env:MARKLITE_WEBDAV_COL) {
+  try {
+    Invoke-WebRequest -UseBasicParsing -Uri $env:MARKLITE_WEBDAV_COL -Method 'MKCOL' -Headers $headers -TimeoutSec 30 | Out-Null
+  } catch {}
+}
+Invoke-WebRequest -UseBasicParsing -Uri $env:MARKLITE_WEBDAV_URL -Method Put -InFile $env:MARKLITE_WEBDAV_FILE -ContentType 'application/zip' -Headers $headers -TimeoutSec 120 | Out-Null
+"#;
+                let mut cmd = Command::new("powershell.exe");
+                cmd.args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    script,
+                ])
+                .env("MARKLITE_WEBDAV_URL", &clean_target)
+                .env("MARKLITE_WEBDAV_COL", clean_col.as_deref().unwrap_or(""))
+                .env("MARKLITE_WEBDAV_USER", &user)
+                .env("MARKLITE_WEBDAV_PASS", &pass)
+                .env("MARKLITE_WEBDAV_FILE", &temp_file)
+                .creation_flags(CREATE_NO_WINDOW);
+                let out = cmd
+                    .output()
+                    .map_err(|e| format!("调用系统 HTTP 上传失败: {e}"))?;
+                if !out.status.success() {
+                    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    return Err(if err.is_empty() {
+                        "WebDAV 上传失败，请检查服务地址与应用密码".to_string()
+                    } else {
+                        format!("WebDAV 上传失败: {err}")
+                    });
+                }
+                Ok(())
+            }
+
+            #[cfg(not(windows))]
+            {
+                if let Some(ref col) = clean_col {
+                    let mut mk = Command::new("curl");
+                    mk.args([
+                        "-sS",
+                        "--connect-timeout",
+                        "15",
+                        "--max-time",
+                        "30",
+                        "-X",
+                        "MKCOL",
+                        "--config",
+                        "-",
+                    ])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                    if let Ok(mut child) = mk.spawn() {
+                        if let Some(mut stdin) = child.stdin.take() {
+                            let mut cfg = format!("url = \"{}\"\n", escape_curl_cfg_str(col));
+                            if !user.is_empty() {
+                                cfg.push_str(&format!(
+                                    "user = \"{}:{}\"\n",
+                                    escape_curl_cfg_str(&user),
+                                    escape_curl_cfg_str(&pass)
+                                ));
+                            }
+                            let _ = stdin.write_all(cfg.as_bytes());
+                        }
+                        let _ = child.wait();
+                    }
+                }
+
+                let mut put_cmd = Command::new("curl");
+                put_cmd
+                    .args([
+                        "-fsSL",
+                        "--connect-timeout",
+                        "20",
+                        "--max-time",
+                        "120",
+                        "-H",
+                        "Content-Type: application/zip",
+                        "-T",
+                    ])
+                    .arg(&temp_file)
+                    .args(["--config", "-"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+
+                let mut child = put_cmd
+                    .spawn()
+                    .map_err(|e| format!("调用 curl 上传 WebDAV 失败: {e}"))?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    let mut cfg = format!("url = \"{}\"\n", escape_curl_cfg_str(&clean_target));
+                    if !user.is_empty() {
+                        cfg.push_str(&format!(
+                            "user = \"{}:{}\"\n",
+                            escape_curl_cfg_str(&user),
+                            escape_curl_cfg_str(&pass)
+                        ));
+                    }
+                    let _ = stdin.write_all(cfg.as_bytes());
+                }
+                let out = child
+                    .wait_with_output()
+                    .map_err(|e| format!("等待 WebDAV 上传完成失败: {e}"))?;
+                if !out.status.success() {
+                    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    return Err(if err.is_empty() {
+                        "WebDAV 上传失败，请检查服务地址与应用密码".to_string()
+                    } else {
+                        format!("WebDAV 上传失败: {err}")
+                    });
+                }
+                Ok(())
+            }
+        })();
+
+        let _ = fs::remove_file(&temp_file);
+        res
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn webdav_get_binary(
+    target_url: String,
+    username: Option<String>,
+    password: Option<String>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let clean_target = validate_webdav_http_url(&target_url)?;
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let temp_file = std::env::temp_dir().join(format!(
+            "marklite_webdav_get_{}_{}.zip",
+            std::process::id(),
+            ts
+        ));
+        let user = username.unwrap_or_default();
+        let pass = password.unwrap_or_default();
+
+        let res: Result<String, String> = (|| {
+            #[cfg(windows)]
+            {
+                let script = r#"
+$ErrorActionPreference = 'Stop'
+try {
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]'Tls12,Tls13'
+} catch {
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+}
+$headers = @{}
+if ($env:MARKLITE_WEBDAV_USER) {
+  $pair = "$($env:MARKLITE_WEBDAV_USER):$($env:MARKLITE_WEBDAV_PASS)"
+  $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pair))
+  $headers['Authorization'] = "Basic $b64"
+}
+Invoke-WebRequest -UseBasicParsing -Uri $env:MARKLITE_WEBDAV_URL -Method Get -OutFile $env:MARKLITE_WEBDAV_FILE -Headers $headers -TimeoutSec 120 | Out-Null
+"#;
+                let mut cmd = Command::new("powershell.exe");
+                cmd.args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    script,
+                ])
+                .env("MARKLITE_WEBDAV_URL", &clean_target)
+                .env("MARKLITE_WEBDAV_USER", &user)
+                .env("MARKLITE_WEBDAV_PASS", &pass)
+                .env("MARKLITE_WEBDAV_FILE", &temp_file)
+                .creation_flags(CREATE_NO_WINDOW);
+                let out = cmd
+                    .output()
+                    .map_err(|e| format!("调用系统 HTTP 拉取失败: {e}"))?;
+                if !out.status.success() {
+                    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    return Err(if err.is_empty() {
+                        "WebDAV 拉取失败，请确认云端已存在备份包".to_string()
+                    } else {
+                        format!("WebDAV 拉取失败: {err}")
+                    });
+                }
+            }
+
+            #[cfg(not(windows))]
+            {
+                let mut get_cmd = Command::new("curl");
+                get_cmd
+                    .args([
+                        "-fsSL",
+                        "--connect-timeout",
+                        "20",
+                        "--max-time",
+                        "120",
+                        "-o",
+                    ])
+                    .arg(&temp_file)
+                    .args(["--config", "-"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+
+                let mut child = get_cmd
+                    .spawn()
+                    .map_err(|e| format!("调用 curl 拉取 WebDAV 失败: {e}"))?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    let mut cfg = format!("url = \"{}\"\n", escape_curl_cfg_str(&clean_target));
+                    if !user.is_empty() {
+                        cfg.push_str(&format!(
+                            "user = \"{}:{}\"\n",
+                            escape_curl_cfg_str(&user),
+                            escape_curl_cfg_str(&pass)
+                        ));
+                    }
+                    let _ = stdin.write_all(cfg.as_bytes());
+                }
+                let out = child
+                    .wait_with_output()
+                    .map_err(|e| format!("等待 WebDAV 拉取完成失败: {e}"))?;
+                if !out.status.success() {
+                    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    return Err(if err.is_empty() {
+                        "WebDAV 拉取失败，请确认云端已存在备份包".to_string()
+                    } else {
+                        format!("WebDAV 拉取失败: {err}")
+                    });
+                }
+            }
+
+            let bytes = fs::read(&temp_file).map_err(|e| format!("读取下载备份包失败: {e}"))?;
+            Ok(encode_base64(&bytes))
+        })();
+
+        let _ = fs::remove_file(&temp_file);
+        res
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[cfg(target_os = "macos")]
 fn cleanup_mounted_installers_if_installed() {
     std::thread::sleep(std::time::Duration::from_millis(800));
@@ -2862,8 +3602,10 @@ fn main() {
             pick_open_markdown_file,
             pick_save_markdown_file,
             pick_save_docx_file,
+            pick_save_binary_file,
             pick_workspace_markdown_dir,
             refresh_workspace_markdown_dir,
+            get_workspace_dir_fingerprint,
             search_workspace_files,
             create_local_directory,
             trash_local_file,
@@ -2898,6 +3640,10 @@ fn main() {
             install_pdf_runtime,
             read_pdf_runtime_asset,
             remove_pdf_runtime,
+            git_repo_status,
+            git_quick_sync,
+            webdav_put_binary,
+            webdav_get_binary,
         ])
         .build(tauri::generate_context!())
         .expect("error while building MarkLite Lite Engine")

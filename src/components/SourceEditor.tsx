@@ -13,6 +13,7 @@ import {
   handleSmartEnter,
   insertImageMarkdown,
   navigateTableCell,
+  tokenizeStructuredSourceLine,
   type TextMatch,
 } from '../utils/markdown';
 import {
@@ -27,7 +28,9 @@ import {
   handlePairKey,
   moveMultiCursors,
   normalizeSelection,
+  pickCaretOffsetFromCharBoxes,
   selectNextOccurrence,
+  type CharBoundingBox,
   type CursorSelection,
   type SlashCommandItem,
 } from '../utils/multiCursor';
@@ -45,6 +48,7 @@ export interface SourceEditorHandle {
 
 interface SourceEditorProps {
   docId?: string;
+  language?: string;
   value: string;
   onChange: (nextValue: string) => void;
   onPasteImages?: (files: File[]) => void;
@@ -73,13 +77,27 @@ interface SyntaxSpan {
   cls: string;
 }
 
-function tokenizeMarkdownSourceLine(lineText: string, inFence: boolean): SyntaxSpan[] {
+function tokenizeMarkdownSourceLine(
+  lineText: string,
+  inFence: boolean,
+  fenceLanguage: string
+): SyntaxSpan[] {
   if (!lineText) return [];
   if (/^\s*(?:```|~~~)/.test(lineText)) {
     return [{ start: 0, end: lineText.length, cls: 'text-ink-muted/70' }];
   }
   if (inFence) {
-    return [{ start: 0, end: lineText.length, cls: 'text-emerald-700/90 dark:text-emerald-400/90' }];
+    const codeSpans = tokenizeStructuredSourceLine(lineText, fenceLanguage || 'code');
+    if (codeSpans.length > 0) {
+      return codeSpans;
+    }
+    return [
+      {
+        start: 0,
+        end: lineText.length,
+        cls: 'text-emerald-700/90 dark:text-emerald-400/90',
+      },
+    ];
   }
 
   const spans: SyntaxSpan[] = [];
@@ -164,6 +182,7 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
   (
     {
       docId,
+      language,
       value,
       onChange,
       onPasteImages,
@@ -549,8 +568,13 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
       },
     }));
 
-    // Slash command detection (single collapsed cursor only)
+    const isStructuredLanguage = Boolean(
+      language && language.trim().toLowerCase() !== 'markdown'
+    );
+
+    // Slash command detection (single collapsed cursor in Markdown mode only)
     const slashTrigger = useMemo(() => {
+      if (isStructuredLanguage) return null;
       if (isMulti || selections.length !== 1) return null;
       const sel = selections[0];
       if (sel.anchor !== sel.focus) return null;
@@ -560,7 +584,7 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
         return null;
       }
       return match;
-    }, [isMulti, selections, slashDismissedAt, value]);
+    }, [isMulti, isStructuredLanguage, selections, slashDismissedAt, value]);
 
     const filteredSlashItems = useMemo(() => {
       if (!slashTrigger) return [];
@@ -635,105 +659,166 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
       [commitEdit, slashTrigger, value]
     );
 
-    // Resolve Alt+Click pixel coordinates to exact char offset via mirror overlay
+    // Resolve Alt+Click pixel coordinates to exact char offset via mirror DOM character boxes
     const resolveOffsetFromClientPoint = (clientX: number, clientY: number): number => {
       const mirror = mirrorRef.current;
       const el = textareaRef.current;
       if (!mirror || !el) return el ? el.selectionStart : 0;
+
+      syncScrollToMirror();
 
       const lineEls = Array.from(
         mirror.querySelectorAll<HTMLElement>('[data-line-idx]')
       );
       if (lineEls.length === 0) return 0;
 
-      // Find the line whose vertical bounds contain clientY
+      // Find the line whose vertical bounds contain (or are closest to) clientY
       let targetLineEl: HTMLElement | null = null;
+      let bestDist = Infinity;
       for (const lineEl of lineEls) {
         const rect = lineEl.getBoundingClientRect();
         if (clientY >= rect.top && clientY <= rect.bottom) {
           targetLineEl = lineEl;
+          bestDist = 0;
           break;
+        }
+        const dist = clientY < rect.top ? rect.top - clientY : clientY - rect.bottom;
+        if (dist < bestDist) {
+          bestDist = dist;
+          targetLineEl = lineEl;
         }
       }
       if (!targetLineEl) {
         const firstRect = lineEls[0].getBoundingClientRect();
-        if (clientY < firstRect.top) {
-          return 0;
-        }
-        return value.length;
+        return clientY < firstRect.top ? 0 : value.length;
       }
 
       const lineStart = Number(targetLineEl.dataset.lineStart || '0');
       const lineLen = Number(targetLineEl.dataset.lineLen || '0');
       if (lineLen === 0) return lineStart;
 
-      // Briefly allow caretRangeFromPoint to hit mirror text nodes
-      el.style.pointerEvents = 'none';
-      let range: Range | null = null;
-      try {
-        const docAny = document as unknown as {
-          caretRangeFromPoint?: (x: number, y: number) => Range | null;
-          caretPositionFromPoint?: (
-            x: number,
-            y: number
-          ) => { offsetNode: Node; offset: number } | null;
-        };
-        if (typeof docAny.caretRangeFromPoint === 'function') {
-          range = docAny.caretRangeFromPoint(clientX, clientY);
-        } else if (typeof docAny.caretPositionFromPoint === 'function') {
-          const pos = docAny.caretPositionFromPoint(clientX, clientY);
-          if (pos) {
-            range = document.createRange();
-            range.setStart(pos.offsetNode, pos.offset);
-          }
-        }
-      } finally {
-        el.style.pointerEvents = '';
-      }
-
-      if (!range || !targetLineEl.contains(range.startContainer)) {
-        const rect = targetLineEl.getBoundingClientRect();
-        if (clientX <= rect.left + 2) return lineStart;
-        return lineStart + lineLen;
-      }
-
-      // Walk text nodes inside targetLineEl (ignoring zero-width sentinel)
+      // Measure real DOM character boxes inside targetLineEl (immune to pointer-events)
       const walker = document.createTreeWalker(targetLineEl, NodeFilter.SHOW_TEXT);
+      const textSegments: Array<{ node: Text; startIdx: number; len: number }> = [];
       let counted = 0;
-      let node: Node | null;
-      while ((node = walker.nextNode())) {
-        const parentEl = node.parentElement;
+      let currentNode: Node | null;
+      while ((currentNode = walker.nextNode())) {
+        const parentEl = currentNode.parentElement;
         if (parentEl?.dataset.zeroWidth === 'true') {
           continue;
         }
-        const len = node.textContent?.length ?? 0;
-        if (node === range.startContainer) {
-          return lineStart + Math.min(lineLen, counted + range.startOffset);
+        const textNode = currentNode as Text;
+        const len = textNode.data.length;
+        if (len > 0) {
+          textSegments.push({ node: textNode, startIdx: counted, len });
+          counted += len;
         }
-        counted += len;
       }
 
-      return lineStart + lineLen;
+      if (textSegments.length === 0) {
+        return lineStart;
+      }
+
+      const probeRange = document.createRange();
+      const charBoxes: CharBoundingBox[] = [];
+
+      // Fast segment filter for very long lines (> 320 chars)
+      const candidateSegments =
+        counted > 320
+          ? textSegments.filter((seg) => {
+              probeRange.selectNodeContents(seg.node);
+              const sr = probeRange.getBoundingClientRect();
+              return (
+                clientY >= sr.top - 24 &&
+                clientY <= sr.bottom + 24
+              );
+            })
+          : textSegments;
+
+      const activeSegments =
+        candidateSegments.length > 0 ? candidateSegments : textSegments;
+
+      for (const seg of activeSegments) {
+        for (let i = 0; i < seg.len; i++) {
+          probeRange.setStart(seg.node, i);
+          probeRange.setEnd(seg.node, i + 1);
+          const r = probeRange.getBoundingClientRect();
+          if (r.width === 0 && r.height === 0) continue;
+          charBoxes.push({
+            index: seg.startIdx + i,
+            left: r.left,
+            right: r.right,
+            top: r.top,
+            bottom: r.bottom,
+          });
+        }
+      }
+
+      if (charBoxes.length > 0) {
+        const relOffset = pickCaretOffsetFromCharBoxes(
+          charBoxes,
+          clientX,
+          clientY,
+          lineLen
+        );
+        return lineStart + relOffset;
+      }
+
+      const lineRect = targetLineEl.getBoundingClientRect();
+      return clientX <= lineRect.left + 4 ? lineStart : lineStart + lineLen;
     };
+
+    const syncSingleSelectionFromDom = useCallback(() => {
+      if (isComposingRef.current || isMulti) return;
+      const el = textareaRef.current;
+      if (!el) return;
+      const a =
+        el.selectionDirection === 'backward' ? el.selectionEnd : el.selectionStart;
+      const f =
+        el.selectionDirection === 'backward' ? el.selectionStart : el.selectionEnd;
+      setSelections((prev) => {
+        if (prev.length === 1 && prev[0].anchor === a && prev[0].focus === f) {
+          return prev;
+        }
+        return [{ anchor: a, focus: f }];
+      });
+      setPrimaryIndex(0);
+    }, [isMulti]);
 
     const handleMouseDown = (e: React.MouseEvent<HTMLTextAreaElement>) => {
       if (e.button !== 0) return;
 
       if (e.altKey) {
         e.preventDefault();
+        const el = e.currentTarget;
+        const baseSelections: CursorSelection[] = isMulti
+          ? selections
+          : [
+              {
+                anchor:
+                  el.selectionDirection === 'backward'
+                    ? el.selectionEnd
+                    : el.selectionStart,
+                focus:
+                  el.selectionDirection === 'backward'
+                    ? el.selectionStart
+                    : el.selectionEnd,
+              },
+            ];
+
         const offset = resolveOffsetFromClientPoint(e.clientX, e.clientY);
-        const existingIdx = selections.findIndex((s) => {
+        const existingIdx = baseSelections.findIndex((s) => {
           const n = normalizeSelection(s);
           return n.start === n.end && n.start === offset;
         });
 
         let nextSels: CursorSelection[];
         let nextPrimary: number;
-        if (existingIdx !== -1 && selections.length > 1) {
-          nextSels = selections.filter((_, i) => i !== existingIdx);
+        if (existingIdx !== -1 && baseSelections.length > 1) {
+          nextSels = baseSelections.filter((_, i) => i !== existingIdx);
           nextPrimary = Math.min(primaryIndex, nextSels.length - 1);
         } else {
-          const appended = [...selections, { anchor: offset, focus: offset }];
+          const appended = [...baseSelections, { anchor: offset, focus: offset }];
           const clamped = clampSelections(appended, value.length, appended.length - 1);
           nextSels = clamped.selections;
           nextPrimary = nextSels.findIndex(
@@ -764,7 +849,12 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
       if (!el) return;
       const a = el.selectionDirection === 'backward' ? el.selectionEnd : el.selectionStart;
       const f = el.selectionDirection === 'backward' ? el.selectionStart : el.selectionEnd;
-      setSelections([{ anchor: a, focus: f }]);
+      setSelections((prev) => {
+        if (prev.length === 1 && prev[0].anchor === a && prev[0].focus === f) {
+          return prev;
+        }
+        return [{ anchor: a, focus: f }];
+      });
       setPrimaryIndex(0);
     };
 
@@ -1199,16 +1289,32 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
       const out: React.ReactNode[] = [];
       let lineStart = 0;
       let inCodeFence = false;
+      let fenceLanguage = '';
+      const activeLang = (language || '').trim().toLowerCase();
 
       for (let li = 0; li < rawLines.length; li++) {
         const lineText = rawLines[li];
         const lineEnd = lineStart + lineText.length;
-        const isFenceToggle = /^\s*(?:```|~~~)/.test(lineText);
-        const syntaxSpans = enableSyntaxColors
-          ? tokenizeMarkdownSourceLine(lineText, inCodeFence)
-          : [];
-        if (isFenceToggle) {
-          inCodeFence = !inCodeFence;
+        let syntaxSpans: SyntaxSpan[] = [];
+        if (isStructuredLanguage) {
+          syntaxSpans = enableSyntaxColors
+            ? tokenizeStructuredSourceLine(lineText, activeLang)
+            : [];
+        } else {
+          const fenceMatch = lineText.match(/^\s*(?:```|~~~)\s*([A-Za-z0-9_+-]*)/);
+          const isFenceToggle = Boolean(fenceMatch);
+          syntaxSpans = enableSyntaxColors
+            ? tokenizeMarkdownSourceLine(lineText, inCodeFence, fenceLanguage)
+            : [];
+          if (isFenceToggle) {
+            if (!inCodeFence) {
+              inCodeFence = true;
+              fenceLanguage = (fenceMatch?.[1] || '').trim().toLowerCase();
+            } else {
+              inCodeFence = false;
+              fenceLanguage = '';
+            }
+          }
         }
 
         // Collect boundary points relative to line [0..lineText.length]
@@ -1369,6 +1475,8 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
       activeSearchMatchIndex,
       focusMode,
       isMulti,
+      isStructuredLanguage,
+      language,
       searchMatches,
       selections,
       showLineNumbers,
@@ -1440,7 +1548,9 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
             onCompositionStart={handleCompositionStart}
             onCompositionEnd={handleCompositionEnd}
             onKeyDown={handleKeyDown}
+            onKeyUp={syncSingleSelectionFromDom}
             onMouseDown={handleMouseDown}
+            onMouseUp={syncSingleSelectionFromDom}
             onSelect={handleSelectSync}
             onPaste={handlePaste}
             onCopy={(e) => handleCopyOrCut(e, false)}

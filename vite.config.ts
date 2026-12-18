@@ -50,13 +50,31 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+          // For Web / AI Studio builds (not <2MB DESKTOP_BUILD), bundle local pdfjs runtime
+          // into dist/pdfjs so PDF preview works offline & in sandboxed iframes without CDN 404s.
+          if (process.env.DESKTOP_BUILD !== 'true' && fs.existsSync(distDir) && fs.existsSync(pdfJsRoot)) {
+            const distPdfJs = path.resolve(distDir, 'pdfjs');
+            fs.mkdirSync(path.join(distPdfJs, 'build'), {recursive: true});
+            for (const file of ['pdf.min.mjs', 'pdf.worker.min.mjs']) {
+              const srcFile = path.join(pdfJsRoot, 'build', file);
+              if (fs.existsSync(srcFile)) {
+                fs.copyFileSync(srcFile, path.join(distPdfJs, 'build', file));
+              }
+            }
+            for (const dir of ['cmaps', 'standard_fonts', 'wasm']) {
+              const srcSub = path.join(pdfJsRoot, dir);
+              if (fs.existsSync(srcSub)) {
+                fs.cpSync(srcSub, path.join(distPdfJs, dir), {recursive: true, force: true});
+              }
+            }
+          }
         },
       },
     ],
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
     optimizeDeps: {
-      include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
+      include: ['react', 'react-dom', 'react-dom/client', 'lucide-react', 'fflate'],
     },
     resolve: {
       dedupe: ['react', 'react-dom'],

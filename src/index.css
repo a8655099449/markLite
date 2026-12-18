@@ -35,7 +35,8 @@
   --code-bg: #f4f4f5;
   --code-border: #e4e4e7;
   --selection-bg: rgba(37, 99, 235, 0.14);
-  --token-keyword: #1d4ed8;
+  --token-keyword: #7c3aed;
+  --token-property: #0369a1;
   --token-string: #047857;
   --token-comment: #71717a;
   --token-number: #b45309;
@@ -58,6 +59,7 @@
   --code-border: #dfd9cc;
   --selection-bg: rgba(154, 52, 18, 0.14);
   --token-keyword: #9a3412;
+  --token-property: #075985;
   --token-string: #166534;
   --token-comment: #78716c;
   --token-number: #854d0e;
@@ -79,7 +81,8 @@
   --code-bg: #e8edf1;
   --code-border: #d5dee5;
   --selection-bg: rgba(15, 118, 110, 0.15);
-  --token-keyword: #0f766e;
+  --token-keyword: #6d28d9;
+  --token-property: #0f766e;
   --token-string: #15803d;
   --token-comment: #6c7a87;
   --token-number: #b45309;
@@ -101,7 +104,8 @@
   --code-bg: #181b20;
   --code-border: #262a32;
   --selection-bg: rgba(59, 130, 246, 0.24);
-  --token-keyword: #60a5fa;
+  --token-keyword: #c084fc;
+  --token-property: #38bdf8;
   --token-string: #34d399;
   --token-comment: #767d8b;
   --token-number: #fbbf24;
@@ -123,7 +127,8 @@
   --code-bg: #17201e;
   --code-border: #25322e;
   --selection-bg: rgba(16, 185, 129, 0.22);
-  --token-keyword: #34d399;
+  --token-keyword: #a78bfa;
+  --token-property: #38bdf8;
   --token-string: #6ee7b7;
   --token-comment: #6d807a;
   --token-number: #fcd34d;
@@ -339,6 +344,9 @@
   color: var(--token-keyword);
   font-weight: 600;
 }
+.tok-prop {
+  color: var(--token-property);
+}
 .tok-str {
   color: var(--token-string);
 }
@@ -348,6 +356,9 @@
 }
 .tok-num {
   color: var(--token-number);
+}
+.tok-punc {
+  color: var(--text-muted);
 }
 
 @keyframes marklite-caret-blink {

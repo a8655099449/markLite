@@ -13,11 +13,49 @@ export const IMAGE_FILE_EXTENSIONS = [
 ] as const;
 
 const IMAGE_EXT_REGEX = /\.(png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i;
-const DOC_EXT_REGEX = /\.(md|markdown|txt|docx|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i;
+const SHEET_EXT_REGEX = /\.(xlsx|csv|tsv)$/i;
+const STRUCTURED_TEXT_EXT_REGEX = /\.(json|ya?ml|toml|ini|log)$/i;
+const DOC_EXT_REGEX =
+  /\.(md|markdown|txt|json|ya?ml|toml|ini|log|docx|xlsx|csv|tsv|epub|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i;
 
 export function isImageFileName(nameOrPath?: string): boolean {
   if (!nameOrPath) return false;
   return IMAGE_EXT_REGEX.test(nameOrPath.trim());
+}
+
+export function isSheetFileName(nameOrPath?: string): boolean {
+  if (!nameOrPath) return false;
+  return SHEET_EXT_REGEX.test(nameOrPath.trim());
+}
+
+export function isStructuredTextFileName(nameOrPath?: string): boolean {
+  if (!nameOrPath) return false;
+  return STRUCTURED_TEXT_EXT_REGEX.test(nameOrPath.trim());
+}
+
+export function isJsonFileName(nameOrPath?: string): boolean {
+  if (!nameOrPath) return false;
+  return /\.json$/i.test(nameOrPath.trim());
+}
+
+export function isLogFileName(nameOrPath?: string): boolean {
+  if (!nameOrPath) return false;
+  return /\.log$/i.test(nameOrPath.trim());
+}
+
+export function isZipBundleFileName(nameOrPath?: string): boolean {
+  if (!nameOrPath) return false;
+  return /\.zip$/i.test(nameOrPath.trim());
+}
+
+export function getStructuredLanguageLabel(nameOrPath?: string): string | null {
+  const lower = (nameOrPath || '').trim().toLowerCase();
+  if (lower.endsWith('.json')) return 'JSON';
+  if (lower.endsWith('.yaml') || lower.endsWith('.yml')) return 'YAML';
+  if (lower.endsWith('.toml')) return 'TOML';
+  if (lower.endsWith('.ini')) return 'INI';
+  if (lower.endsWith('.log')) return 'LOG';
+  return null;
 }
 
 export function getMimeTypeFromImageName(nameOrPath?: string): string {
@@ -41,6 +79,8 @@ export function detectDocKindFromName(nameOrPath?: string): DocKind {
   const lower = nameOrPath.trim().toLowerCase();
   if (lower.endsWith('.docx')) return 'docx';
   if (lower.endsWith('.pdf')) return 'pdf';
+  if (lower.endsWith('.epub')) return 'epub';
+  if (SHEET_EXT_REGEX.test(lower)) return 'sheet';
   if (IMAGE_EXT_REGEX.test(lower)) return 'image';
   return 'markdown';
 }
@@ -56,6 +96,8 @@ export function getDocumentKind(
     doc.docKind === 'docx' ||
     doc.docKind === 'pdf' ||
     doc.docKind === 'image' ||
+    doc.docKind === 'sheet' ||
+    doc.docKind === 'epub' ||
     doc.docKind === 'markdown'
   ) {
     return doc.docKind;
@@ -67,11 +109,13 @@ export function getDocumentKind(
  * Strips known document extensions to produce a clean tab title.
  */
 export function stripDocExtension(fileName: string): string {
+  // Keep extension on structured config/log files only when stripping would be ambiguous?
+  // Follow existing MarkLite convention: strip known extensions cleanly.
   return fileName.replace(DOC_EXT_REGEX, '') || '无标题';
 }
 
 /**
- * Returns true if the file name has a supported document or image extension.
+ * Returns true if the file name has a supported document, spreadsheet, book, config, or image extension.
  */
 export function isSupportedDocFileName(fileName: string): boolean {
   return DOC_EXT_REGEX.test(fileName);

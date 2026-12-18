@@ -69,6 +69,41 @@
       },
       {
         "ext": [
+          "xlsx",
+          "csv",
+          "tsv"
+        ],
+        "name": "Spreadsheet Document",
+        "description": "轻量表格文档 (.xlsx / .csv / .tsv)",
+        "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "role": "Editor"
+      },
+      {
+        "ext": [
+          "epub"
+        ],
+        "name": "EPUB E-Book",
+        "description": "EPUB 电子书 (.epub)",
+        "mimeType": "application/epub+zip",
+        "role": "Viewer"
+      },
+      {
+        "ext": [
+          "txt",
+          "json",
+          "yaml",
+          "yml",
+          "toml",
+          "ini",
+          "log"
+        ],
+        "name": "Text & Config Document",
+        "description": "纯文本与结构化配置文件",
+        "mimeType": "text/plain",
+        "role": "Editor"
+      },
+      {
+        "ext": [
           "pdf"
         ],
         "name": "PDF Document",

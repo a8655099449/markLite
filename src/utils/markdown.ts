@@ -345,10 +345,64 @@ const CODE_KEYWORDS = new Set([
   'undefined',
 ]);
 
-export function highlightCodeTokens(code: string): CodeToken[] {
+export interface SourceSyntaxSpan {
+  start: number;
+  end: number;
+  cls: string;
+}
+
+const JSON_LANG_SET = new Set(['json', 'jsonc', 'json5', 'jsonl']);
+
+export function highlightCodeTokens(code: string, language?: string): CodeToken[] {
+  const lang = (language || '').trim().toLowerCase();
+  const isJsonLike =
+    JSON_LANG_SET.has(lang) ||
+    (!lang && /^\s*[[{]/.test(code) && /"(?:\\.|[^"\\])*"\s*:/.test(code));
+
+  if (isJsonLike) {
+    const tokens: CodeToken[] = [];
+    const jsonRegex =
+      /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\])*")(\s*:)?|(-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|\b(true|false|null)\b|([{}[\]:,])/g;
+    let lastIdx = 0;
+    let m: RegExpExecArray | null;
+    while ((m = jsonRegex.exec(code)) !== null) {
+      if (m.index > lastIdx) {
+        tokens.push({ type: 'plain', value: code.slice(lastIdx, m.index) });
+      }
+      const [full, comment, quoted, colonSuffix, num, kw, punc] = m;
+      if (comment) {
+        tokens.push({ type: 'comment', value: full });
+      } else if (quoted) {
+        if (colonSuffix) {
+          tokens.push({ type: 'property', value: quoted });
+          const wsLen = colonSuffix.length - 1;
+          if (wsLen > 0) {
+            tokens.push({ type: 'plain', value: colonSuffix.slice(0, wsLen) });
+          }
+          tokens.push({ type: 'punctuation', value: ':' });
+        } else {
+          tokens.push({ type: 'string', value: quoted });
+        }
+      } else if (num) {
+        tokens.push({ type: 'number', value: full });
+      } else if (kw) {
+        tokens.push({ type: 'keyword', value: full });
+      } else if (punc) {
+        tokens.push({ type: 'punctuation', value: full });
+      } else {
+        tokens.push({ type: 'plain', value: full });
+      }
+      lastIdx = jsonRegex.lastIndex;
+    }
+    if (lastIdx < code.length) {
+      tokens.push({ type: 'plain', value: code.slice(lastIdx) });
+    }
+    return tokens;
+  }
+
   const tokens: CodeToken[] = [];
   const regex =
-    /(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\b(\d+(?:\.\d+)?)\b|\b([A-Za-z_][A-Za-z0-9_]*)\b/g;
+    /(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|(-?\b\d+(?:\.\d+)?\b)|\b([A-Za-z_][A-Za-z0-9_]*)\b/g;
 
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -361,7 +415,12 @@ export function highlightCodeTokens(code: string): CodeToken[] {
     if (comment) {
       tokens.push({ type: 'comment', value: full });
     } else if (str) {
-      tokens.push({ type: 'string', value: full });
+      const after = code.slice(regex.lastIndex);
+      if (full.startsWith('"') && /^\s*:/.test(after)) {
+        tokens.push({ type: 'property', value: full });
+      } else {
+        tokens.push({ type: 'string', value: full });
+      }
     } else if (num) {
       tokens.push({ type: 'number', value: full });
     } else if (word && CODE_KEYWORDS.has(word)) {
@@ -377,6 +436,111 @@ export function highlightCodeTokens(code: string): CodeToken[] {
   }
 
   return tokens;
+}
+
+/**
+ * Pure line-by-line syntax span tokenizer for SourceEditor (color-only classes so
+ * monospace character widths match the underlying <textarea> 1:1).
+ */
+export function tokenizeStructuredSourceLine(
+  lineText: string,
+  language: string
+): SourceSyntaxSpan[] {
+  if (!lineText) return [];
+  const lang = language.trim().toLowerCase();
+  const spans: SourceSyntaxSpan[] = [];
+
+  if (JSON_LANG_SET.has(lang)) {
+    const jsonLineRegex =
+      /(\/\/.*$)|("(?:\\.|[^"\\])*")(?=\s*:)|("(?:\\.|[^"\\])*")|(-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|\b(true|false|null)\b|([{}[\]:,])/g;
+    let m: RegExpExecArray | null;
+    while ((m = jsonLineRegex.exec(lineText)) !== null) {
+      const start = m.index;
+      const end = start + m[0].length;
+      if (m[1]) {
+        spans.push({ start, end, cls: 'text-ink-muted/70' });
+      } else if (m[2]) {
+        spans.push({ start, end, cls: 'text-sky-700 dark:text-sky-400' });
+      } else if (m[3]) {
+        spans.push({ start, end, cls: 'text-emerald-700 dark:text-emerald-400' });
+      } else if (m[4]) {
+        spans.push({ start, end, cls: 'text-amber-700 dark:text-amber-400' });
+      } else if (m[5]) {
+        spans.push({ start, end, cls: 'text-violet-700 dark:text-violet-400' });
+      } else if (m[6]) {
+        spans.push({ start, end, cls: 'text-ink-muted' });
+      }
+    }
+    return spans;
+  }
+
+  if (lang === 'yaml' || lang === 'yml' || lang === 'toml' || lang === 'ini') {
+    const trimmed = lineText.trimStart();
+    const lead = lineText.length - trimmed.length;
+    if (trimmed.startsWith('#') || trimmed.startsWith(';')) {
+      return [{ start: lead, end: lineText.length, cls: 'text-ink-muted/70' }];
+    }
+    if (/^\[[^[\]]+\]/.test(trimmed)) {
+      return [{ start: lead, end: lineText.length, cls: 'text-accent' }];
+    }
+    const kvMatch = lineText.match(/^(\s*(?:-\s+)?)([A-Za-z0-9_.-]+|"[^"]+")(\s*[:=])/);
+    if (kvMatch) {
+      const keyStart = kvMatch[1].length;
+      const keyEnd = keyStart + kvMatch[2].length;
+      const sepEnd = keyEnd + kvMatch[3].length;
+      if (keyStart > 0) {
+        spans.push({ start: 0, end: keyStart, cls: 'text-ink-muted' });
+      }
+      spans.push({ start: keyStart, end: keyEnd, cls: 'text-sky-700 dark:text-sky-400' });
+      spans.push({ start: keyEnd, end: sepEnd, cls: 'text-ink-muted' });
+      const valRegex =
+        /(#.*$)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(-?\b\d+(?:\.\d+)?\b)|\b(true|false|null|yes|no)\b/gi;
+      valRegex.lastIndex = sepEnd;
+      let vm: RegExpExecArray | null;
+      while ((vm = valRegex.exec(lineText)) !== null) {
+        const s = vm.index;
+        const e = s + vm[0].length;
+        if (vm[1]) spans.push({ start: s, end: e, cls: 'text-ink-muted/70' });
+        else if (vm[2]) spans.push({ start: s, end: e, cls: 'text-emerald-700 dark:text-emerald-400' });
+        else if (vm[3]) spans.push({ start: s, end: e, cls: 'text-amber-700 dark:text-amber-400' });
+        else if (vm[4]) spans.push({ start: s, end: e, cls: 'text-violet-700 dark:text-violet-400' });
+      }
+      return spans;
+    }
+  }
+
+  // Generic code/log line highlighting (used for fenced code blocks & .log files)
+  const genericRegex =
+    /(\/\/.*$|#.*$)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|(-?\b\d+(?:\.\d+)?\b)|\b(ERROR|FATAL|WARN|WARNING|INFO|DEBUG|TRACE)\b|\b([A-Za-z_][A-Za-z0-9_]*)\b/g;
+  let gm: RegExpExecArray | null;
+  while ((gm = genericRegex.exec(lineText)) !== null) {
+    const start = gm.index;
+    const end = start + gm[0].length;
+    if (gm[1]) {
+      spans.push({ start, end, cls: 'text-ink-muted/70' });
+    } else if (gm[2]) {
+      const after = lineText.slice(genericRegex.lastIndex);
+      if (gm[2].startsWith('"') && /^\s*:/.test(after)) {
+        spans.push({ start, end, cls: 'text-sky-700 dark:text-sky-400' });
+      } else {
+        spans.push({ start, end, cls: 'text-emerald-700 dark:text-emerald-400' });
+      }
+    } else if (gm[3]) {
+      spans.push({ start, end, cls: 'text-amber-700 dark:text-amber-400' });
+    } else if (gm[4]) {
+      const lvl = gm[4];
+      const cls =
+        lvl === 'ERROR' || lvl === 'FATAL'
+          ? 'text-rose-600 dark:text-rose-400'
+          : lvl === 'WARN' || lvl === 'WARNING'
+            ? 'text-amber-700 dark:text-amber-400'
+            : 'text-sky-700 dark:text-sky-400';
+      spans.push({ start, end, cls });
+    } else if (gm[5] && CODE_KEYWORDS.has(gm[5])) {
+      spans.push({ start, end, cls: 'text-violet-700 dark:text-violet-400' });
+    }
+  }
+  return spans;
 }
 
 function isTableSeparatorLine(line: string): boolean {
@@ -531,7 +695,7 @@ export function parseMarkdownBlocks(markdown: string): ParsedBlock[] {
         type: 'code',
         language,
         code,
-        codeTokens: highlightCodeTokens(code),
+        codeTokens: highlightCodeTokens(code, language),
         raw: lines.slice(startLine, endLine + 1).join('\n'),
         startLine,
         endLine,

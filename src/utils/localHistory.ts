@@ -1,4 +1,5 @@
 import type { DocKind } from '../types/editor';
+import { safeLocalStorage } from './safeStorage';
 
 export interface DocumentSnapshot {
   id: string;
@@ -18,9 +19,8 @@ const MAX_CONTENT_LENGTH = 260_000;
 const MIN_AUTO_INTERVAL_MS = 25_000;
 
 function safeLoadAll(): DocumentSnapshot[] {
-  if (typeof window === 'undefined') return [];
   try {
-    const raw = window.localStorage.getItem(HISTORY_STORAGE_KEY);
+    const raw = safeLocalStorage.getItem(HISTORY_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -38,17 +38,8 @@ function safeLoadAll(): DocumentSnapshot[] {
 }
 
 function safeSaveAll(items: DocumentSnapshot[]): void {
-  if (typeof window === 'undefined') return;
-  let list = items.slice(0, MAX_TOTAL_SNAPSHOTS);
-  while (list.length > 0) {
-    try {
-      window.localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(list));
-      return;
-    } catch {
-      // Trim oldest 20% if localStorage quota is tight
-      list = list.slice(0, Math.max(1, Math.floor(list.length * 0.8) - 1));
-    }
-  }
+  const list = items.slice(0, MAX_TOTAL_SNAPSHOTS);
+  safeLocalStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(list));
 }
 
 export function getSnapshotDocKey(docId: string, filePath?: string): string {

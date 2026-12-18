@@ -17,7 +17,8 @@ const LOCAL_PDFJS_VIRTUAL_ORIGIN = 'https://marklite-pdfjs.local/';
 const PDFJS_CDN_BASES = [
   `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDF_RUNTIME_VERSION}`,
   `https://unpkg.com/pdfjs-dist@${PDF_RUNTIME_VERSION}`,
-  `https://registry.npmmirror.com/pdfjs-dist/${PDF_RUNTIME_VERSION}/files`,
+  'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38',
+  'https://unpkg.com/pdfjs-dist@4.10.38',
 ];
 
 let cachedPdfJs: PdfJsModule | null = null;
@@ -129,15 +130,25 @@ async function importPdfJsFromBytes(
   }
 }
 
-async function loadFromDevServer(): Promise<PdfJsModule> {
-  const devModuleUrl = '/pdfjs/build/pdf.min.mjs';
-  const mod = (await import(
-    /* @vite-ignore */ devModuleUrl
-  )) as PdfJsModule;
-  if (mod.GlobalWorkerOptions) {
-    mod.GlobalWorkerOptions.workerSrc = '/pdfjs/build/pdf.worker.min.mjs';
+async function loadFromSameOriginWebServer(): Promise<PdfJsModule> {
+  const baseUrl =
+    (typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL) || '/';
+  const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
+  const pdfJsBase = `${normalizedBase}pdfjs/`;
+  const mainUrl = `${pdfJsBase}build/pdf.min.mjs`;
+  const workerUrl = `${pdfJsBase}build/pdf.worker.min.mjs`;
+
+  // Probe main script first so missing /pdfjs/ cleanly falls back to CDN without unhandled module error
+  const probe = await fetch(mainUrl, { method: 'HEAD' });
+  if (!probe.ok || (probe.headers.get('content-type') || '').includes('text/html')) {
+    throw new Error(`Local /pdfjs/ unavailable (${probe.status})`);
   }
-  activeAssetBaseUrl = '/pdfjs/';
+
+  const mod = (await import(/* @vite-ignore */ mainUrl)) as PdfJsModule;
+  if (mod.GlobalWorkerOptions) {
+    mod.GlobalWorkerOptions.workerSrc = workerUrl;
+  }
+  activeAssetBaseUrl = pdfJsBase;
   return mod;
 }
 
@@ -204,15 +215,15 @@ export async function getPdfJs(): Promise<PdfJsModule> {
 
   loadingPdfJsPromise = (async () => {
     try {
-      const isDev =
-        typeof import.meta !== 'undefined' && Boolean(import.meta.env?.DEV);
       let mod: PdfJsModule;
-      if (isDev) {
-        mod = await loadFromDevServer();
-      } else if (isTauriNativeClient()) {
+      if (isTauriNativeClient() && !(typeof import.meta !== 'undefined' && import.meta.env?.DEV)) {
         mod = await loadFromDesktopRuntime();
       } else {
-        mod = await loadFromBrowserCdn();
+        try {
+          mod = await loadFromSameOriginWebServer();
+        } catch {
+          mod = await loadFromBrowserCdn();
+        }
       }
       cachedPdfJs = mod;
       return mod;
