@@ -1513,7 +1513,12 @@ fn rename_local_file(old_path: String, new_name: String) -> Result<LocalFilePayl
         return Err("文件名不能为空。".to_string());
     }
     let lower = clean_name.to_ascii_lowercase();
-    if !lower.ends_with(".md") && !lower.ends_with(".markdown") && !lower.ends_with(".txt") {
+    if !lower.ends_with(".md")
+        && !lower.ends_with(".markdown")
+        && !lower.ends_with(".txt")
+        && !lower.ends_with(".docx")
+        && !lower.ends_with(".pdf")
+    {
         clean_name.push('.');
         clean_name.push_str(old_ext);
     }
@@ -1528,10 +1533,13 @@ fn rename_local_file(old_path: String, new_name: String) -> Result<LocalFilePayl
             .and_then(|s| s.to_str())
             .unwrap_or("无标题")
             .to_string();
+        let doc_kind = infer_doc_kind_from_path(&old).to_string();
         return Ok(LocalFilePayload {
             path: old.to_string_lossy().into_owned(),
             name: stem,
             content: String::new(),
+            doc_kind: Some(doc_kind),
+            base64_data: None,
         });
     }
     if target.exists() && !same_ci {
@@ -1544,10 +1552,13 @@ fn rename_local_file(old_path: String, new_name: String) -> Result<LocalFilePayl
         .and_then(|s| s.to_str())
         .unwrap_or("无标题")
         .to_string();
+    let doc_kind = infer_doc_kind_from_path(&target).to_string();
     Ok(LocalFilePayload {
         path: target.to_string_lossy().into_owned(),
         name: stem,
         content: String::new(),
+        doc_kind: Some(doc_kind),
+        base64_data: None,
     })
 }
 
