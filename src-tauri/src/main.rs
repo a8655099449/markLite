@@ -1545,6 +1545,118 @@ fn open_windows_default_apps() -> Result<(), String> {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn cleanup_mounted_installers_if_installed() {
+    std::thread::sleep(std::time::Duration::from_millis(800));
+
+    let exe_path = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+    let exe_str = exe_path.to_string_lossy();
+    if exe_str.starts_with("/Volumes/") {
+        return;
+    }
+
+    let is_installed_app = exe_str.starts_with("/Applications/MarkLite.app/")
+        || std::env::var("HOME")
+            .ok()
+            .map(|h| exe_str.starts_with(&format!("{h}/Applications/MarkLite.app/")))
+            .unwrap_or(false);
+    if !is_installed_app {
+        return;
+    }
+
+    if let Ok(output) = std::process::Command::new("hdiutil").arg("info").output() {
+        if output.status.success() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let mut entries: Vec<(String, Vec<String>)> = Vec::new();
+            let mut current_image: Option<String> = None;
+            let mut current_mounts: Vec<String> = Vec::new();
+
+            for line in stdout.lines() {
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed.strip_prefix("image-path") {
+                    if let Some(prev_img) = current_image.take() {
+                        entries.push((prev_img, std::mem::take(&mut current_mounts)));
+                    }
+                    if let Some((_, raw_path)) = rest.split_once(':') {
+                        let dmg_p = raw_path.trim();
+                        if !dmg_p.is_empty() {
+                            current_image = Some(dmg_p.to_string());
+                        }
+                    }
+                } else if let Some(idx) = line.find("/Volumes/") {
+                    let mp = line[idx..].trim();
+                    if !mp.is_empty() {
+                        current_mounts.push(mp.to_string());
+                    }
+                }
+            }
+            if let Some(prev_img) = current_image.take() {
+                entries.push((prev_img, current_mounts));
+            }
+
+            for (dmg_path, mounts) in entries {
+                let file_name_lower = Path::new(&dmg_path)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                let is_marklite_dmg =
+                    file_name_lower.contains("marklite") && file_name_lower.ends_with(".dmg");
+                let has_marklite_mount =
+                    mounts.iter().any(|mp| mp.starts_with("/Volumes/MarkLite"));
+
+                if !is_marklite_dmg || !has_marklite_mount {
+                    continue;
+                }
+
+                for mp in &mounts {
+                    if mp.starts_with("/Volumes/MarkLite") {
+                        let quiet_ok = std::process::Command::new("hdiutil")
+                            .args(["detach", mp.as_str(), "-quiet"])
+                            .status()
+                            .map(|s| s.success())
+                            .unwrap_or(false);
+                        if !quiet_ok {
+                            let _ = std::process::Command::new("hdiutil")
+                                .args(["detach", mp.as_str(), "-force"])
+                                .status();
+                        }
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                let dmg_p = Path::new(&dmg_path);
+                if dmg_p.is_file() {
+                    let _ = std::fs::remove_file(dmg_p);
+                }
+            }
+        }
+    }
+
+    // Clean up any leftover MarkLite_*.dmg installers in ~/Downloads after installation
+    if let Ok(home) = std::env::var("HOME") {
+        let downloads_dir = Path::new(&home).join("Downloads");
+        if let Ok(entries) = std::fs::read_dir(&downloads_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let name_lower = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                if name_lower.starts_with("marklite_") && name_lower.ends_with(".dmg") {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
+    }
+}
+
 fn main() {
     let builder = tauri::Builder::default();
 
@@ -1579,6 +1691,10 @@ fn main() {
             let initial_files =
                 collect_markdown_files_from_args(&startup_args, startup_cwd.as_deref());
             app.manage(PendingOpenFiles(Mutex::new(initial_files)));
+
+            #[cfg(target_os = "macos")]
+            std::thread::spawn(cleanup_mounted_installers_if_installed);
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

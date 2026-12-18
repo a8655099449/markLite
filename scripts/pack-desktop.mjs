@@ -336,6 +336,12 @@ function adHocSignMacApp(appBundle) {
   runCommandOrThrow('codesign', ['--verify', '--deep', '--strict', appBundle]);
 }
 
+function findDmgBuildBin() {
+  if (commandExists('dmgbuild')) return 'dmgbuild';
+  if (fs.existsSync('/tmp/dmgvenv/bin/dmgbuild')) return '/tmp/dmgvenv/bin/dmgbuild';
+  return '';
+}
+
 function buildStyledMacDmg(version, appBundle) {
   if (process.platform !== 'darwin' || !fs.existsSync(appBundle)) return;
 
@@ -345,27 +351,22 @@ function buildStyledMacDmg(version, appBundle) {
   const dmgDest = path.join(dmgDir, `MarkLite_${version}_${archLabel}_lite.dmg`);
   const rwDmg = path.join(dmgDir, `MarkLite_${version}_${archLabel}_rw.dmg`);
   const stageDir = path.join(dmgDir, 'dmg-stage');
-  const mountPoint = path.join(dmgDir, 'dmg-mount');
 
   fs.rmSync(stageDir, { recursive: true, force: true });
-  fs.rmSync(mountPoint, { recursive: true, force: true });
   fs.rmSync(rwDmg, { force: true });
   fs.rmSync(dmgDest, { force: true });
   fs.mkdirSync(stageDir, { recursive: true });
 
-  // Copy signed .app preserving symlinks/permissions, plus /Applications shortcut & guide
-  runCommandOrThrow('ditto', [appBundle, path.join(stageDir, 'MarkLite.app')]);
-  fs.symlinkSync('/Applications', path.join(stageDir, 'Applications'));
+  // Copy signed .app preserving symlinks/permissions & write beginner guide
+  const stagedApp = path.join(stageDir, 'MarkLite.app');
+  runCommandOrThrow('ditto', [appBundle, stagedApp]);
 
   const bgSrc = path.join(ROOT_DIR, 'src-tauri', 'icons', 'dmg-background.png');
-  if (fs.existsSync(bgSrc)) {
-    const bgDir = path.join(stageDir, '.background');
-    fs.mkdirSync(bgDir, { recursive: true });
-    fs.copyFileSync(bgSrc, path.join(bgDir, 'dmg-background.png'));
-  }
+  const guideTxtPath = path.join(stageDir, '首次打开必看.txt');
+  const dmgSettingsPath = path.join(ROOT_DIR, 'scripts', 'dmgsettings.py');
 
   fs.writeFileSync(
-    path.join(stageDir, '首次打开必看.txt'),
+    guideTxtPath,
     [
       'MarkLite macOS 简易安装指南（免费开源版未购 $99 苹果公证）：',
       '',
@@ -385,6 +386,39 @@ function buildStyledMacDmg(version, appBundle) {
 
   logStep('LITE', '正在封装带引导界面的 macOS DMG 安装包...');
   try {
+    const dmgBuildBin = findDmgBuildBin();
+    if (dmgBuildBin && fs.existsSync(dmgSettingsPath)) {
+      try {
+        runCommandOrThrow(
+          dmgBuildBin,
+          ['-s', dmgSettingsPath, 'MarkLite', dmgDest],
+          {
+            MARKLITE_APP_PATH: stagedApp,
+            MARKLITE_DMG_BG: fs.existsSync(bgSrc) ? bgSrc : '',
+            MARKLITE_GUIDE_TXT: guideTxtPath,
+          }
+        );
+        if (fs.existsSync(dmgDest)) {
+          logStep('LITE', `已通过 dmgbuild 生成带可视化引导界面的 DMG: ${dmgDest}`);
+          return;
+        }
+      } catch (err) {
+        logStep('WARN', `dmgbuild 封装失败，将回退至 hdiutil 方案: ${err.message}`);
+        fs.rmSync(dmgDest, { force: true });
+      }
+    }
+
+    // Fallback when dmgbuild is unavailable locally
+    fs.symlinkSync('/Applications', path.join(stageDir, 'Applications'));
+    if (fs.existsSync(bgSrc)) {
+      const bgDir = path.join(stageDir, '.background');
+      fs.mkdirSync(bgDir, { recursive: true });
+      fs.copyFileSync(bgSrc, path.join(bgDir, 'dmg-background.png'));
+    }
+
+    // Detach any pre-existing /Volumes/MarkLite mount so Finder resolves disk "MarkLite"
+    spawnSync('hdiutil', ['detach', '/Volumes/MarkLite', '-force'], { stdio: 'pipe' });
+
     runCommandOrThrow('hdiutil', [
       'create',
       '-volname',
@@ -397,15 +431,16 @@ function buildStyledMacDmg(version, appBundle) {
       rwDmg,
     ]);
 
-    fs.mkdirSync(mountPoint, { recursive: true });
-    runCommandOrThrow('hdiutil', [
-      'attach',
-      rwDmg,
-      '-mountpoint',
-      mountPoint,
-      '-nobrowse',
-      '-noautoopen',
-    ]);
+    const attachRes = spawnSync('hdiutil', ['attach', rwDmg, '-nobrowse', '-noautoopen'], {
+      cwd: ROOT_DIR,
+      encoding: 'utf8',
+      stdio: 'pipe',
+    });
+    let attachedMount = '/Volumes/MarkLite';
+    const mountMatch = (attachRes.stdout || '').match(/(\/Volumes\/[^\r\n]+)/);
+    if (mountMatch) {
+      attachedMount = mountMatch[1].trim();
+    }
 
     const appleScript = [
       `tell application "Finder"`,
@@ -414,16 +449,16 @@ function buildStyledMacDmg(version, appBundle) {
       `    set current view of container window to icon view`,
       `    set toolbar visible of container window to false`,
       `    set statusbar visible of container window to false`,
-      `    set the bounds of container window to {160, 120, 820, 520}`,
+      `    set the bounds of container window to {160, 120, 820, 550}`,
       `    set viewOptions to the icon view options of container window`,
       `    set arrangement of viewOptions to not arranged`,
-      `    set icon size of viewOptions to 108`,
+      `    set icon size of viewOptions to 80`,
       fs.existsSync(bgSrc)
         ? `    set background picture of viewOptions to file ".background:dmg-background.png"`
         : '',
-      `    set position of item "MarkLite.app" of container window to {180, 148}`,
-      `    set position of item "Applications" of container window to {480, 148}`,
-      `    set position of item "首次打开必看.txt" of container window to {330, 356}`,
+      `    set position of item "MarkLite.app" of container window to {180, 142}`,
+      `    set position of item "Applications" of container window to {480, 142}`,
+      `    set position of item "首次打开必看.txt" of container window to {330, 366}`,
       `    close`,
       `    open`,
       `    update without registering applications`,
@@ -441,9 +476,9 @@ function buildStyledMacDmg(version, appBundle) {
     }
 
     try {
-      runCommandOrThrow('hdiutil', ['detach', mountPoint, '-quiet']);
+      runCommandOrThrow('hdiutil', ['detach', attachedMount, '-quiet']);
     } catch {
-      spawnSync('hdiutil', ['detach', mountPoint, '-force'], { stdio: 'pipe' });
+      spawnSync('hdiutil', ['detach', attachedMount, '-force'], { stdio: 'pipe' });
     }
 
     runCommandOrThrow('hdiutil', [
@@ -458,6 +493,9 @@ function buildStyledMacDmg(version, appBundle) {
       dmgDest,
     ]);
   } catch {
+    if (!fs.existsSync(path.join(stageDir, 'Applications'))) {
+      fs.symlinkSync('/Applications', path.join(stageDir, 'Applications'));
+    }
     runCommandOrThrow('hdiutil', [
       'create',
       '-volname',
@@ -471,7 +509,6 @@ function buildStyledMacDmg(version, appBundle) {
     ]);
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
-    fs.rmSync(mountPoint, { recursive: true, force: true });
     fs.rmSync(rwDmg, { force: true });
   }
 }

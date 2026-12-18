@@ -34,11 +34,14 @@ import type {
   EditorSettings,
   HeadingItem,
   MarkdownDocument,
+  RecentFileEntry,
   ThemeId,
 } from './types/editor';
 import {
   compressImageFile,
   loadAllImageAssetsFromDb,
+  loadBrowserWorkspaceFolders,
+  saveBrowserWorkspaceFolders,
 } from './utils/imageStore';
 import {
   bindBrowserDocWorkspaceRoot,
@@ -62,6 +65,7 @@ import {
   readBrowserWorkspaceRelativeImage,
   readLocalFileContent,
   readLocalImageForDocument,
+  refreshWorkspaceFolder,
   releaseBrowserFileHandle,
   renameLocalMarkdownFile,
   revealLocalFileInFolder,
@@ -92,8 +96,54 @@ const STORAGE_KEYS = {
   theme: 'marklite_theme_v2',
   settings: 'marklite_settings_v2',
   splitPercent: 'marklite_split_ratio_v1',
+  sidebarOpen: 'marklite_sidebar_open_v1',
   sidebarWidth: 'marklite_sidebar_width_v1',
+  workspaceFolders: 'marklite_workspace_folders_v1',
+  recentFiles: 'marklite_recent_files_v1',
 };
+
+function loadInitialRecentFiles(): RecentFileEntry[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.recentFiles);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.filter(
+          (item): item is RecentFileEntry =>
+            item && typeof item.filePath === 'string' && typeof item.title === 'string'
+        );
+      }
+    }
+  } catch {
+    // Fallback empty
+  }
+  return [];
+}
+
+function loadInitialWorkspaceFolders(): WorkspaceFolderState[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.workspaceFolders);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter(
+            (item): item is { id: string; folderName: string; rootPath?: string } =>
+              item && typeof item.id === 'string' && typeof item.folderName === 'string'
+          )
+          .map((item) => ({
+            id: item.id,
+            folderName: item.folderName,
+            rootPath: item.rootPath,
+            entries: [],
+          }));
+      }
+    }
+  } catch {
+    // Fallback empty
+  }
+  return [];
+}
 
 function getDefaultSettings(): EditorSettings {
   const carrier = detectRuntimeCarrier();
@@ -225,7 +275,13 @@ export default function App() {
     return 'pure';
   });
 
-  const [sidebarOpen, setSidebarOpen] = useState<boolean>(false);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.sidebarOpen) === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem(STORAGE_KEYS.sidebarWidth));
@@ -242,7 +298,10 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
   const [settings, setSettings] = useState<EditorSettings>(loadInitialSettings);
-  const [workspaceFolders, setWorkspaceFolders] = useState<WorkspaceFolderState[]>([]);
+  const [recentFiles, setRecentFiles] = useState<RecentFileEntry[]>(loadInitialRecentFiles);
+  const [workspaceFolders, setWorkspaceFolders] = useState<WorkspaceFolderState[]>(
+    () => (isTauriNativeClient() ? loadInitialWorkspaceFolders() : [])
+  );
   const [pendingWindowClose, setPendingWindowClose] = useState<boolean>(false);
   const [externalChangePrompt, setExternalChangePrompt] = useState<{
     docId: string;
@@ -326,7 +385,47 @@ export default function App() {
           );
         }
       });
+      loadBrowserWorkspaceFolders().then(async (records) => {
+        if (records.length === 0) return;
+        const hydrated: WorkspaceFolderState[] = [];
+        for (const rec of records) {
+          const refreshed = await refreshWorkspaceFolder({
+            rootDirHandle: rec.handle,
+          });
+          if (refreshed) {
+            hydrated.push({
+              id: rec.id,
+              folderName: refreshed.folderName || rec.folderName,
+              rootDirHandle: rec.handle,
+              entries: refreshed.entries,
+            });
+          }
+        }
+        if (hydrated.length > 0) {
+          setWorkspaceFolders((prev) => (prev.length > 0 ? prev : hydrated));
+        }
+      });
     } else {
+      // Refresh persisted workspace project trees on native desktop startup
+      const savedFolders = loadInitialWorkspaceFolders();
+      if (savedFolders.length > 0) {
+        Promise.all(
+          savedFolders.map(async (folder) => {
+            if (!folder.rootPath) return folder;
+            const refreshed = await refreshWorkspaceFolder({ rootPath: folder.rootPath });
+            if (!refreshed) return null;
+            return {
+              ...folder,
+              folderName: refreshed.folderName || folder.folderName,
+              entries: refreshed.entries,
+            };
+          })
+        ).then((resolved) => {
+          const valid = resolved.filter((f): f is WorkspaceFolderState => f !== null);
+          setWorkspaceFolders(valid);
+        });
+      }
+
       // Refresh disk-backed clean documents on native desktop startup
       documents.forEach((doc) => {
         if (doc.filePath) {
@@ -406,6 +505,60 @@ export default function App() {
       window.removeEventListener('mouseup', onMouseUp);
     };
   }, [isDraggingSplit]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.sidebarOpen, String(sidebarOpen));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [sidebarOpen]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.recentFiles, JSON.stringify(recentFiles));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [recentFiles]);
+
+  useEffect(() => {
+    try {
+      const meta = workspaceFolders.map((f) => ({
+        id: f.id,
+        folderName: f.folderName,
+        rootPath: f.rootPath,
+      }));
+      localStorage.setItem(STORAGE_KEYS.workspaceFolders, JSON.stringify(meta));
+    } catch {
+      // Ignore storage quota errors
+    }
+    if (!isTauriNativeClient()) {
+      void saveBrowserWorkspaceFolders(
+        workspaceFolders
+          .filter((f) => Boolean(f.rootDirHandle))
+          .map((f) => ({
+            id: f.id,
+            folderName: f.folderName,
+            handle: f.rootDirHandle,
+          }))
+      );
+    }
+  }, [workspaceFolders]);
+
+  const recordRecentFile = useCallback((title: string, filePath?: string) => {
+    if (!filePath) return;
+    setRecentFiles((prev) => {
+      const normNew = filePath.replace(/\\/g, '/').toLowerCase();
+      const filtered = prev.filter(
+        (item) => item.filePath.replace(/\\/g, '/').toLowerCase() !== normNew
+      );
+      return [{ title: title || '无标题', filePath, openedAt: Date.now() }, ...filtered].slice(
+        0,
+        15
+      );
+    });
+  }, []);
 
   useEffect(() => {
     try {
@@ -1025,6 +1178,7 @@ export default function App() {
           const savedPath = result.path ?? targetDoc.filePath;
           if (savedPath) {
             diskBaselineRef.current.set(targetDoc.id, savedContent);
+            recordRecentFile(savedTitle, savedPath);
           }
           setDocuments((prev) =>
             prev.map((d) =>
@@ -1053,6 +1207,7 @@ export default function App() {
       activeDoc.id,
       documents,
       imageAssets,
+      recordRecentFile,
       settings.customImageDir,
       settings.defaultDocDir,
       settings.saveMode,
@@ -1167,6 +1322,7 @@ export default function App() {
         const savedContent = result.content ?? targetDoc.content;
         if (savedPath) {
           diskBaselineRef.current.set(targetDoc.id, savedContent);
+          recordRecentFile(savedTitle, savedPath);
         }
 
         setDocuments((prev) =>
@@ -1197,6 +1353,7 @@ export default function App() {
       activeDoc.id,
       documents,
       imageAssets,
+      recordRecentFile,
       settings.customImageDir,
       showToast,
       triggerDownload,
@@ -1232,6 +1389,11 @@ export default function App() {
       files: Array<OpenedLocalFile & { pin?: boolean }>
     ): MarkdownDocument | null => {
       if (files.length === 0) return null;
+      for (const payload of files) {
+        if (payload.path) {
+          recordRecentFile(payload.name || '无标题', payload.path);
+        }
+      }
       let lastOpenedDoc: MarkdownDocument | null = null;
       setDocuments((prev) => {
         const nextDocs = [...prev];
@@ -1299,7 +1461,7 @@ export default function App() {
       });
       return lastOpenedDoc;
     },
-    []
+    [recordRecentFile]
   );
 
   const openDocumentPayload = useCallback(
@@ -1437,6 +1599,101 @@ export default function App() {
       }
     },
     [handleCopyRichText, handleExportHtml, openDocumentPayload, showToast]
+  );
+
+  const handleOpenRecentFile = useCallback(
+    async (
+      entry: RecentFileEntry,
+      options?: {
+        pin?: boolean;
+        action?: 'export-html' | 'print-pdf' | 'copy-rich';
+      }
+    ) => {
+      const normEntry = entry.filePath.replace(/\\/g, '/').toLowerCase();
+      const existing = documents.find(
+        (d) => d.filePath && d.filePath.replace(/\\/g, '/').toLowerCase() === normEntry
+      );
+      if (existing) {
+        setActiveDocId(existing.id);
+        if (options?.pin && !existing.isPinned) {
+          handleTogglePinDoc(existing.id);
+        }
+        if (options?.action === 'export-html') {
+          await handleExportHtml(existing);
+        } else if (options?.action === 'copy-rich') {
+          await handleCopyRichText(existing);
+        } else if (options?.action === 'print-pdf') {
+          window.setTimeout(() => window.print(), 100);
+        }
+        return;
+      }
+
+      if (!isTauriNativeClient()) {
+        // Also try locating matching file entry inside currently authorized workspaceFolders
+        const findEntry = (items: WorkspaceTreeEntry[]): WorkspaceTreeEntry | null => {
+          for (const it of items) {
+            if (it.isDir && it.children) {
+              const found = findEntry(it.children);
+              if (found) return found;
+            } else if (!it.isDir) {
+              const p = (it.fullPath || it.relativePath).replace(/\\/g, '/').toLowerCase();
+              if (p === normEntry) return it;
+            }
+          }
+          return null;
+        };
+        for (const folder of workspaceFolders) {
+          const hit = findEntry(folder.entries);
+          if (hit) {
+            await handleOpenWorkspaceEntry(hit, options);
+            return;
+          }
+        }
+        showToast('网页模式下请从菜单「打开文件」或所属项目文件夹重新授权访问');
+        return;
+      }
+
+      const content = await readLocalFileContent(entry.filePath);
+      if (content === null) {
+        showToast(`未找到文件：${entry.filePath}`);
+        return;
+      }
+      const doc = openDocumentPayload({
+        path: entry.filePath,
+        name: entry.title,
+        content,
+        pin: options?.pin,
+      });
+      if (options?.action === 'export-html') {
+        await handleExportHtml({
+          id: doc?.id || 'temp',
+          title: entry.title,
+          content,
+          filePath: entry.filePath,
+          updatedAt: Date.now(),
+        });
+      } else if (options?.action === 'copy-rich') {
+        await handleCopyRichText({
+          id: doc?.id || 'temp',
+          title: entry.title,
+          content,
+          filePath: entry.filePath,
+          updatedAt: Date.now(),
+        });
+      } else if (options?.action === 'print-pdf') {
+        window.setTimeout(() => window.print(), 100);
+      }
+    },
+    [
+      documents,
+      handleCopyRichText,
+      handleExportHtml,
+      handleOpenWorkspaceEntry,
+      handleTogglePinDoc,
+      openDocumentPayload,
+      showToast,
+      workspaceFolders,
+    ]
   );
 
   const handleOpenRelativeDoc = useCallback(
@@ -1971,6 +2228,11 @@ export default function App() {
             onCopyRichText={(doc) => {
               void handleCopyRichText(doc);
             }}
+            recentFiles={recentFiles}
+            onOpenRecentFile={(entry, options) => {
+              void handleOpenRecentFile(entry, options);
+            }}
+            onClearRecentFiles={() => setRecentFiles([])}
             workspaceFolders={workspaceFolders}
             onPickWorkspaceFolder={() => {
               void handlePickWorkspaceFolder();

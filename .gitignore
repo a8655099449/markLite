@@ -9,5 +9,7 @@ coverage/
 release/
 src-tauri/target/
 public/assets/aistudio/
+__pycache__/
+*.pyc
 
 

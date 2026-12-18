@@ -36,6 +36,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
+echo "==> 正在清理已挂载的旧版 MarkLite 镜像..."
+for vol in /Volumes/MarkLite*; do
+  if [ -d "$vol" ]; then
+    hdiutil detach "$vol" -quiet >/dev/null 2>&1 || hdiutil detach "$vol" -force >/dev/null 2>&1 || true
+  fi
+done
+
 echo "==> 正在下载安装包：$DMG_URL"
 curl -fL --progress-bar "$DMG_URL" -o "$DMG_PATH"
 

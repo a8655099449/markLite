@@ -1150,6 +1150,43 @@ export async function pickWorkspaceMarkdownFolder(): Promise<{
   }
 }
 
+export async function refreshWorkspaceFolder(params: {
+  rootPath?: string;
+  rootDirHandle?: unknown;
+}): Promise<{ folderName: string; entries: WorkspaceTreeEntry[] } | null> {
+  const invoke = getTauriInvoke();
+  if (invoke && params.rootPath) {
+    try {
+      const res = await invoke<{
+        folderName: string;
+        rootPath: string;
+        entries: WorkspaceTreeEntry[];
+      }>('refresh_workspace_markdown_dir', { dirPath: params.rootPath });
+      return { folderName: res.folderName, entries: res.entries };
+    } catch {
+      return null;
+    }
+  }
+
+  const dirHandle = params.rootDirHandle as
+    | (BrowserDirectoryHandleLike & DirEntryHandleLike)
+    | undefined;
+  if (dirHandle && typeof dirHandle.values === 'function') {
+    try {
+      if (dirHandle.queryPermission) {
+        const perm = await dirHandle.queryPermission({ mode: 'readwrite' });
+        if (perm !== 'granted') return null;
+      }
+      const entries = await scanBrowserDir(dirHandle, dirHandle, '', 0);
+      return { folderName: dirHandle.name || '工作区', entries };
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
 export async function createWorkspaceMarkdownFile(params: {
   rootPath?: string;
   rootDirHandle?: unknown;

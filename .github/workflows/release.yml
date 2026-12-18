@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: '发布的版本号标签（例如 v0.2.3）'
+        description: '发布的版本号标签（例如 v0.2.4）'
         required: true
-        default: 'v0.2.3'
+        default: 'v0.2.4'
       platforms:
         description: '构建平台（Windows + macOS 双端或单端）'
         required: true
@@ -81,6 +81,14 @@ jobs:
 
       - name: Install frontend dependencies
         run: npm install --legacy-peer-deps
+
+      - name: Install dmgbuild for headless styled macOS DMG
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          python3 -m venv /tmp/dmgvenv
+          /tmp/dmgvenv/bin/pip install --quiet --upgrade pip dmgbuild
+          echo "/tmp/dmgvenv/bin" >> "$GITHUB_PATH"
 
       - name: Build Desktop Packages (${{ matrix.platform }} Lite)
         shell: bash

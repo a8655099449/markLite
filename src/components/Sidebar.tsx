@@ -8,7 +8,7 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react';
-import type { MarkdownDocument } from '../types/editor';
+import type { MarkdownDocument, RecentFileEntry } from '../types/editor';
 import {
   hasBrowserDirectoryPicker,
   isTauriNativeClient,
@@ -41,6 +41,15 @@ interface SidebarProps {
   onExportHtml: (doc: MarkdownDocument) => void;
   onPrintPdf: (docId: string) => void;
   onCopyRichText: (doc: MarkdownDocument) => void;
+  recentFiles: RecentFileEntry[];
+  onOpenRecentFile: (
+    entry: RecentFileEntry,
+    options?: {
+      pin?: boolean;
+      action?: 'export-html' | 'print-pdf' | 'copy-rich';
+    }
+  ) => void;
+  onClearRecentFiles: () => void;
   workspaceFolders: WorkspaceFolderState[];
   onPickWorkspaceFolder: () => void;
   onRequestRemoveWorkspaceFolder: (folderId: string) => void;
@@ -64,6 +73,13 @@ type FileContextState =
   | {
       kind: 'workspace';
       entry: WorkspaceTreeEntry;
+      matchedDoc?: MarkdownDocument;
+      x: number;
+      y: number;
+    }
+  | {
+      kind: 'recent';
+      entry: RecentFileEntry;
       matchedDoc?: MarkdownDocument;
       x: number;
       y: number;
@@ -180,6 +196,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onExportHtml,
   onPrintPdf,
   onCopyRichText,
+  recentFiles,
+  onOpenRecentFile,
+  onClearRecentFiles,
   workspaceFolders,
   onPickWorkspaceFolder,
   onRequestRemoveWorkspaceFolder,
@@ -187,6 +206,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenWorkspaceEntry,
 }) => {
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
+  const [recentExpanded, setRecentExpanded] = useState(false);
   const [fileContext, setFileContext] = useState<FileContextState | null>(null);
   const [folderContext, setFolderContext] = useState<FolderContextState | null>(null);
   const [creatingInFolderId, setCreatingInFolderId] = useState<string | null>(null);
@@ -241,12 +261,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const pinnedDocs = documents.filter((d) => d.isPinned);
 
-  const findDocForEntry = (entry: WorkspaceTreeEntry): MarkdownDocument | undefined => {
-    const entryNorm = (entry.fullPath || entry.relativePath).replace(/\\/g, '/').toLowerCase();
+  const findDocByPath = (filePath: string): MarkdownDocument | undefined => {
+    const norm = filePath.replace(/\\/g, '/').toLowerCase();
     return documents.find(
-      (d) => d.filePath && d.filePath.replace(/\\/g, '/').toLowerCase() === entryNorm
+      (d) => d.filePath && d.filePath.replace(/\\/g, '/').toLowerCase() === norm
     );
   };
+
+  const findDocForEntry = (entry: WorkspaceTreeEntry): MarkdownDocument | undefined =>
+    findDocByPath(entry.fullPath || entry.relativePath);
 
   const beginCreateFileInFolder = (folderId: string) => {
     setCollapsedFolders((prev) => ({ ...prev, [folderId]: false }));
@@ -397,24 +420,108 @@ export const Sidebar: React.FC<SidebarProps> = ({
               )}
             </div>
 
-            {workspaceFolders.length === 0 ? (
-              supportsFolderPicker ? (
+            <div className="space-y-1">
+              {/* Built-in Permanent Virtual Folder: 最近使用的文件夹 (collapsed by default) */}
+              <div className="space-y-0.5">
+                <div className="group flex items-center justify-between gap-1 px-2 py-1 rounded-md hover:bg-hover/60">
+                  <button
+                    type="button"
+                    onClick={() => setRecentExpanded((prev) => !prev)}
+                    className="flex-1 min-w-0 flex items-center gap-1.5 text-left text-xs font-medium text-ink-secondary hover:text-ink cursor-pointer"
+                  >
+                    {recentExpanded ? (
+                      <FolderOpen
+                        className="w-3.5 h-3.5 shrink-0 text-ink-muted"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Folder
+                        className="w-3.5 h-3.5 shrink-0 text-ink-muted"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="truncate">最近使用的文件夹</span>
+                  </button>
+
+                  {recentFiles.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onClearRecentFiles();
+                      }}
+                      title="清空最近记录"
+                      aria-label="清空最近使用的文档记录"
+                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 px-1 py-0.5 rounded text-[10px] text-ink-muted hover:text-ink hover:bg-hover cursor-pointer shrink-0 transition-opacity"
+                    >
+                      清空
+                    </button>
+                  )}
+                </div>
+
+                {recentExpanded &&
+                  (recentFiles.length === 0 ? (
+                    <p className="pl-6 pr-2 py-1 text-[11px] text-ink-muted">
+                      暂无最近打开的文档
+                    </p>
+                  ) : (
+                    <ul className="space-y-0.5">
+                      {recentFiles.map((entry) => {
+                        const normActive = activeDocFilePath?.replace(/\\/g, '/').toLowerCase();
+                        const normEntry = entry.filePath.replace(/\\/g, '/').toLowerCase();
+                        const isCurrent = Boolean(normActive && normEntry === normActive);
+                        return (
+                          <li key={entry.filePath}>
+                            <button
+                              type="button"
+                              onClick={() => onOpenRecentFile(entry)}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setFolderContext(null);
+                                const pos = clampMenuPos(e.clientX, e.clientY, 325);
+                                setFileContext({
+                                  kind: 'recent',
+                                  entry,
+                                  matchedDoc: findDocByPath(entry.filePath),
+                                  ...pos,
+                                });
+                              }}
+                              title={entry.filePath}
+                              style={{ paddingLeft: '16px' }}
+                              className={`w-full pr-2 py-1 rounded-md text-left text-xs flex items-center gap-1.5 cursor-pointer transition-colors ${
+                                isCurrent
+                                  ? 'bg-subtle text-ink font-medium'
+                                  : 'text-ink-secondary hover:text-ink hover:bg-hover/70'
+                              }`}
+                            >
+                              <FileText
+                                className={`w-3.5 h-3.5 shrink-0 ${
+                                  isCurrent ? 'text-accent' : 'text-ink-muted/80'
+                                }`}
+                                aria-hidden="true"
+                              />
+                              <span className="truncate">{entry.title || '无标题'}</span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ))}
+              </div>
+
+              {workspaceFolders.length === 0 && supportsFolderPicker && (
                 <button
                   type="button"
                   onClick={onPickWorkspaceFolder}
                   className="w-full px-2 py-1.5 rounded-md text-left text-xs text-ink-muted hover:text-ink hover:bg-hover/70 flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
-                  <Folder className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>打开文件夹...</span>
                 </button>
-              ) : (
-                <p className="px-2 py-1 text-[11px] text-ink-muted/70">
-                  请从左上角菜单打开文件
-                </p>
-              )
-            ) : (
-              <div className="space-y-1">
-                {workspaceFolders.map((folder) => {
+              )}
+
+              {workspaceFolders.map((folder) => {
                   const isExpanded = !collapsedFolders[folder.id];
                   return (
                     <div key={folder.id} className="space-y-0.5">
@@ -518,8 +625,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </div>
                   );
                 })}
-              </div>
-            )}
+            </div>
           </div>
         </div>
 
@@ -536,12 +642,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
             doc?.filePath ||
             (fileContext.kind === 'workspace'
               ? fileContext.entry.fullPath || fileContext.entry.relativePath
-              : undefined);
+              : fileContext.kind === 'recent'
+                ? fileContext.entry.filePath
+                : undefined);
           const title =
             doc?.title ||
             (fileContext.kind === 'workspace'
               ? fileContext.entry.name.replace(/\.(md|markdown|txt)$/i, '')
-              : '无标题');
+              : fileContext.kind === 'recent'
+                ? fileContext.entry.title || '无标题'
+                : '无标题');
 
           return (
             <DocContextMenu
@@ -560,6 +670,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   onTogglePinDoc(doc.id);
                 } else if (fileContext.kind === 'workspace') {
                   onOpenWorkspaceEntry(fileContext.entry, { pin: true });
+                } else if (fileContext.kind === 'recent') {
+                  onOpenRecentFile(fileContext.entry, { pin: true });
                 }
               }}
               onRename={
@@ -580,6 +692,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   onExportHtml(doc);
                 } else if (fileContext.kind === 'workspace') {
                   onOpenWorkspaceEntry(fileContext.entry, { action: 'export-html' });
+                } else if (fileContext.kind === 'recent') {
+                  onOpenRecentFile(fileContext.entry, { action: 'export-html' });
                 }
               }}
               onPrintPdf={() => {
@@ -587,6 +701,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   onPrintPdf(doc.id);
                 } else if (fileContext.kind === 'workspace') {
                   onOpenWorkspaceEntry(fileContext.entry, { action: 'print-pdf' });
+                } else if (fileContext.kind === 'recent') {
+                  onOpenRecentFile(fileContext.entry, { action: 'print-pdf' });
                 }
               }}
               onCopyRichText={() => {
@@ -594,6 +710,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   onCopyRichText(doc);
                 } else if (fileContext.kind === 'workspace') {
                   onOpenWorkspaceEntry(fileContext.entry, { action: 'copy-rich' });
+                } else if (fileContext.kind === 'recent') {
+                  onOpenRecentFile(fileContext.entry, { action: 'copy-rich' });
                 }
               }}
               onCloseTab={doc ? () => onCloseDoc(doc.id) : undefined}

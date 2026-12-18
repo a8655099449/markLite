@@ -3,6 +3,7 @@ const STORE_NAME = 'images';
 const HANDLE_STORE_NAME = 'dir_handles';
 const BROWSER_IMAGE_DIR_KEY = 'custom_image_dir_handle';
 const BROWSER_DEFAULT_DOC_DIR_KEY = 'default_doc_dir_handle';
+const BROWSER_WORKSPACE_FOLDERS_KEY = 'workspace_folders_handles';
 const DB_VERSION = 2;
 
 function openAssetDb(): Promise<IDBDatabase> {
@@ -133,6 +134,23 @@ export function loadBrowserDefaultDocDirHandle(): Promise<unknown | null> {
 
 export function clearBrowserDefaultDocDirHandle(): Promise<void> {
   return clearDirHandleByKey(BROWSER_DEFAULT_DOC_DIR_KEY);
+}
+
+export interface StoredBrowserFolderRecord {
+  id: string;
+  folderName: string;
+  handle: unknown;
+}
+
+export function saveBrowserWorkspaceFolders(
+  folders: StoredBrowserFolderRecord[]
+): Promise<void> {
+  return saveDirHandleByKey(BROWSER_WORKSPACE_FOLDERS_KEY, folders);
+}
+
+export async function loadBrowserWorkspaceFolders(): Promise<StoredBrowserFolderRecord[]> {
+  const res = await loadDirHandleByKey(BROWSER_WORKSPACE_FOLDERS_KEY);
+  return Array.isArray(res) ? (res as StoredBrowserFolderRecord[]) : [];
 }
 
 export interface CompressedImageResult {
