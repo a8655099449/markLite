@@ -362,8 +362,23 @@ function buildStyledMacDmg(version, appBundle) {
   runCommandOrThrow('ditto', [appBundle, stagedApp]);
 
   const bgSrc = path.join(ROOT_DIR, 'src-tauri', 'icons', 'dmg-background.png');
+  const bgSrc2x = path.join(ROOT_DIR, 'src-tauri', 'icons', 'dmg-background@2x.png');
+  const bgTiff = path.join(dmgDir, 'dmg-background.tiff');
   const guideTxtPath = path.join(stageDir, '首次打开必看.txt');
   const dmgSettingsPath = path.join(ROOT_DIR, 'scripts', 'dmgsettings.py');
+  fs.rmSync(bgTiff, { force: true });
+
+  // Combine 72 DPI (1x) + 144 DPI (2x) into Retina multi-rep TIFF when macOS tiffutil is present
+  let resolvedBgPath = fs.existsSync(bgSrc) ? bgSrc : '';
+  if (fs.existsSync(bgSrc) && fs.existsSync(bgSrc2x)) {
+    const tiffRes = spawnSync('tiffutil', ['-cathidpicheck', bgSrc, bgSrc2x, '-out', bgTiff], {
+      cwd: ROOT_DIR,
+      stdio: 'pipe',
+    });
+    if (tiffRes.status === 0 && fs.existsSync(bgTiff)) {
+      resolvedBgPath = bgTiff;
+    }
+  }
 
   fs.writeFileSync(
     guideTxtPath,
@@ -394,7 +409,7 @@ function buildStyledMacDmg(version, appBundle) {
           ['-s', dmgSettingsPath, 'MarkLite', dmgDest],
           {
             MARKLITE_APP_PATH: stagedApp,
-            MARKLITE_DMG_BG: fs.existsSync(bgSrc) ? bgSrc : '',
+            MARKLITE_DMG_BG: resolvedBgPath,
             MARKLITE_GUIDE_TXT: guideTxtPath,
           }
         );
@@ -449,16 +464,16 @@ function buildStyledMacDmg(version, appBundle) {
       `    set current view of container window to icon view`,
       `    set toolbar visible of container window to false`,
       `    set statusbar visible of container window to false`,
-      `    set the bounds of container window to {160, 120, 820, 550}`,
+      `    set the bounds of container window to {160, 120, 880, 624}`,
       `    set viewOptions to the icon view options of container window`,
       `    set arrangement of viewOptions to not arranged`,
       `    set icon size of viewOptions to 80`,
       fs.existsSync(bgSrc)
         ? `    set background picture of viewOptions to file ".background:dmg-background.png"`
         : '',
-      `    set position of item "MarkLite.app" of container window to {180, 142}`,
-      `    set position of item "Applications" of container window to {480, 142}`,
-      `    set position of item "首次打开必看.txt" of container window to {330, 366}`,
+      `    set position of item "MarkLite.app" of container window to {195, 168}`,
+      `    set position of item "Applications" of container window to {525, 168}`,
+      `    set position of item "首次打开必看.txt" of container window to {360, 326}`,
       `    close`,
       `    open`,
       `    update without registering applications`,
@@ -510,6 +525,7 @@ function buildStyledMacDmg(version, appBundle) {
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
     fs.rmSync(rwDmg, { force: true });
+    fs.rmSync(bgTiff, { force: true });
   }
 }
 

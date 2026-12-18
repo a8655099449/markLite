@@ -23,7 +23,7 @@ show_pathbar = False
 show_sidebar = False
 sidebar_width = 180
 
-window_rect = ((160, 140), (660, 430))
+window_rect = ((160, 120), (720, 504))
 default_view = "icon-view"
 arrange_by = None
 grid_offset = (0, 0)
@@ -34,8 +34,8 @@ text_size = 12
 icon_size = 80
 
 icon_locations = {
-    "MarkLite.app": (180, 142),
-    "Applications": (480, 142),
+    "MarkLite.app": (195, 168),
+    "Applications": (525, 168),
 }
 if guide_path and os.path.exists(guide_path):
-    icon_locations[os.path.basename(guide_path)] = (330, 366)
+    icon_locations[os.path.basename(guide_path)] = (360, 326)
