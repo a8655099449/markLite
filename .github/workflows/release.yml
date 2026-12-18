@@ -189,30 +189,14 @@ jobs:
             ls -lh
           fi
 
-      - name: Compose release notes body
+      - name: Compose release notes body from version doc
         env:
           TAG_NAME: ${{ needs.prepare.outputs.tag }}
           PREV_TAG: ${{ needs.prepare.outputs.previous_tag }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
         run: |
-          NOTES_FILE="docs/releases/${TAG_NAME}.md"
-          if [ -f "$NOTES_FILE" ]; then
-            cat "$NOTES_FILE" > release-body.md
-          else
-            echo "### 本次更新内容（${TAG_NAME}）" > release-body.md
-            echo "" >> release-body.md
-            if [ -n "$PREV_TAG" ]; then
-              COMMITS=$(git log "${PREV_TAG}..HEAD" --no-merges --pretty=format:"- %s (%h)" | grep -v '\[skip ci\]' || true)
-            else
-              COMMITS=$(git log -n 15 --no-merges --pretty=format:"- %s (%h)" | grep -v '\[skip ci\]' || true)
-            fi
-            if [ -n "$COMMITS" ]; then
-              printf '%s\n' "$COMMITS" >> release-body.md
-            else
-              echo "- 常规构建与体验优化，详见仓库 [CHANGELOG.md](https://github.com/${REPO}/blob/main/CHANGELOG.md)。" >> release-body.md
-            fi
-          fi
+          node scripts/bump-version.mjs --finalize-doc="${TAG_NAME}" --prev-tag="${PREV_TAG}" --output-body="release-body.md"
 
           cat << EOF >> release-body.md
 
@@ -246,16 +230,20 @@ jobs:
           body_path: release-body.md
           files: collected-releases/*
 
-      - name: Sync released version back to main branch ([skip ci])
+      - name: Archive release doc & advance workspace to next version ([skip ci])
         if: steps.check_files.outputs.count != '0' && github.ref == 'refs/heads/main'
+        env:
+          RELEASED_TAG: ${{ needs.prepare.outputs.tag }}
+          PREV_TAG: ${{ needs.prepare.outputs.previous_tag }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git fetch origin main
           git checkout -B main origin/main
-          node scripts/bump-version.mjs --override="${{ needs.prepare.outputs.version }}" --write
-          if ! git diff --quiet; then
-            git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src/constants/version.ts
-            git commit -m "chore(release): 同步版本号至 ${{ needs.prepare.outputs.tag }} [skip ci]"
+          node scripts/bump-version.mjs --advance-after-release="${RELEASED_TAG}" --prev-tag="${PREV_TAG}" --github-output
+          NEXT_TAG=$(node -e "const pkg = JSON.parse(require('fs').readFileSync('package.json','utf8')); console.log('v' + pkg.version)")
+          git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src/constants/version.ts docs/releases/ CHANGELOG.md 2>/dev/null || true
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): 归档 ${RELEASED_TAG} 更新记录并开启下一版本 ${NEXT_TAG} [skip ci]"
             git push origin HEAD:main || true
           fi

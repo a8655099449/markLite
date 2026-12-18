@@ -1,23 +1,35 @@
 #!/usr/bin/env node
 /**
- * Tauri Lite 桌面端自动版本号递增与多文件同步工具（逢 10 进 1 机制）
+ * Tauri Lite 桌面端自动版本号递增、多文件同步与版本文档溯源工具（逢 10 进 1 机制）
  *
- * 规则：
+ * 版本递增规则（逢 10 进 1）：
  *   - 0.1.0 -> 0.1.1
  *   - 0.1.9 -> 0.2.0
  *   - 0.9.9 -> 1.0.0
  *   - 1.9.9 -> 2.0.0
  *
- * 用法：
- *   node scripts/bump-version.mjs --from-git-tags --write
+ * 版本文档溯源闭环：
+ *   1. 开发阶段：当前开发版本号已提前写入 package.json / version.ts，且 docs/releases/vX.Y.Z.md 已预生成；
+ *      每次 AI 修改完代码后，直接往 docs/releases/vX.Y.Z.md 追加改动说明。
+ *   2. 发布阶段（CI）：读取 docs/releases/vX.Y.Z.md 生成 Release 说明（若仍为空模板则自动按 git log 补全）；
+ *   3. 发布后自动滚动（--advance-after-release=vX.Y.Z）：
+ *      - 冻结归档 docs/releases/vX.Y.Z.md 并幂等写入 CHANGELOG.md；
+ *      - 按逢 10 进 1 计算下一开发版本（如 v0.4.2），同步 4 处版本号文件并预生成 docs/releases/v0.4.2.md。
+ *
+ * 常用命令：
  *   node scripts/bump-version.mjs --from-git-tags --dry-run --github-output
- *   node scripts/bump-version.mjs --override v1.0.0 --write
+ *   node scripts/bump-version.mjs --override=0.4.1 --write
+ *   node scripts/bump-version.mjs --finalize-doc=v0.4.1 --prev-tag=v0.4.0 --output-body=release-body.md
+ *   node scripts/bump-version.mjs --advance-after-release=v0.4.1 --prev-tag=v0.4.0
  */
 
 import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+export const PENDING_DOC_MARKER = '<!-- PENDING_RELEASE_NOTES';
+const PLACEHOLDER_BULLET_RE = /^-\s*待补充本次版本更新说明\s*$/;
 
 export function parseSemverTriplet(raw) {
   const cleaned = String(raw || '').trim().replace(/^[vV]/, '');
@@ -58,6 +70,14 @@ export function bumpVersionBase10(currentVersion) {
   return `${major}.${minor}.${patch}`;
 }
 
+export function normalizeTag(raw) {
+  const parsed = parseSemverTriplet(raw);
+  if (!parsed) {
+    throw new Error(`非法版本标签格式（需为 vX.Y.Z 或 X.Y.Z）：${raw}`);
+  }
+  return `v${parsed.major}.${parsed.minor}.${parsed.patch}`;
+}
+
 /**
  * 从一组 git tags 中找出最高的语义化版本 tag（仅匹配 vX.Y.Z）。
  */
@@ -93,6 +113,26 @@ export function listGitTags(cwd = process.cwd()) {
   }
 }
 
+export function collectGitCommitsSince(cwd, prevTag) {
+  try {
+    const range = prevTag ? `${prevTag}..HEAD` : '-n 15';
+    const cmd = prevTag
+      ? `git log "${range}" --no-merges --pretty=format:"- %s (%h)"`
+      : `git log -n 15 --no-merges --pretty=format:"- %s (%h)"`;
+    const out = execSync(cmd, {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return out
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.includes('[skip ci]'));
+  } catch {
+    return [];
+  }
+}
+
 export function readPackageVersion(rootDir) {
   const pkgPath = path.join(rootDir, 'package.json');
   if (!fs.existsSync(pkgPath)) return '0.1.0';
@@ -102,7 +142,7 @@ export function readPackageVersion(rootDir) {
 
 /**
  * 计算目标发布版本：
- *  1. 指定 overrideTag 时直接使用（格式化为 X.Y.Z / vX.Y.Z）
+ *  1. 指定 override 时直接使用（格式化为 X.Y.Z / vX.Y.Z）
  *  2. 启用 fromGitTags 时：若仓库已有 v* tag，则取最高 tag 逢 10 进 1；若尚无任何 tag，则使用 package.json 版本作为首个 Release
  *  3. 否则直接对 package.json 版本执行逢 10 进 1
  */
@@ -176,10 +216,7 @@ export function syncVersionToFiles(rootDir, version) {
   const pkgPath = path.join(rootDir, 'package.json');
   if (fs.existsSync(pkgPath)) {
     const raw = fs.readFileSync(pkgPath, 'utf8');
-    const replaced = raw.replace(
-      /("version"\s*:\s*)"[^"]+"/,
-      `$1"${version}"`
-    );
+    const replaced = raw.replace(/("version"\s*:\s*)"[^"]+"/, `$1"${version}"`);
     if (replaced !== raw) {
       fs.writeFileSync(pkgPath, replaced, 'utf8');
       updated.push('package.json');
@@ -229,13 +266,192 @@ export function syncVersionToFiles(rootDir, version) {
   return updated;
 }
 
+export function buildPendingReleaseDocTemplate(tag) {
+  const normalized = normalizeTag(tag);
+  return [
+    '### 本次更新内容',
+    '',
+    `${PENDING_DOC_MARKER}: ${normalized} 开发中；AI 每次修改完代码后，请直接替换下方占位项，逐条追加中文改动说明 -->`,
+    '- 待补充本次版本更新说明',
+    '',
+  ].join('\n');
+}
+
+/**
+ * 清理 HTML 注释与默认占位项，提取文档中真实的更新内容行。
+ */
+export function extractEffectiveReleaseBody(rawContent) {
+  const withoutComments = String(rawContent || '').replace(/<!--[\s\S]*?-->/g, '');
+  const lines = withoutComments
+    .split(/\r?\n/)
+    .filter((line) => !PLACEHOLDER_BULLET_RE.test(line.trim()));
+
+  const meaningfulLines = lines.filter((line) => {
+    const trimmed = line.trim();
+    return trimmed && !/^#{1,6}\s+/.test(trimmed);
+  });
+
+  if (meaningfulLines.length === 0) {
+    return null;
+  }
+
+  const normalized = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return `${normalized}\n`;
+}
+
+/**
+ * 若 docs/releases/<tag>.md 尚不存在，则预创建待补充模板供 AI 持续记录。
+ */
+export function ensureReleaseDoc(rootDir, tag) {
+  const normalized = normalizeTag(tag);
+  const relPath = path.join('docs', 'releases', `${normalized}.md`);
+  const fullPath = path.join(rootDir, relPath);
+  if (fs.existsSync(fullPath)) {
+    return { path: relPath, created: false };
+  }
+  fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+  fs.writeFileSync(fullPath, buildPendingReleaseDocTemplate(normalized), 'utf8');
+  return { path: relPath, created: true };
+}
+
+/**
+ * 归档定稿当前发布版本的更新文档：
+ *  - 若 docs/releases/<tag>.md 已有 AI/人工编写的真实改动，清理占位注释后保留；
+ *  - 若不存在或仅剩空白占位模板，则自动根据 git 提交记录回填并落盘，确保每个发布版本 100% 有档可溯源。
+ */
+export function finalizeReleaseDoc(
+  rootDir,
+  tag,
+  { prevTag = '', fallbackCommits = null, writeToDisk = true } = {}
+) {
+  const normalized = normalizeTag(tag);
+  const relPath = path.join('docs', 'releases', `${normalized}.md`);
+  const fullPath = path.join(rootDir, relPath);
+
+  let finalBody = null;
+  let source = 'existing-doc';
+
+  if (fs.existsSync(fullPath)) {
+    const raw = fs.readFileSync(fullPath, 'utf8');
+    finalBody = extractEffectiveReleaseBody(raw);
+  }
+
+  if (!finalBody) {
+    source = 'git-log-fallback';
+    const commits = Array.isArray(fallbackCommits)
+      ? fallbackCommits
+      : collectGitCommitsSince(rootDir, prevTag);
+    const bulletLines =
+      commits.length > 0
+        ? commits
+        : ['- 常规构建与体验优化，详见提交记录。'];
+    finalBody = ['### 本次更新内容', '', ...bulletLines, ''].join('\n');
+  }
+
+  if (writeToDisk) {
+    fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+    fs.writeFileSync(fullPath, finalBody, 'utf8');
+  }
+
+  return {
+    tag: normalized,
+    path: relPath,
+    source,
+    content: finalBody,
+  };
+}
+
+/**
+ * 将已发布版本的更新记录幂等追加到 CHANGELOG.md 顶部（若文件存在且尚未包含该版本）。
+ */
+export function prependChangelogEntry(rootDir, tag, releaseBody, dateStr) {
+  const changelogPath = path.join(rootDir, 'CHANGELOG.md');
+  if (!fs.existsSync(changelogPath)) {
+    return { updated: false, reason: 'missing' };
+  }
+
+  const normalized = normalizeTag(tag);
+  const existing = fs.readFileSync(changelogPath, 'utf8');
+  const headingRe = new RegExp(`^##\\s+${normalized.replace(/\./g, '\\.')}\\b`, 'm');
+  if (headingRe.test(existing)) {
+    return { updated: false, reason: 'already-exists' };
+  }
+
+  const today = dateStr || new Date().toISOString().slice(0, 10);
+  const cleanedBody = String(releaseBody || '')
+    .replace(/^###\s+本次更新内容\s*$/m, '### 新增与优化')
+    .trim();
+
+  const section = `## ${normalized} (${today})\n\n${cleanedBody}\n\n`;
+
+  const firstReleaseIdx = existing.search(/^##\s+v?\d+\.\d+\.\d+/m);
+  let nextContent;
+  if (firstReleaseIdx >= 0) {
+    nextContent =
+      existing.slice(0, firstReleaseIdx) + section + existing.slice(firstReleaseIdx);
+  } else {
+    nextContent = `${existing.trimEnd()}\n\n${section}`;
+  }
+
+  fs.writeFileSync(changelogPath, nextContent, 'utf8');
+  return { updated: true, reason: 'prepended' };
+}
+
+/**
+ * 发布完成后的完整版本滚动闭环：
+ *  1. 定稿归档当前已发布版本的 docs/releases/<releasedTag>.md；
+ *  2. 将该版本记录幂等同步至 CHANGELOG.md；
+ *  3. 按逢 10 进 1 计算下一个开发版本，同步 4 处版本号文件；
+ *  4. 预生成下一开发版本的 docs/releases/<nextTag>.md 供后续 AI 直接记录改动。
+ */
+export function advanceWorkspaceAfterRelease(
+  rootDir,
+  releasedTag,
+  { prevTag = '', fallbackCommits = null, dateStr } = {}
+) {
+  const normalizedReleased = normalizeTag(releasedTag);
+  const archived = finalizeReleaseDoc(rootDir, normalizedReleased, {
+    prevTag,
+    fallbackCommits,
+    writeToDisk: true,
+  });
+  const changelog = prependChangelogEntry(
+    rootDir,
+    normalizedReleased,
+    archived.content,
+    dateStr
+  );
+
+  const nextVersion = bumpVersionBase10(normalizedReleased);
+  const nextTag = `v${nextVersion}`;
+  const updatedVersionFiles = syncVersionToFiles(rootDir, nextVersion);
+  const nextDoc = ensureReleaseDoc(rootDir, nextTag);
+
+  return {
+    releasedTag: normalizedReleased,
+    archivedDoc: archived.path,
+    archivedSource: archived.source,
+    changelogUpdated: changelog.updated,
+    nextVersion,
+    nextTag,
+    updatedVersionFiles,
+    nextDoc: nextDoc.path,
+    nextDocCreated: nextDoc.created,
+  };
+}
+
 function main() {
   const args = process.argv.slice(2);
   let rootDir = process.cwd();
   let fromGitTags = true;
   let write = false;
   let override = '';
+  let prevTag = '';
   let githubOutput = false;
+  let ensureDocTag = '';
+  let finalizeDocTag = '';
+  let advanceAfterTag = '';
+  let outputBodyPath = '';
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -246,8 +462,68 @@ function main() {
     else if (arg === '--github-output') githubOutput = true;
     else if (arg.startsWith('--override=')) override = arg.slice('--override='.length);
     else if (arg === '--override' && args[i + 1]) override = args[++i];
-    else if (arg.startsWith('--root=')) rootDir = path.resolve(arg.slice('--root='.length));
+    else if (arg.startsWith('--prev-tag=')) prevTag = arg.slice('--prev-tag='.length);
+    else if (arg === '--prev-tag' && args[i + 1]) prevTag = args[++i];
+    else if (arg.startsWith('--ensure-doc=')) ensureDocTag = arg.slice('--ensure-doc='.length);
+    else if (arg === '--ensure-doc' && args[i + 1]) ensureDocTag = args[++i];
+    else if (arg.startsWith('--finalize-doc=')) finalizeDocTag = arg.slice('--finalize-doc='.length);
+    else if (arg === '--finalize-doc' && args[i + 1]) finalizeDocTag = args[++i];
+    else if (arg.startsWith('--advance-after-release=')) {
+      advanceAfterTag = arg.slice('--advance-after-release='.length);
+    } else if (arg === '--advance-after-release' && args[i + 1]) {
+      advanceAfterTag = args[++i];
+    } else if (arg.startsWith('--output-body=')) {
+      outputBodyPath = arg.slice('--output-body='.length);
+    } else if (arg === '--output-body' && args[i + 1]) {
+      outputBodyPath = args[++i];
+    } else if (arg.startsWith('--root=')) rootDir = path.resolve(arg.slice('--root='.length));
     else if (arg === '--root' && args[i + 1]) rootDir = path.resolve(args[++i]);
+  }
+
+  if (ensureDocTag) {
+    const res = ensureReleaseDoc(rootDir, ensureDocTag);
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (finalizeDocTag) {
+    const res = finalizeReleaseDoc(rootDir, finalizeDocTag, {
+      prevTag,
+      writeToDisk: write,
+    });
+    if (outputBodyPath) {
+      const target = path.resolve(rootDir, outputBodyPath);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, res.content, 'utf8');
+    }
+    console.log(
+      JSON.stringify(
+        {
+          tag: res.tag,
+          path: res.path,
+          source: res.source,
+          outputBody: outputBodyPath || null,
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
+  if (advanceAfterTag) {
+    const res = advanceWorkspaceAfterRelease(rootDir, advanceAfterTag, { prevTag });
+    if (githubOutput && process.env.GITHUB_OUTPUT) {
+      const lines = [
+        `next_version=${res.nextVersion}`,
+        `next_tag=${res.nextTag}`,
+        `next_doc=${res.nextDoc}`,
+        `archived_doc=${res.archivedDoc}`,
+      ].join('\n') + '\n';
+      fs.appendFileSync(process.env.GITHUB_OUTPUT, lines, 'utf8');
+    }
+    console.log(JSON.stringify(res, null, 2));
+    return;
   }
 
   const resolved = resolveNextVersion({ rootDir, fromGitTags, override });
