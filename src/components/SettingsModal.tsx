@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import {
   ArrowUpRight,
   Check,
+  ChevronDown,
   Download,
   FolderOpen,
   RefreshCw,
@@ -17,6 +18,7 @@ import {
   getRuntimeCarrierLabel,
   OPEN_SOURCE_LICENSE,
 } from '../constants/version';
+import type { DesktopUpdateController } from '../hooks/useDesktopUpdate';
 import type {
   CanvasWidthMode,
   EditorSettings,
@@ -27,12 +29,10 @@ import {
   hasBrowserDirectoryPicker,
   isTauriNativeClient,
 } from '../utils/localFileBridge';
-import {
-  formatByteSize,
-  parseGitHubRepo,
-  type ReleaseUpdateResult,
-} from '../utils/updater';
+import { parseGitHubRepo } from '../utils/updater';
 import { BrandMark } from './BrandMark';
+import { ReleaseNotes } from './ReleaseNotes';
+import { UpdateControls } from './UpdateControls';
 
 interface SettingsModalProps {
   open: boolean;
@@ -43,9 +43,7 @@ interface SettingsModalProps {
   onUpdateSettings: (patch: Partial<EditorSettings>) => void;
   onPickCustomImageDir: () => void;
   onResetCustomImageDir: () => void;
-  checkingUpdate: boolean;
-  updateResult: ReleaseUpdateResult | null;
-  onCheckUpdates: () => void;
+  updateController: DesktopUpdateController;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -57,10 +55,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onUpdateSettings,
   onPickCustomImageDir,
   onResetCustomImageDir,
-  checkingUpdate,
-  updateResult,
-  onCheckUpdates,
+  updateController,
 }) => {
+  const { updateResult, checking: checkingUpdate, installer, check } = updateController;
+  const onCheckUpdates = () => {
+    void check(true, true);
+  };
   const updateResultRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -476,6 +476,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <span>启动应用时自动检查 GitHub Release 更新</span>
             </label>
 
+            {!updateResult && installer.status === 'error' && (
+              <div
+                role="alert"
+                className="rounded-xl border border-hairline bg-canvas p-3 text-xs text-red-500"
+              >
+                {installer.message}
+              </div>
+            )}
+
             {/* Update Result Feedback Area */}
             {updateResult && (
               <div
@@ -511,38 +520,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 text-xs text-ink-secondary hover:text-ink underline underline-offset-4 whitespace-nowrap shrink-0"
                     >
-                      <span>查看 Release</span>
+                      <span>查看发行页</span>
                       <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
                     </a>
                   )}
                 </div>
 
-                {updateResult.status === 'update-available' &&
-                  updateResult.notes && (
-                    <div className="text-xs text-ink-secondary whitespace-pre-line leading-relaxed max-h-32 overflow-y-auto pt-1 border-t border-hairline">
-                      {updateResult.notes}
+                {updateResult.status === 'update-available' && (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <UpdateControls
+                        update={updateResult}
+                        controller={updateController}
+                      />
                     </div>
-                  )}
 
-                {updateResult.status === 'update-available' &&
-                  updateResult.matchedAsset && (
-                    <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
-                      <a
-                        href={updateResult.matchedAsset.browserDownloadUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-accent-fg text-xs font-medium hover:opacity-90 transition-opacity"
-                      >
-                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>下载 {updateResult.matchedAsset.name}</span>
-                        {updateResult.matchedAsset.size > 0 && (
-                          <span className="opacity-85 tabular-nums">
-                            ({formatByteSize(updateResult.matchedAsset.size)})
-                          </span>
-                        )}
-                      </a>
-                    </div>
-                  )}
+                    {updateResult.notes && (
+                      <details className="group border-t border-hairline pt-2">
+                        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-0.5 text-xs font-medium text-ink-secondary hover:text-ink">
+                          <span>版本更新日志</span>
+                          <ChevronDown
+                            className="w-3.5 h-3.5 transition-transform group-open:rotate-180"
+                            aria-hidden="true"
+                          />
+                        </summary>
+                        <div className="mt-2 border-l-2 border-hairline pl-3 max-h-48 overflow-y-auto">
+                          <ReleaseNotes notes={updateResult.notes} />
+                        </div>
+                      </details>
+                    )}
+                  </>
+                )}
               </div>
             )}
           </section>

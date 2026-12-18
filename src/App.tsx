@@ -10,12 +10,13 @@ import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
 import { SourceEditor, type SourceEditorHandle } from './components/SourceEditor';
 import { TopHeader } from './components/TopHeader';
+import { UpdateDialog } from './components/UpdateDialog';
 import { INITIAL_DOCUMENTS, MINIMALIST_THEMES } from './constants/themes';
 import {
-  APP_VERSION,
   DEFAULT_GITHUB_REPO,
   detectRuntimeCarrier,
 } from './constants/version';
+import { useDesktopUpdate } from './hooks/useDesktopUpdate';
 import type {
   EditorMode,
   EditorSettings,
@@ -46,11 +47,6 @@ import {
   extractImageSources,
   insertImageMarkdown,
 } from './utils/markdown';
-import {
-  checkGitHubLatestRelease,
-  parseGitHubRepo,
-  type ReleaseUpdateResult,
-} from './utils/updater';
 
 const STORAGE_KEYS = {
   docs: 'marklite_docs_v2',
@@ -174,10 +170,6 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(false);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [settings, setSettings] = useState<EditorSettings>(loadInitialSettings);
-  const [checkingUpdate, setCheckingUpdate] = useState<boolean>(false);
-  const [updateResult, setUpdateResult] = useState<ReleaseUpdateResult | null>(
-    null
-  );
   const [scrollRatio, setScrollRatio] = useState<number>(0);
   const [imageAssets, setImageAssets] = useState<Record<string, string>>({});
   const [isDraggingOver, setIsDraggingOver] = useState<boolean>(false);
@@ -287,40 +279,11 @@ export default function App() {
     showToast('已恢复默认：保存在文稿同级 /images 目录');
   }, [showToast]);
 
-  const handleCheckUpdates = useCallback(async () => {
-    setCheckingUpdate(true);
-    try {
-      const result = await checkGitHubLatestRelease(
-        settings.githubRepo,
-        APP_VERSION,
-        settings.preferredEngine
-      );
-      setUpdateResult(result);
-    } finally {
-      setCheckingUpdate(false);
-    }
-  }, [settings.githubRepo, settings.preferredEngine]);
-
-  // Optional silent auto-check on launch when enabled and a valid repo is configured
-  useEffect(() => {
-    if (!settings.autoCheckUpdates) return;
-    if (!parseGitHubRepo(settings.githubRepo)) return;
-    let cancelled = false;
-    checkGitHubLatestRelease(
-      settings.githubRepo,
-      APP_VERSION,
-      settings.preferredEngine
-    ).then((res) => {
-      if (!cancelled) {
-        setUpdateResult(res);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-    // Run once on initial mount
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const updateController = useDesktopUpdate({
+    githubRepo: settings.githubRepo,
+    preferredEngine: settings.preferredEngine,
+    autoCheckUpdates: settings.autoCheckUpdates,
+  });
 
   const activeDoc = useMemo(() => {
     return documents.find((d) => d.id === activeDocId) || documents[0];
@@ -806,7 +769,9 @@ export default function App() {
         onSaveCurrentFile={() => handleSaveDoc(activeDoc.id, false)}
         onOpenSettings={() => setSettingsOpen(true)}
         isDirty={Boolean(activeDoc.isDirty)}
-        hasUpdateAvailable={updateResult?.status === 'update-available'}
+        hasUpdateAvailable={
+          updateController.updateResult?.status === 'update-available'
+        }
       />
 
       {/* Right Workspace Column: Multi-Tab Top Bar + Drawer & Editor Canvas */}
@@ -938,10 +903,11 @@ export default function App() {
         onUpdateSettings={handleUpdateSettings}
         onPickCustomImageDir={handlePickCustomImageDir}
         onResetCustomImageDir={handleResetCustomImageDir}
-        checkingUpdate={checkingUpdate}
-        updateResult={updateResult}
-        onCheckUpdates={handleCheckUpdates}
+        updateController={updateController}
       />
+
+      {/* Automatic Update Available Dialog */}
+      <UpdateDialog controller={updateController} />
 
       {/* Unsaved Changes Confirmation Dialog when closing a dirty tab */}
       {pendingCloseDoc && (

@@ -11,6 +11,12 @@ interface TauriInvokeGlobal {
   core?: {
     invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
   };
+  event?: {
+    listen: <T = unknown>(
+      event: string,
+      handler: (event: { payload: T }) => void
+    ) => Promise<() => void>;
+  };
   invoke?: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 }
 
@@ -553,4 +559,94 @@ export async function readLocalImageForDocument(
   } catch {
     return null;
   }
+}
+
+export async function getNativeUpdateState<T>(): Promise<T | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  try {
+    return await invoke<T>('get_desktop_update_state');
+  } catch {
+    return null;
+  }
+}
+
+export async function getNativeSkippedUpdateVersions(): Promise<string[] | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  try {
+    return await invoke<string[]>('get_skipped_update_versions');
+  } catch {
+    return null;
+  }
+}
+
+export async function skipNativeUpdateVersion(version: string): Promise<boolean> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return false;
+  await invoke('skip_update_version', { version });
+  return true;
+}
+
+export async function startNativeUpdateDownload(params: {
+  version: string;
+  downloadUrl: string;
+  fileName: string;
+  expectedSha256?: string;
+  expectedSize?: number;
+}): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) throw new Error('仅原生桌面端支持应用内自动更新');
+  await invoke('start_update_download', {
+    version: params.version,
+    downloadUrl: params.downloadUrl,
+    fileName: params.fileName,
+    expectedSha256: params.expectedSha256 || null,
+    expectedSize: params.expectedSize ?? null,
+  });
+}
+
+export async function cancelNativeUpdateDownload(): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return;
+  await invoke('cancel_update_download');
+}
+
+export async function installNativeDownloadedUpdate(version: string): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) throw new Error('仅原生桌面端支持应用内安装更新');
+  await invoke('install_downloaded_update', { version });
+}
+
+export function subscribeNativeUpdateState<T>(
+  onState: (payload: T) => void
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const win = window as unknown as { __TAURI__?: TauriInvokeGlobal };
+  const listen = win.__TAURI__?.event?.listen;
+  if (!listen) return () => {};
+
+  let disposed = false;
+  let unlistenFn: (() => void) | null = null;
+
+  listen<T>('marklite-update:state', (event) => {
+    if (!disposed) {
+      onState(event.payload);
+    }
+  })
+    .then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenFn = unlisten;
+      }
+    })
+    .catch(() => {});
+
+  return () => {
+    disposed = true;
+    if (unlistenFn) {
+      unlistenFn();
+    }
+  };
 }

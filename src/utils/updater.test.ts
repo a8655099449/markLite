@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   checkGitHubLatestRelease,
   compareSemver,
+  extractSha256Digest,
   formatByteSize,
   parseGitHubRepo,
+  parseSha256SumsText,
   sanitizeGitHubHttpsUrl,
   selectMatchingReleaseAsset,
   type GitHubReleaseAsset,
@@ -139,4 +141,75 @@ test('checkGitHubLatestRelease handles update-available, up-to-date, and 404 unr
     { fetchImpl: mock404Fetch }
   );
   assert.equal(noReleaseRes.status, 'no-release');
+});
+
+test('selectMatchingReleaseAsset prefers setup installer over portable exe and extracts SHA256SUMS fallback', async () => {
+  const sampleHash = 'a'.repeat(64);
+  const assets: GitHubReleaseAsset[] = [
+    {
+      name: 'MarkLite_0.1.3_x64_portable.exe',
+      size: 1600000,
+      browserDownloadUrl: 'https://github.com/demo/marklite/releases/download/v0.1.3/MarkLite_0.1.3_x64_portable.exe',
+      state: 'uploaded',
+    },
+    {
+      name: 'MarkLite_0.1.3_x64-setup_lite.exe',
+      size: 1200000,
+      browserDownloadUrl: 'https://github.com/demo/marklite/releases/download/v0.1.3/MarkLite_0.1.3_x64-setup_lite.exe',
+      state: 'uploaded',
+    },
+    {
+      name: 'MarkLite_0.1.3_x64_en-US_lite.msi',
+      size: 1550000,
+      browserDownloadUrl: 'https://github.com/demo/marklite/releases/download/v0.1.3/MarkLite_0.1.3_x64_en-US_lite.msi',
+      state: 'uploaded',
+    },
+  ];
+
+  const picked = selectMatchingReleaseAsset(assets, 'lite', 'windows');
+  assert.equal(picked?.name, 'MarkLite_0.1.3_x64-setup_lite.exe');
+
+  assert.equal(extractSha256Digest(`sha256:${sampleHash.toUpperCase()}`), sampleHash);
+  assert.equal(extractSha256Digest('sha256:bad'), undefined);
+
+  const sums = parseSha256SumsText(`${sampleHash}  MarkLite_0.1.3_x64-setup_lite.exe\n`);
+  assert.equal(sums['MarkLite_0.1.3_x64-setup_lite.exe'], sampleHash);
+
+  const mockWithSums = (async (url: string | URL) => {
+    const u = String(url);
+    if (u.endsWith('SHA256SUMS.txt')) {
+      return new Response(`${sampleHash}  MarkLite_0.1.3_x64-setup_lite.exe\n`, { status: 200 });
+    }
+    return new Response(
+      JSON.stringify({
+        tag_name: 'v0.1.3',
+        draft: false,
+        prerelease: false,
+        assets: [
+          {
+            name: 'MarkLite_0.1.3_x64-setup_lite.exe',
+            size: 1200000,
+            state: 'uploaded',
+            browser_download_url:
+              'https://github.com/demo/marklite/releases/download/v0.1.3/MarkLite_0.1.3_x64-setup_lite.exe',
+          },
+          {
+            name: 'SHA256SUMS.txt',
+            size: 128,
+            state: 'uploaded',
+            browser_download_url:
+              'https://github.com/demo/marklite/releases/download/v0.1.3/SHA256SUMS.txt',
+          },
+        ],
+      }),
+      { status: 200 }
+    );
+  }) as unknown as typeof fetch;
+
+  const res = await checkGitHubLatestRelease('demo/marklite', '0.1.2', 'lite', {
+    fetchImpl: mockWithSums,
+    os: 'windows',
+  });
+  assert.equal(res.status, 'update-available');
+  assert.equal(res.matchedAsset?.sha256, sampleHash);
 });

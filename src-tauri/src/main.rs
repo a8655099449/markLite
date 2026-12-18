@@ -3,9 +3,20 @@
 
 use serde::Serialize;
 use std::fs;
+use std::io::{BufRead, BufReader};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
-use tauri::Manager;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+const UPDATE_STATE_EVENT: &str = "marklite-update:state";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -460,9 +471,621 @@ fn read_local_image(
     Ok(Some(format!("data:{mime};base64,{}", encode_base64(&bytes))))
 }
 
+#[derive(Clone, Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+enum InstallerStatePayload {
+    Idle,
+    Downloading {
+        version: String,
+        received: u64,
+        total: u64,
+        #[serde(rename = "bytesPerSecond")]
+        bytes_per_second: u64,
+    },
+    Verifying {
+        version: String,
+    },
+    Ready {
+        version: String,
+        signed: bool,
+    },
+    Installing {
+        version: String,
+    },
+    Error {
+        message: String,
+    },
+}
+
+#[derive(Clone)]
+struct UpdateCandidate {
+    version: String,
+    file_path: PathBuf,
+    temp_dir: PathBuf,
+    sha256: String,
+}
+
+struct ActiveDownloadHandle {
+    child: Arc<Mutex<Option<Child>>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+struct DesktopUpdaterState {
+    data_dir: PathBuf,
+    state: Mutex<InstallerStatePayload>,
+    candidate: Mutex<Option<UpdateCandidate>>,
+    active: Mutex<Option<ActiveDownloadHandle>>,
+}
+
+impl DesktopUpdaterState {
+    fn new(data_dir: PathBuf) -> Self {
+        let error_file = data_dir.join("update-install-error");
+        let failed = fs::read_to_string(&error_file)
+            .map(|s| s.trim() == "failed")
+            .unwrap_or(false);
+        if failed {
+            let _ = fs::remove_file(&error_file);
+        }
+        let initial_state = if failed {
+            InstallerStatePayload::Error {
+                message: "上次安装未完成，已重新打开客户端。请重试更新。".to_string(),
+            }
+        } else {
+            InstallerStatePayload::Idle
+        };
+        Self {
+            data_dir,
+            state: Mutex::new(initial_state),
+            candidate: Mutex::new(None),
+            active: Mutex::new(None),
+        }
+    }
+
+    fn emit_state(&self, app: &tauri::AppHandle, next: InstallerStatePayload) {
+        if let Ok(mut guard) = self.state.lock() {
+            *guard = next.clone();
+        }
+        let _ = app.emit(UPDATE_STATE_EVENT, next);
+    }
+
+    fn clear_candidate(&self) {
+        if let Ok(mut guard) = self.candidate.lock() {
+            if let Some(prev) = guard.take() {
+                let _ = fs::remove_file(&prev.file_path);
+                let _ = fs::remove_dir_all(&prev.temp_dir);
+            }
+        }
+    }
+}
+
+fn is_valid_semver_label(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return false;
+    }
+    trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '+')
+}
+
+fn is_valid_sha256_hex(raw: &str) -> bool {
+    raw.len() == 64 && raw.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+#[cfg(windows)]
+fn encode_powershell_script(script: &str) -> String {
+    let utf16_bytes: Vec<u8> = script
+        .encode_utf16()
+        .flat_map(|unit| unit.to_le_bytes())
+        .collect();
+    encode_base64(&utf16_bytes)
+}
+
+#[tauri::command]
+fn get_desktop_update_state(
+    updater: tauri::State<'_, DesktopUpdaterState>,
+) -> InstallerStatePayload {
+    updater
+        .state
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or(InstallerStatePayload::Idle)
+}
+
+#[tauri::command]
+fn get_skipped_update_versions(
+    updater: tauri::State<'_, DesktopUpdaterState>,
+) -> Vec<String> {
+    let dir = updater.data_dir.join("skipped-updates");
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            if entry.path().is_file() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if is_valid_semver_label(&name) {
+                    return Some(name);
+                }
+            }
+            None
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn skip_update_version(
+    updater: tauri::State<'_, DesktopUpdaterState>,
+    version: String,
+) -> Result<(), String> {
+    let clean = version.trim().trim_start_matches(['v', 'V']);
+    if !is_valid_semver_label(clean) {
+        return Err("无效的更新版本号".to_string());
+    }
+    let dir = updater.data_dir.join("skipped-updates");
+    fs::create_dir_all(&dir).map_err(|e| format!("保存跳过版本失败: {e}"))?;
+    fs::write(dir.join(clean), b"").map_err(|e| format!("保存跳过版本失败: {e}"))
+}
+
+#[tauri::command]
+fn cancel_update_download(
+    app: tauri::AppHandle,
+    updater: tauri::State<'_, DesktopUpdaterState>,
+) -> Result<(), String> {
+    let active_handle = updater
+        .active
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take());
+    if let Some(handle) = active_handle {
+        handle.cancelled.store(true, Ordering::SeqCst);
+        if let Ok(mut child_guard) = handle.child.lock() {
+            if let Some(mut child) = child_guard.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+        updater.emit_state(&app, InstallerStatePayload::Idle);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn start_update_download(
+    app: tauri::AppHandle,
+    updater: tauri::State<'_, DesktopUpdaterState>,
+    version: String,
+    download_url: String,
+    file_name: String,
+    expected_sha256: Option<String>,
+    expected_size: Option<u64>,
+) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (app, updater, version, download_url, file_name, expected_sha256, expected_size);
+        return Err("当前平台请前往 GitHub Release 页面下载安装包。".to_string());
+    }
+
+    #[cfg(windows)]
+    {
+        let clean_ver = version.trim().trim_start_matches(['v', 'V']).to_string();
+        if !is_valid_semver_label(&clean_ver) {
+            return Err("无效的更新版本号。".to_string());
+        }
+        let clean_url = download_url.trim().to_string();
+        if !clean_url.starts_with("https://github.com/") {
+            return Err("更新下载地址必须指向官方 GitHub Releases。".to_string());
+        }
+        let sha_clean = expected_sha256
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase());
+        if let Some(ref s) = sha_clean {
+            if !is_valid_sha256_hex(s) {
+                return Err("无效的 SHA-256 校验值。".to_string());
+            }
+        }
+
+        if let Ok(guard) = updater.active.lock() {
+            if guard.is_some() {
+                return Ok(());
+            }
+        }
+        if let Ok(guard) = updater.state.lock() {
+            if matches!(*guard, InstallerStatePayload::Installing { .. }) {
+                return Ok(());
+            }
+        }
+        if let Ok(guard) = updater.candidate.lock() {
+            if let Some(ref existing) = *guard {
+                if existing.version == clean_ver && existing.file_path.is_file() {
+                    return Ok(());
+                }
+            }
+        }
+
+        updater.clear_candidate();
+
+        let safe_name = sanitize_file_name(&file_name, "MarkLite-setup.exe");
+        let updates_root = updater.data_dir.join("updates");
+        fs::create_dir_all(&updates_root).map_err(|e| format!("创建更新目录失败: {e}"))?;
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let temp_dir = updates_root.join(format!("download-{ts}"));
+        fs::create_dir_all(&temp_dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
+        let dest_path = temp_dir.join(&safe_name);
+        let total_expected = expected_size.unwrap_or(0);
+
+        let ps_script = r#"
+$ErrorActionPreference = 'Stop'
+try {
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]'Tls12,Tls13'
+} catch {
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+}
+Add-Type -AssemblyName System.Net.Http
+$handler = New-Object System.Net.Http.HttpClientHandler
+$handler.AllowAutoRedirect = $false
+$client = New-Object System.Net.Http.HttpClient($handler)
+$client.Timeout = [TimeSpan]::FromSeconds(120)
+$client.DefaultRequestHeaders.UserAgent.ParseAdd('MarkLite-Updater/1.0')
+$target = [Uri]$env:MARKLITE_UPDATE_URL
+if ($target.Scheme -ne 'https' -or $target.Host -ine 'github.com') {
+  throw 'Invalid update URL'
+}
+$allowedHosts = @('github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com')
+$resp = $null
+for ($i = 0; $i -lt 6; $i++) {
+  $req = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, $target)
+  $resp = $client.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+  $code = [int]$resp.StatusCode
+  if ($code -eq 200) { break }
+  if ($code -in @(301, 302, 303, 307, 308) -and $resp.Headers.Location) {
+    $next = if ($resp.Headers.Location.IsAbsoluteUri) { $resp.Headers.Location } else { [Uri]::new($target, $resp.Headers.Location) }
+    $resp.Dispose()
+    $resp = $null
+    if ($next.Scheme -ne 'https' -or ($allowedHosts -notcontains $next.Host.ToLowerInvariant())) {
+      throw 'Invalid redirect host'
+    }
+    $target = $next
+    continue
+  }
+  throw "HTTP $code"
+}
+if ($null -eq $resp) { throw 'Too many redirects' }
+$expectedSize = [int64]$env:MARKLITE_UPDATE_SIZE
+$total = if ($resp.Content.Headers.ContentLength) { [int64]$resp.Content.Headers.ContentLength } else { $expectedSize }
+$stream = $resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+$fs = [IO.File]::Create($env:MARKLITE_UPDATE_FILE)
+$buffer = New-Object byte[] 65536
+$received = 0L
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$lastEmit = -1000L
+try {
+  while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+    $fs.Write($buffer, 0, $read)
+    $received += $read
+    if ($expectedSize -gt 0 -and $received -gt $expectedSize) {
+      throw 'Downloaded size exceeds expected'
+    }
+    if ($sw.ElapsedMilliseconds - $lastEmit -ge 250) {
+      $lastEmit = $sw.ElapsedMilliseconds
+      [Console]::WriteLine("PROGRESS $received $total")
+    }
+  }
+} finally {
+  $fs.Dispose()
+  $stream.Dispose()
+  $resp.Dispose()
+  $client.Dispose()
+}
+[Console]::WriteLine("PROGRESS $received $total")
+[Console]::WriteLine("VERIFYING")
+if ($expectedSize -gt 0 -and $received -ne $expectedSize) {
+  throw 'Downloaded size mismatch'
+}
+$actualHash = (Get-FileHash -LiteralPath $env:MARKLITE_UPDATE_FILE -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($env:MARKLITE_UPDATE_SHA256 -and ($actualHash -cne $env:MARKLITE_UPDATE_SHA256.ToLowerInvariant())) {
+  throw 'SHA256 mismatch'
+}
+$nextSig = Get-AuthenticodeSignature -LiteralPath $env:MARKLITE_UPDATE_FILE
+$currSig = Get-AuthenticodeSignature -LiteralPath $env:MARKLITE_UPDATE_APP
+$trust = 'invalid'
+if ($nextSig.Status -eq 'NotSigned' -and $currSig.Status -eq 'NotSigned') {
+  $trust = 'unsigned'
+} elseif ($nextSig.Status -eq 'Valid' -and $nextSig.SignatureType -eq 'Authenticode' -and $nextSig.SignerCertificate -and $nextSig.TimeStamperCertificate) {
+  if ($currSig.Status -eq 'NotSigned' -or ($currSig.SignerCertificate -and $currSig.SignerCertificate.Subject -ceq $nextSig.SignerCertificate.Subject)) {
+    $trust = 'signed'
+  }
+}
+if ($trust -eq 'invalid') {
+  throw 'Signature trust check failed'
+}
+[Console]::WriteLine("READY $actualHash $trust")
+"#;
+
+        let current_exe = std::env::current_exe()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-EncodedCommand",
+            &encode_powershell_script(ps_script),
+        ])
+        .env("MARKLITE_UPDATE_URL", &clean_url)
+        .env("MARKLITE_UPDATE_FILE", dest_path.to_string_lossy().as_ref())
+        .env("MARKLITE_UPDATE_SHA256", sha_clean.as_deref().unwrap_or(""))
+        .env("MARKLITE_UPDATE_SIZE", total_expected.to_string())
+        .env("MARKLITE_UPDATE_APP", &current_exe)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("无法启动下载进程: {e}"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "无法读取下载进度输出".to_string())?;
+
+        let child_arc = Arc::new(Mutex::new(Some(child)));
+        let cancelled_arc = Arc::new(AtomicBool::new(false));
+        if let Ok(mut guard) = updater.active.lock() {
+            *guard = Some(ActiveDownloadHandle {
+                child: Arc::clone(&child_arc),
+                cancelled: Arc::clone(&cancelled_arc),
+            });
+        }
+
+        updater.emit_state(
+            &app,
+            InstallerStatePayload::Downloading {
+                version: clean_ver.clone(),
+                received: 0,
+                total: total_expected,
+                bytes_per_second: 0,
+            },
+        );
+
+        let app_handle = app.clone();
+        std::thread::spawn(move || {
+            let updater_state = app_handle.state::<DesktopUpdaterState>();
+            let reader = BufReader::new(stdout);
+            let mut last_sample = Instant::now();
+            let mut prev_bytes: u64 = 0;
+            let mut current_bps: u64 = 0;
+            let mut ready_result: Option<(String, bool)> = None;
+
+            for line in reader.lines().map_while(Result::ok) {
+                if cancelled_arc.load(Ordering::SeqCst) {
+                    break;
+                }
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed.strip_prefix("PROGRESS ") {
+                    let mut parts = rest.split_whitespace();
+                    let rec = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+                    let tot = parts
+                        .next()
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(total_expected);
+                    let elapsed_ms = last_sample.elapsed().as_millis() as u64;
+                    if elapsed_ms >= 500 {
+                        let delta = rec.saturating_sub(prev_bytes);
+                        current_bps = delta.saturating_mul(1000) / elapsed_ms.max(1);
+                        prev_bytes = rec;
+                        last_sample = Instant::now();
+                    }
+                    updater_state.emit_state(
+                        &app_handle,
+                        InstallerStatePayload::Downloading {
+                            version: clean_ver.clone(),
+                            received: rec,
+                            total: tot,
+                            bytes_per_second: current_bps,
+                        },
+                    );
+                } else if trimmed == "VERIFYING" {
+                    updater_state.emit_state(
+                        &app_handle,
+                        InstallerStatePayload::Verifying {
+                            version: clean_ver.clone(),
+                        },
+                    );
+                } else if let Some(rest) = trimmed.strip_prefix("READY ") {
+                    let mut parts = rest.split_whitespace();
+                    let hash = parts.next().unwrap_or("").to_string();
+                    let trust = parts.next().unwrap_or("unsigned");
+                    if is_valid_sha256_hex(&hash) {
+                        ready_result = Some((hash, trust == "signed"));
+                    }
+                }
+            }
+
+            let exit_success = if let Ok(mut guard) = child_arc.lock() {
+                if let Some(mut c) = guard.take() {
+                    c.wait().map(|s| s.success()).unwrap_or(false)
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+
+            if let Ok(mut active_guard) = updater_state.active.lock() {
+                *active_guard = None;
+            }
+
+            if cancelled_arc.load(Ordering::SeqCst) {
+                let _ = fs::remove_file(&dest_path);
+                let _ = fs::remove_dir_all(&temp_dir);
+                updater_state.emit_state(&app_handle, InstallerStatePayload::Idle);
+                return;
+            }
+
+            if exit_success {
+                if let Some((actual_hash, signed)) = ready_result {
+                    if let Ok(mut cand_guard) = updater_state.candidate.lock() {
+                        *cand_guard = Some(UpdateCandidate {
+                            version: clean_ver.clone(),
+                            file_path: dest_path,
+                            temp_dir,
+                            sha256: actual_hash,
+                        });
+                    }
+                    updater_state.emit_state(
+                        &app_handle,
+                        InstallerStatePayload::Ready {
+                            version: clean_ver,
+                            signed,
+                        },
+                    );
+                    return;
+                }
+            }
+
+            let _ = fs::remove_file(&dest_path);
+            let _ = fs::remove_dir_all(&temp_dir);
+            updater_state.emit_state(
+                &app_handle,
+                InstallerStatePayload::Error {
+                    message: "更新下载或 SHA-256 校验失败，请重试或手动下载安装包。".to_string(),
+                },
+            );
+        });
+
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn install_downloaded_update(
+    app: tauri::AppHandle,
+    updater: tauri::State<'_, DesktopUpdaterState>,
+    version: String,
+) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (app, updater, version);
+        return Err("当前平台请手动运行下载的安装包。".to_string());
+    }
+
+    #[cfg(windows)]
+    {
+        let clean_ver = version.trim().trim_start_matches(['v', 'V']);
+        let candidate = {
+            let guard = updater
+                .candidate
+                .lock()
+                .map_err(|_| "更新状态锁异常".to_string())?;
+            guard.clone()
+        };
+
+        let Some(cand) = candidate else {
+            return Err("未找到已校验的安装包，请重新下载。".to_string());
+        };
+        if cand.version != clean_ver || !cand.file_path.is_file() {
+            return Err("更新安装包状态已失效，请重新下载。".to_string());
+        }
+
+        updater.emit_state(
+            &app,
+            InstallerStatePayload::Installing {
+                version: cand.version.clone(),
+            },
+        );
+
+        let worker_script = r#"
+$ErrorActionPreference = 'Stop'
+try {
+  Wait-Process -Id ([int]$env:MARKLITE_UPDATE_PID) -ErrorAction SilentlyContinue
+  $actual = (Get-FileHash -LiteralPath $env:MARKLITE_UPDATE_FILE -Algorithm SHA256).Hash
+  if ($actual -ine $env:MARKLITE_UPDATE_SHA256) {
+    throw 'Installer changed after validation'
+  }
+  $setup = Start-Process -FilePath $env:MARKLITE_UPDATE_FILE -ArgumentList '/S','/UPDATE','/R' -PassThru -Wait -WindowStyle Hidden
+  if ($setup.ExitCode -ne 0) {
+    throw "Installer exit code $($setup.ExitCode)"
+  }
+} catch {
+  [IO.File]::WriteAllText($env:MARKLITE_UPDATE_ERROR_FILE, 'failed')
+  if ($env:MARKLITE_UPDATE_APP -and (Test-Path -LiteralPath $env:MARKLITE_UPDATE_APP)) {
+    Start-Process -FilePath $env:MARKLITE_UPDATE_APP
+  }
+} finally {
+  Remove-Item -LiteralPath $env:MARKLITE_UPDATE_FILE -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $env:MARKLITE_UPDATE_TEMP_DIR -Recurse -Force -ErrorAction SilentlyContinue
+}
+"#;
+
+        let launcher_script = r#"
+$ErrorActionPreference = 'Stop'
+Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
+  '-NoProfile','-NonInteractive','-EncodedCommand',$env:MARKLITE_UPDATE_SCRIPT
+) -WindowStyle Hidden
+"#;
+
+        let current_exe = std::env::current_exe()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let error_file = updater.data_dir.join("update-install-error");
+
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-EncodedCommand",
+            &encode_powershell_script(launcher_script),
+        ])
+        .env("MARKLITE_UPDATE_SCRIPT", encode_powershell_script(worker_script))
+        .env("MARKLITE_UPDATE_PID", std::process::id().to_string())
+        .env("MARKLITE_UPDATE_FILE", cand.file_path.to_string_lossy().as_ref())
+        .env("MARKLITE_UPDATE_TEMP_DIR", cand.temp_dir.to_string_lossy().as_ref())
+        .env("MARKLITE_UPDATE_SHA256", &cand.sha256)
+        .env("MARKLITE_UPDATE_ERROR_FILE", error_file.to_string_lossy().as_ref())
+        .env("MARKLITE_UPDATE_APP", &current_exe)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        if let Err(err) = cmd.spawn() {
+            updater.clear_candidate();
+            updater.emit_state(
+                &app,
+                InstallerStatePayload::Error {
+                    message: format!("无法启动安装程序: {err}"),
+                },
+            );
+            return Err("无法启动安装程序，请重试。".to_string());
+        }
+
+        let exit_app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            exit_app.exit(0);
+        });
+        Ok(())
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let data_dir = app
+                .path()
+                .app_local_data_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("MarkLite"));
+            app.manage(DesktopUpdaterState::new(data_dir));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             pick_open_markdown_file,
             pick_save_markdown_file,
@@ -471,6 +1094,12 @@ fn main() {
             pick_image_directory,
             save_local_image,
             read_local_image,
+            get_desktop_update_state,
+            get_skipped_update_versions,
+            skip_update_version,
+            start_update_download,
+            cancel_update_download,
+            install_downloaded_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running MarkLite Lite Engine");
