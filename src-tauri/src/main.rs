@@ -32,6 +32,10 @@ struct LocalFilePayload {
     path: String,
     name: String,
     content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    doc_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base64_data: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -125,8 +129,21 @@ fn is_supported_markdown_path(path: &Path) -> bool {
             .and_then(|s| s.to_str())
             .map(|s| s.to_ascii_lowercase())
             .as_deref(),
-        Some("md" | "markdown" | "txt")
+        Some("md" | "markdown" | "txt" | "docx" | "pdf")
     )
+}
+
+fn infer_doc_kind_from_path(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("docx") => "docx",
+        Some("pdf") => "pdf",
+        _ => "markdown",
+    }
 }
 
 fn read_markdown_payload(path: &Path) -> Option<LocalFilePayload> {
@@ -137,16 +154,28 @@ fn read_markdown_payload(path: &Path) -> Option<LocalFilePayload> {
         raw.strip_prefix(r"\\?\").map(|s| s.to_string()).unwrap_or(raw)
     };
     let bytes = fs::read(&canonical).ok()?;
-    let content = strip_utf8_bom(String::from_utf8_lossy(&bytes).into_owned());
+    let doc_kind = infer_doc_kind_from_path(&canonical);
     let name = canonical
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("无标题")
         .to_string();
+    if doc_kind == "docx" || doc_kind == "pdf" {
+        return Some(LocalFilePayload {
+            path: display_path,
+            name,
+            content: String::new(),
+            doc_kind: Some(doc_kind.to_string()),
+            base64_data: Some(encode_base64(&bytes)),
+        });
+    }
+    let content = strip_utf8_bom(String::from_utf8_lossy(&bytes).into_owned());
     Some(LocalFilePayload {
         path: display_path,
         name,
         content,
+        doc_kind: Some("markdown".to_string()),
+        base64_data: None,
     })
 }
 
@@ -335,8 +364,11 @@ async fn pick_open_markdown_file(
         let mut builder = app
             .dialog()
             .file()
-            .set_title("打开 Markdown 文件")
-            .add_filter("Markdown 文档", &["md", "markdown", "txt"]);
+            .set_title("打开文档（Markdown / Word / PDF）")
+            .add_filter("全部支持文档", &["md", "markdown", "txt", "docx", "pdf"])
+            .add_filter("Markdown 文档", &["md", "markdown", "txt"])
+            .add_filter("Word 文档 (.docx)", &["docx"])
+            .add_filter("PDF 文档 (只读)", &["pdf"]);
         if let Ok(doc_dir) = app.path().document_dir() {
             if doc_dir.is_dir() {
                 builder = builder.set_directory(doc_dir);
@@ -347,16 +379,28 @@ async fn pick_open_markdown_file(
         };
         let path = picked.into_path().map_err(|e| e.to_string())?;
         let bytes = fs::read(&path).map_err(|e| format!("读取文件失败: {e}"))?;
-        let content = strip_utf8_bom(String::from_utf8_lossy(&bytes).into_owned());
+        let doc_kind = infer_doc_kind_from_path(&path);
         let name = path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("无标题")
             .to_string();
+        if doc_kind == "docx" || doc_kind == "pdf" {
+            return Ok(Some(LocalFilePayload {
+                path: path.to_string_lossy().into_owned(),
+                name,
+                content: String::new(),
+                doc_kind: Some(doc_kind.to_string()),
+                base64_data: Some(encode_base64(&bytes)),
+            }));
+        }
+        let content = strip_utf8_bom(String::from_utf8_lossy(&bytes).into_owned());
         Ok(Some(LocalFilePayload {
             path: path.to_string_lossy().into_owned(),
             name,
             content,
+            doc_kind: Some("markdown".to_string()),
+            base64_data: None,
         }))
     })
     .await
@@ -425,10 +469,94 @@ async fn pick_save_markdown_file(
             path: path.to_string_lossy().into_owned(),
             name,
             content,
+            doc_kind: Some("markdown".to_string()),
+            base64_data: None,
         }))
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn pick_save_docx_file(
+    app: tauri::AppHandle,
+    default_name: String,
+    default_dir: Option<String>,
+    base64_data: String,
+) -> Result<Option<LocalFilePayload>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut safe_name = sanitize_file_name(&default_name, "新文档.docx");
+        if !safe_name.to_ascii_lowercase().ends_with(".docx") {
+            safe_name.push_str(".docx");
+        }
+        let bytes = decode_base64(&base64_data)?;
+
+        let mut builder = app
+            .dialog()
+            .file()
+            .set_title("保存 Word 文档 (.docx)")
+            .set_file_name(&safe_name)
+            .add_filter("Word 文档", &["docx"]);
+
+        let mut dir_applied = false;
+        if let Some(ref dir_str) = default_dir {
+            let trimmed = dir_str.trim();
+            if !trimmed.is_empty() {
+                let p = Path::new(trimmed);
+                let target = if p.is_file() { p.parent().unwrap_or(p) } else { p };
+                if target.is_dir() {
+                    builder = builder.set_directory(target);
+                    dir_applied = true;
+                }
+            }
+        }
+        if !dir_applied {
+            if let Ok(doc_dir) = app.path().document_dir() {
+                if doc_dir.is_dir() {
+                    builder = builder.set_directory(doc_dir);
+                }
+            }
+        }
+
+        let Some(picked) = builder.blocking_save_file() else {
+            return Ok(None);
+        };
+        let path = picked.into_path().map_err(|e| e.to_string())?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+        }
+        fs::write(&path, &bytes).map_err(|e| format!("保存 Word 文档失败: {e}"))?;
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("无标题")
+            .to_string();
+        Ok(Some(LocalFilePayload {
+            path: path.to_string_lossy().into_owned(),
+            name,
+            content: String::new(),
+            doc_kind: Some("docx".to_string()),
+            base64_data: None,
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn write_local_binary_file(path: String, base64_data: String) -> Result<(), String> {
+    let bytes = decode_base64(&base64_data)?;
+    let target = PathBuf::from(path.trim());
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+    }
+    fs::write(&target, &bytes).map_err(|e| format!("写入文件失败: {e}"))
+}
+
+#[tauri::command]
+fn read_local_binary_file(path: String) -> Result<String, String> {
+    let bytes = fs::read(path.trim()).map_err(|e| format!("读取文件失败: {e}"))?;
+    Ok(encode_base64(&bytes))
 }
 
 #[tauri::command]
@@ -551,6 +679,8 @@ fn create_local_markdown_file(
         path: clean_display_path(&target),
         name,
         content,
+        doc_kind: Some("markdown".to_string()),
+        base64_data: None,
     })
 }
 
@@ -1584,12 +1714,15 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             pick_open_markdown_file,
             pick_save_markdown_file,
+            pick_save_docx_file,
             pick_workspace_markdown_dir,
             refresh_workspace_markdown_dir,
             create_local_markdown_file,
             pick_save_html_file,
             write_local_text_file,
             read_local_text_file,
+            write_local_binary_file,
+            read_local_binary_file,
             pick_image_directory,
             save_local_image,
             read_local_image,

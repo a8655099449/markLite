@@ -23,6 +23,8 @@ import {
 import { SourceEditor, type SourceEditorHandle } from './components/SourceEditor';
 import { TopHeader } from './components/TopHeader';
 import { UpdateDialog } from './components/UpdateDialog';
+import { WordEditor, type WordEditorHandle } from './components/WordEditor';
+import { PdfViewer } from './components/PdfViewer';
 import { INITIAL_DOCUMENTS, MINIMALIST_THEMES } from './constants/themes';
 import {
   DEFAULT_GITHUB_REPO,
@@ -36,6 +38,24 @@ import type {
   MarkdownDocument,
   ThemeId,
 } from './types/editor';
+import {
+  loadDocxPreservedContext,
+  removeBinaryAssetsForDoc,
+  saveDocxPreservedContext,
+  savePdfBytesForDoc,
+} from './utils/docBinaryStore';
+import {
+  detectDocKindFromName,
+  getDocumentKind,
+  stripDocExtension,
+} from './utils/docType';
+import {
+  buildDocxBytes,
+  createBlankDocxHtml,
+  extractPlainTextFromHtml,
+  parseDocxBytes,
+  wordHtmlToMarkdown,
+} from './utils/docxCodec';
 import {
   compressImageFile,
   loadAllImageAssetsFromDb,
@@ -65,12 +85,14 @@ import {
   releaseBrowserFileHandle,
   renameLocalMarkdownFile,
   revealLocalFileInFolder,
+  saveDocxDocumentToLocal,
   saveMarkdownDocumentToLocal,
   subscribeOpenFilesEvent,
   takePendingOpenFiles,
   type OpenedLocalFile,
   type WorkspaceTreeEntry,
 } from './utils/localFileBridge';
+import { extractPdfContent } from './utils/pdfReader';
 import {
   calculateStats,
   exportRichTextHtml,
@@ -277,6 +299,7 @@ export default function App() {
 
   const sourceEditorRef = useRef<SourceEditorHandle>(null);
   const directPreviewRef = useRef<DirectPreviewHandle>(null);
+  const wordEditorRef = useRef<WordEditorHandle>(null);
   const browserFileInputRef = useRef<HTMLInputElement>(null);
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const statsPopoverRef = useRef<HTMLDivElement>(null);
@@ -285,6 +308,8 @@ export default function App() {
   const inFlightLocalImagesRef = useRef<Set<string>>(new Set());
   const imageAssetsRef = useRef<Record<string, string>>(imageAssets);
   imageAssetsRef.current = imageAssets;
+  const documentsRef = useRef<MarkdownDocument[]>(documents);
+  documentsRef.current = documents;
   const statusTimerRef = useRef<number | null>(null);
   const autoSavingIdsRef = useRef<Set<string>>(new Set());
   const lastAutoSavedSigRef = useRef<Map<string, string>>(new Map());
@@ -327,8 +352,9 @@ export default function App() {
         }
       });
     } else {
-      // Refresh disk-backed clean documents on native desktop startup
+      // Refresh disk-backed clean Markdown documents on native desktop startup
       documents.forEach((doc) => {
+        if (getDocumentKind(doc) !== 'markdown') return;
         if (doc.filePath) {
           diskBaselineRef.current.set(doc.id, doc.content);
         }
@@ -366,7 +392,17 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.docs, JSON.stringify(documents));
+    try {
+      const compactDocs = documents.map((d) => {
+        if (getDocumentKind(d) === 'pdf' && d.content.length > 24000) {
+          return { ...d, content: d.content.slice(0, 24000) };
+        }
+        return d;
+      });
+      localStorage.setItem(STORAGE_KEYS.docs, JSON.stringify(compactDocs));
+    } catch {
+      // Ignore storage quota errors for large rich docs
+    }
   }, [documents]);
 
   useEffect(() => {
@@ -483,6 +519,7 @@ export default function App() {
   const activeDoc = useMemo(() => {
     return documents.find((d) => d.id === activeDocId) || documents[0];
   }, [documents, activeDocId]);
+  const activeDocKind = getDocumentKind(activeDoc);
 
   const [splitPreviewMarkdown, setSplitPreviewMarkdown] = useState<string>(activeDoc.content);
   const splitPreviewDocIdRef = useRef<string>(activeDoc.id);
@@ -522,8 +559,17 @@ export default function App() {
     };
   }, [statsPopoverOpen]);
 
-  const stats = useMemo(() => calculateStats(activeDoc.content), [activeDoc.content]);
-  const headings = useMemo(() => extractHeadings(activeDoc.content), [activeDoc.content]);
+  const stats = useMemo(() => {
+    const textForStats =
+      activeDocKind === 'docx'
+        ? extractPlainTextFromHtml(activeDoc.content)
+        : activeDoc.content;
+    return calculateStats(textForStats);
+  }, [activeDoc.content, activeDocKind]);
+  const headings = useMemo(
+    () => (activeDocKind === 'markdown' ? extractHeadings(activeDoc.content) : []),
+    [activeDoc.content, activeDocKind]
+  );
 
   const sourceSearchMatches = useMemo(() => {
     if (!findOpen || !findQuery || mode === 'preview') return [];
@@ -554,6 +600,7 @@ export default function App() {
 
   // Resolve local relative / custom-path images referenced in active doc (Tauri desktop or Browser workspace folder)
   useEffect(() => {
+    if (activeDocKind !== 'markdown') return;
     const isDesktop = isTauriNativeClient();
     const hasBrowserWorkspace = !isDesktop && hasBoundBrowserWorkspaceRoot(activeDoc.id);
     if (!isDesktop && !hasBrowserWorkspace) return;
@@ -812,6 +859,23 @@ export default function App() {
     });
   }, []);
 
+  const handleCreateWordDoc = useCallback(() => {
+    setDocuments((prev) => {
+      const wordCount = prev.filter((d) => getDocumentKind(d) === 'docx').length;
+      const title = wordCount === 0 ? '新 Word 文档' : `新 Word 文档 ${wordCount + 1}`;
+      const newDoc: MarkdownDocument = {
+        id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title,
+        docKind: 'docx',
+        content: createBlankDocxHtml(title),
+        updatedAt: Date.now(),
+        isDirty: false,
+      };
+      setActiveDocId(newDoc.id);
+      return [...prev, newDoc];
+    });
+  }, []);
+
   const triggerDownload = useCallback((filename: string, mimeType: string, content: string) => {
     const blob = new Blob([content], { type: mimeType });
     const url = URL.createObjectURL(blob);
@@ -823,6 +887,21 @@ export default function App() {
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
   }, []);
+
+  const triggerBinaryDownload = useCallback(
+    (filename: string, mimeType: string, bytes: Uint8Array) => {
+      const blob = new Blob([bytes.slice().buffer], { type: mimeType });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    },
+    []
+  );
 
   const handleExportHtml = useCallback(
     async (doc: MarkdownDocument = activeDoc) => {
@@ -989,7 +1068,8 @@ export default function App() {
       }
 
       const canPersistToLocal =
-        hasBoundLocalTarget(targetDoc) || Boolean(settings.defaultDocDir?.trim());
+        getDocumentKind(targetDoc) !== 'pdf' &&
+        (hasBoundLocalTarget(targetDoc) || Boolean(settings.defaultDocDir?.trim()));
 
       if (!canPersistToLocal) {
         try {
@@ -1007,6 +1087,40 @@ export default function App() {
       if (autoSavingIdsRef.current.has(targetDoc.id)) return;
       autoSavingIdsRef.current.add(targetDoc.id);
       try {
+        if (getDocumentKind(targetDoc) === 'docx') {
+          if (!hasBoundLocalTarget(targetDoc)) return;
+          const preserved = await loadDocxPreservedContext(targetDoc.id);
+          const docxBytes = buildDocxBytes(targetDoc.content, targetDoc.title, preserved);
+          const res = await saveDocxDocumentToLocal(targetDoc, docxBytes, {
+            forceSaveAs: false,
+            defaultDocDir: settings.defaultDocDir,
+            onDownloadFallback: (filename, bytes) =>
+              triggerBinaryDownload(
+                filename,
+                'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                bytes
+              ),
+          });
+          if (res.saved) {
+            lastAutoSavedSigRef.current.set(targetDoc.id, sig);
+            setDocuments((prev) =>
+              prev.map((d) =>
+                d.id === targetDoc.id && d.updatedAt === targetDoc.updatedAt
+                  ? {
+                      ...d,
+                      filePath: res.path ?? d.filePath,
+                      title: res.name || d.title,
+                      isDirty: false,
+                    }
+                  : d
+              )
+            );
+            if (!options?.quiet) {
+              showToast(`已自动保存：${res.name || targetDoc.title}.docx`);
+            }
+          }
+          return;
+        }
         const { result, migratedPreviewMap } = await saveMarkdownDocumentToLocal(targetDoc, {
           forceSaveAs: false,
           defaultDocDir: settings.defaultDocDir,
@@ -1089,7 +1203,7 @@ export default function App() {
         attemptedLocalImagesRef.current.clear();
         setImageRetryTick((n) => n + 1);
       }
-      if (!isTauriNativeClient() || !activeDoc.filePath) return;
+      if (!isTauriNativeClient() || !activeDoc.filePath || activeDocKind !== 'markdown') return;
       const docId = activeDoc.id;
       const docPath = activeDoc.filePath;
       void readLocalFileContent(docPath).then((diskContent) => {
@@ -1141,10 +1255,122 @@ export default function App() {
     showToast,
   ]);
 
+  const handleExportDocx = useCallback(
+    async (doc: MarkdownDocument = activeDoc) => {
+      const kind = getDocumentKind(doc);
+      if (kind === 'pdf') {
+        showToast('PDF 为只读格式，请点击「转为 Word 编辑」后再导出');
+        return;
+      }
+      try {
+        const htmlContent =
+          kind === 'docx'
+            ? doc.id === activeDoc.id && wordEditorRef.current
+              ? wordEditorRef.current.getHtml()
+              : doc.content
+            : exportRichTextHtml(doc.content, imageAssets, doc.filePath);
+        const preserved =
+          kind === 'docx' ? await loadDocxPreservedContext(doc.id) : null;
+        const docxBytes = buildDocxBytes(htmlContent, doc.title, preserved);
+        const res = await saveDocxDocumentToLocal(
+          { ...doc, filePath: kind === 'docx' ? doc.filePath : undefined },
+          docxBytes,
+          {
+            forceSaveAs: kind !== 'docx',
+            defaultDocDir: settings.defaultDocDir,
+            onDownloadFallback: (filename, bytes) =>
+              triggerBinaryDownload(
+                filename,
+                'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                bytes
+              ),
+          }
+        );
+        if (res.saved) {
+          if (kind === 'docx') {
+            setDocuments((prev) =>
+              prev.map((d) =>
+                d.id === doc.id
+                  ? {
+                      ...d,
+                      filePath: res.path ?? d.filePath,
+                      title: res.name || d.title,
+                      content: htmlContent,
+                      isDirty: false,
+                      updatedAt: Date.now(),
+                    }
+                  : d
+              )
+            );
+          }
+          showToast(
+            res.path
+              ? `已导出 Word：${res.path}`
+              : `已导出 Word：${res.name || doc.title || '新文档'}.docx`
+          );
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '导出 Word 文档失败');
+      }
+    },
+    [activeDoc, imageAssets, settings.defaultDocDir, showToast, triggerBinaryDownload]
+  );
+
   const handleSaveDoc = useCallback(
     async (docId: string = activeDoc.id, forceSaveAs: boolean = false): Promise<boolean> => {
       const targetDoc = documents.find((d) => d.id === docId);
       if (!targetDoc) return false;
+
+      const kind = getDocumentKind(targetDoc);
+      if (kind === 'pdf') {
+        showToast('PDF 为只读预览格式，可点击「转为 Word 编辑」或「提取 Markdown」');
+        return false;
+      }
+
+      if (kind === 'docx') {
+        try {
+          const latestHtml =
+            targetDoc.id === activeDoc.id && wordEditorRef.current
+              ? wordEditorRef.current.getHtml()
+              : targetDoc.content;
+          const preserved = await loadDocxPreservedContext(targetDoc.id);
+          const docxBytes = buildDocxBytes(latestHtml, targetDoc.title, preserved);
+          const res = await saveDocxDocumentToLocal(targetDoc, docxBytes, {
+            forceSaveAs,
+            defaultDocDir: settings.defaultDocDir,
+            onDownloadFallback: (filename, bytes) =>
+              triggerBinaryDownload(
+                filename,
+                'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                bytes
+              ),
+          });
+          if (!res.saved) return false;
+          setDocuments((prev) =>
+            prev.map((d) =>
+              d.id === targetDoc.id
+                ? {
+                    ...d,
+                    filePath: res.path ?? d.filePath,
+                    title: res.name || d.title,
+                    content: latestHtml,
+                    isDirty: false,
+                    updatedAt: Date.now(),
+                  }
+                : d
+            )
+          );
+          showToast(
+            res.path
+              ? `已保存：${res.path}`
+              : `已保存：${res.name || targetDoc.title}.docx`
+          );
+          return true;
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : '保存 Word 文档失败');
+          return false;
+        }
+      }
 
       try {
         const { result, migratedPreviewMap } = await saveMarkdownDocumentToLocal(targetDoc, {
@@ -1232,71 +1458,116 @@ export default function App() {
       files: Array<OpenedLocalFile & { pin?: boolean }>
     ): MarkdownDocument | null => {
       if (files.length === 0) return null;
+      const nextDocs = [...documentsRef.current];
+      let targetActiveId: string | null = null;
       let lastOpenedDoc: MarkdownDocument | null = null;
-      setDocuments((prev) => {
-        const nextDocs = [...prev];
-        let targetActiveId: string | null = null;
 
-        for (const payload of files) {
-          if (payload.path) {
-            const normTarget = payload.path.replace(/\\/g, '/').toLowerCase();
-            const existingIdx = nextDocs.findIndex(
-              (d) =>
-                d.filePath &&
-                d.filePath.replace(/\\/g, '/').toLowerCase() === normTarget
-            );
-            if (existingIdx !== -1) {
-              const existing = nextDocs[existingIdx];
-              targetActiveId = existing.id;
+      for (const rawPayload of files) {
+        const docKind =
+          rawPayload.docKind || detectDocKindFromName(rawPayload.path || rawPayload.name);
+        let payload: OpenedLocalFile & { pin?: boolean } = { ...rawPayload, docKind };
+        let preserved: { preservedEntries: Record<string, Uint8Array> } | undefined;
+        let pdfBytes: Uint8Array | undefined;
+
+        if (docKind === 'docx' && rawPayload.binaryBytes) {
+          const parsed = parseDocxBytes(rawPayload.binaryBytes);
+          payload = { ...payload, content: parsed.html };
+          preserved = parsed.preserved;
+        } else if (docKind === 'pdf' && rawPayload.binaryBytes) {
+          payload = { ...payload, content: rawPayload.content || '' };
+          pdfBytes = rawPayload.binaryBytes;
+        }
+
+        let targetDocId: string | null = null;
+        if (payload.path) {
+          const normTarget = payload.path.replace(/\\/g, '/').toLowerCase();
+          const existingIdx = nextDocs.findIndex(
+            (d) =>
+              d.filePath &&
+              d.filePath.replace(/\\/g, '/').toLowerCase() === normTarget
+          );
+          if (existingIdx !== -1) {
+            const existing = nextDocs[existingIdx];
+            targetDocId = existing.id;
+            targetActiveId = existing.id;
+            if (docKind === 'markdown') {
               diskBaselineRef.current.set(existing.id, payload.content);
-              const nextDoc = {
-                ...existing,
-                content:
-                  !existing.isDirty && existing.content !== payload.content
-                    ? payload.content
-                    : existing.content,
-                isPinned: payload.pin ? true : existing.isPinned,
-              };
-              nextDocs[existingIdx] = nextDoc;
-              lastOpenedDoc = nextDoc;
-              continue;
             }
+            const updatedDoc: MarkdownDocument = {
+              ...existing,
+              docKind,
+              readOnly: docKind === 'pdf',
+              content:
+                !existing.isDirty && existing.content !== payload.content
+                  ? payload.content
+                  : existing.content,
+              isPinned: payload.pin ? true : existing.isPinned,
+            };
+            nextDocs[existingIdx] = updatedDoc;
+            lastOpenedDoc = updatedDoc;
           }
+        }
 
+        if (!targetDocId) {
+          targetDocId = `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
           const newDoc: MarkdownDocument = {
-            id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            id: targetDocId,
             title: payload.name || '无标题',
+            docKind,
+            readOnly: docKind === 'pdf',
             content: payload.content,
             filePath: payload.path,
             isDirty: false,
             isPinned: Boolean(payload.pin),
             updatedAt: Date.now(),
           };
-          if (payload.path) {
+          if (payload.path && docKind === 'markdown') {
             diskBaselineRef.current.set(newDoc.id, payload.content);
           }
-
-          if (payload.browserHandle) {
-            bindBrowserFileHandle(newDoc.id, payload.browserHandle);
-          }
-          if (payload.browserRootHandle) {
-            bindBrowserDocWorkspaceRoot(
-              newDoc.id,
-              payload.browserRootHandle,
-              payload.docRelDir || ''
-            );
-          }
-
           nextDocs.push(newDoc);
           targetActiveId = newDoc.id;
           lastOpenedDoc = newDoc;
         }
 
-        if (targetActiveId) {
-          setActiveDocId(targetActiveId);
+        if (payload.browserHandle) {
+          bindBrowserFileHandle(targetDocId, payload.browserHandle);
         }
-        return nextDocs;
-      });
+        if (payload.browserRootHandle) {
+          bindBrowserDocWorkspaceRoot(
+            targetDocId,
+            payload.browserRootHandle,
+            payload.docRelDir || ''
+          );
+        }
+        if (preserved) {
+          void saveDocxPreservedContext(targetDocId, preserved);
+        }
+        if (pdfBytes) {
+          const capturedId = targetDocId;
+          const capturedBytes = pdfBytes;
+          const capturedTitle = lastOpenedDoc?.title || 'PDF 文档';
+          void savePdfBytesForDoc(capturedId, capturedBytes).then(() =>
+            extractPdfContent(capturedBytes, capturedTitle)
+              .then((extracted) => {
+                if (!extracted.plainText) return;
+                setDocuments((cur) =>
+                  cur.map((d) =>
+                    d.id === capturedId && !d.content
+                      ? { ...d, content: extracted.plainText }
+                      : d
+                  )
+                );
+              })
+              .catch(() => {})
+          );
+        }
+      }
+
+      documentsRef.current = nextDocs;
+      setDocuments(nextDocs);
+      if (targetActiveId) {
+        setActiveDocId(targetActiveId);
+      }
       return lastOpenedDoc;
     },
     []
@@ -1562,19 +1833,67 @@ export default function App() {
   }, [documents, handleAutoSaveDoc, settings.defaultDocDir, settings.saveMode]);
 
   const handleImportFile = useCallback(
-    (file: File) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const content = typeof reader.result === 'string' ? reader.result : '';
-        const rawTitle = file.name.replace(/\.(md|markdown|txt)$/i, '') || '导入文稿';
+    async (file: File) => {
+      const kind = detectDocKindFromName(file.name);
+      const rawTitle = stripDocExtension(file.name);
+      try {
+        if (kind === 'docx' || kind === 'pdf') {
+          const binaryBytes = new Uint8Array(await file.arrayBuffer());
+          openDocumentPayload({
+            path: file.name,
+            name: rawTitle,
+            content: '',
+            docKind: kind,
+            binaryBytes,
+          });
+          return;
+        }
+        const content = await file.text();
         openDocumentPayload({
+          path: file.name,
           name: rawTitle,
           content,
+          docKind: 'markdown',
         });
-      };
-      reader.readAsText(file, 'utf-8');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : `读取文件 ${file.name} 失败`);
+      }
     },
-    [openDocumentPayload]
+    [openDocumentPayload, showToast]
+  );
+
+  const handleOpenConvertedMarkdown = useCallback(
+    (markdown: string, title: string) => {
+      const newDoc: MarkdownDocument = {
+        id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: title || '转换文稿',
+        docKind: 'markdown',
+        content: markdown,
+        updatedAt: Date.now(),
+        isDirty: true,
+      };
+      setDocuments((prev) => [...prev, newDoc]);
+      setActiveDocId(newDoc.id);
+      showToast(`已生成 Markdown 副本：${newDoc.title}`);
+    },
+    [showToast]
+  );
+
+  const handleOpenConvertedWord = useCallback(
+    (wordHtml: string, title: string) => {
+      const newDoc: MarkdownDocument = {
+        id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: title || '转换 Word 文档',
+        docKind: 'docx',
+        content: wordHtml,
+        updatedAt: Date.now(),
+        isDirty: true,
+      };
+      setDocuments((prev) => [...prev, newDoc]);
+      setActiveDocId(newDoc.id);
+      showToast(`已生成可编辑 Word 副本：${newDoc.title}`);
+    },
+    [showToast]
   );
 
   const pushClosedDoc = useCallback((doc: MarkdownDocument) => {
@@ -1589,6 +1908,7 @@ export default function App() {
   const performCloseDoc = useCallback(
     (id: string) => {
       releaseBrowserFileHandle(id);
+      void removeBinaryAssetsForDoc(id);
       setDocuments((prev) => {
         const idx = prev.findIndex((d) => d.id === id);
         if (idx === -1) return prev;
@@ -1757,7 +2077,9 @@ export default function App() {
     };
 
     const onWindowPaste = (e: ClipboardEvent) => {
+      if (activeDocKind !== 'markdown') return;
       const target = e.target as HTMLElement | null;
+      if (target && target.isContentEditable) return;
       if (target && target.tagName === 'TEXTAREA') {
         if (target.dataset.mdImagePaste === 'true') {
           return;
@@ -1780,6 +2102,7 @@ export default function App() {
     };
   }, [
     activeDoc.id,
+    activeDocKind,
     documents,
     handleAutoSaveDoc,
     handleCreateDoc,
@@ -1814,13 +2137,19 @@ export default function App() {
 
     const imageFiles = files.filter((f) => f.type.startsWith('image/'));
     if (imageFiles.length > 0) {
-      handleUploadImages(imageFiles);
+      if (activeDocKind === 'docx') {
+        void wordEditorRef.current?.insertImages(imageFiles);
+      } else if (activeDocKind === 'pdf') {
+        showToast('PDF 为只读预览格式，不支持直接插入图片');
+      } else {
+        void handleUploadImages(imageFiles);
+      }
       return;
     }
 
-    const mdFile = files.find((f) => /\.(md|markdown|txt)$/i.test(f.name));
-    if (mdFile) {
-      handleImportFile(mdFile);
+    const docFile = files.find((f) => /\.(md|markdown|txt|docx|pdf)$/i.test(f.name));
+    if (docFile) {
+      void handleImportFile(docFile);
     }
   };
 
@@ -1846,13 +2175,13 @@ export default function App() {
       <input
         ref={browserFileInputRef}
         type="file"
-        accept=".md,.markdown,.txt"
-        aria-label="打开本地 Markdown 文件"
+        accept=".md,.markdown,.txt,.docx,.pdf"
+        aria-label="打开本地文档（Markdown / Word / PDF）"
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0];
           if (file) {
-            handleImportFile(file);
+            void handleImportFile(file);
             e.target.value = '';
           }
         }}
@@ -1862,7 +2191,7 @@ export default function App() {
       {isDraggingOver && (
         <div className="pointer-events-none fixed inset-3 z-50 rounded-2xl border-2 border-dashed border-accent bg-canvas/80 flex items-center justify-center">
           <span className="text-sm font-medium text-ink">
-            松开以插入图片或打开 Markdown 文稿
+            松开以插入图片或打开 Markdown / Word / PDF 文档
           </span>
         </div>
       )}
@@ -1895,6 +2224,7 @@ export default function App() {
             setActiveDocId(id);
           }}
           onCreateDoc={handleCreateDoc}
+          onCreateWordDoc={handleCreateWordDoc}
           onCloseDoc={requestCloseDoc}
           onCloseOtherDocs={handleCloseOtherDocs}
           onTogglePinDoc={handleTogglePinDoc}
@@ -1910,6 +2240,9 @@ export default function App() {
           onRevealDoc={handleRevealDoc}
           onExportHtml={(doc) => {
             void handleExportHtml(doc);
+          }}
+          onExportDocx={(doc) => {
+            void handleExportDocx(doc);
           }}
           onPrintPdf={handlePrintPdf}
           onCopyRichText={(doc) => {
@@ -2090,7 +2423,45 @@ export default function App() {
               }}
             />
 
-            {mode === 'preview' && (
+            {activeDocKind === 'docx' && (
+              <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
+                <WordEditor
+                  ref={wordEditorRef}
+                  docId={activeDoc.id}
+                  title={activeDoc.title}
+                  html={activeDoc.content}
+                  onChange={updateActiveContent}
+                  onEditorBlur={() => {
+                    void handleAutoSaveDoc(activeDoc.id);
+                  }}
+                  onExportDocx={() => {
+                    void handleSaveDoc(activeDoc.id, !hasBoundLocalTarget(activeDoc));
+                  }}
+                  onConvertToMarkdown={() => {
+                    const md = wordHtmlToMarkdown(
+                      wordEditorRef.current?.getHtml() || activeDoc.content
+                    );
+                    handleOpenConvertedMarkdown(md, `${activeDoc.title || 'Word 文档'} (Markdown)`);
+                  }}
+                  onPrintPdf={() => handlePrintPdf(activeDoc.id)}
+                  onNotify={showToast}
+                />
+              </div>
+            )}
+
+            {activeDocKind === 'pdf' && (
+              <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
+                <PdfViewer
+                  docId={activeDoc.id}
+                  title={activeDoc.title}
+                  onConvertToMarkdown={handleOpenConvertedMarkdown}
+                  onConvertToWord={handleOpenConvertedWord}
+                  onNotify={showToast}
+                />
+              </div>
+            )}
+
+            {activeDocKind === 'markdown' && mode === 'preview' && (
               <div className="print-canvas flex-1 min-w-0 min-h-0">
                 <DirectPreview
                   ref={directPreviewRef}
@@ -2116,7 +2487,7 @@ export default function App() {
               </div>
             )}
 
-            {mode === 'source' && (
+            {activeDocKind === 'markdown' && mode === 'source' && (
               <>
                 <div className="no-print flex-1 min-w-0 min-h-0">
                   <SourceEditor
@@ -2151,7 +2522,7 @@ export default function App() {
               </>
             )}
 
-            {mode === 'split' && (
+            {activeDocKind === 'markdown' && mode === 'split' && (
               <div
                 ref={splitContainerRef}
                 style={{ '--split-left': `${splitPercent}%` } as React.CSSProperties}

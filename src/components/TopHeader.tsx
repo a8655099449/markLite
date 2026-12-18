@@ -6,7 +6,6 @@ import {
   Copy,
   Eye,
   FileCode,
-  FileText,
   Folder,
   FolderOpen,
   Keyboard,
@@ -22,8 +21,10 @@ import {
 } from 'lucide-react';
 import { APP_VERSION } from '../constants/version';
 import type { EditorMode, MarkdownDocument } from '../types/editor';
+import { getDocumentKind } from '../utils/docType';
 import { BrandMark } from './BrandMark';
 import { DocContextMenu } from './DocContextMenu';
+import { FileTypeIcon } from './FileTypeIcon';
 import {
   closeNativeWindow,
   hasBrowserDirectoryPicker,
@@ -47,6 +48,7 @@ interface TopHeaderProps {
   hasUpdateAvailable?: boolean;
   onSelectDoc: (id: string) => void;
   onCreateDoc: () => void;
+  onCreateWordDoc: () => void;
   onCloseDoc: (id: string) => void;
   onCloseOtherDocs: (keepId: string) => void;
   onTogglePinDoc: (id: string) => void;
@@ -55,6 +57,7 @@ interface TopHeaderProps {
   onCopyDocPath: (doc: MarkdownDocument) => void;
   onRevealDoc: (filePath: string) => void;
   onExportHtml: (doc: MarkdownDocument) => void;
+  onExportDocx: (doc: MarkdownDocument) => void;
   onPrintPdf: (docId: string) => void;
   onCopyRichText: (doc: MarkdownDocument) => void;
   onReorderDocs: (fromId: string, toId: string) => void;
@@ -83,6 +86,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   hasUpdateAvailable = false,
   onSelectDoc,
   onCreateDoc,
+  onCreateWordDoc,
   onCloseDoc,
   onCloseOtherDocs,
   onTogglePinDoc,
@@ -91,6 +95,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onCopyDocPath,
   onRevealDoc,
   onExportHtml,
+  onExportDocx,
   onPrintPdf,
   onCopyRichText,
   onReorderDocs,
@@ -213,10 +218,25 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
                 >
                   <span className="flex items-center gap-2">
-                    <Plus className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                    <span>新建文稿</span>
+                    <FileTypeIcon kind="markdown" className="w-3.5 h-3.5 shrink-0" />
+                    <span>新建 Markdown</span>
                   </span>
                   <span className="text-[10px] text-ink-muted">Ctrl+N</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setLogoMenuOpen(false);
+                    onCreateWordDoc();
+                  }}
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <FileTypeIcon kind="docx" className="w-3.5 h-3.5 shrink-0" />
+                    <span>新建 Word (.docx)</span>
+                  </span>
                 </button>
 
                 <button
@@ -257,6 +277,21 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   if (!activeDoc) return null;
                   return (
                     <>
+                      {getDocumentKind(activeDoc) !== 'pdf' && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setLogoMenuOpen(false);
+                            onExportDocx(activeDoc);
+                          }}
+                          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                        >
+                          <FileTypeIcon kind="docx" className="w-3.5 h-3.5 shrink-0" />
+                          <span>导出 Word (.docx)</span>
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         role="menuitem"
@@ -488,11 +523,10 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                       : 'bg-transparent border-transparent text-ink-muted hover:text-ink hover:bg-subtle/70'
                   } ${isDragTarget ? 'ring-1 ring-accent' : ''}`}
                 >
-                  <FileText
-                    className={`w-3.5 h-3.5 shrink-0 ${
-                      isActive ? 'text-accent' : 'text-ink-muted/70'
-                    }`}
-                    aria-hidden="true"
+                  <FileTypeIcon
+                    kind={doc.docKind}
+                    fileName={doc.filePath || doc.title}
+                    className="w-3.5 h-3.5 shrink-0"
                   />
 
                   {isEditing ? (
@@ -574,44 +608,74 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           />
         </div>
 
-        {/* Right: 3 Core Modes + Native Custom Window Controls */}
+        {/* Right: 3 Core Modes (for Markdown) / Format Badge + Native Custom Window Controls */}
         <div className="flex items-center h-full shrink-0">
-          <div
-            role="tablist"
-            aria-label="编辑模式"
-            className={`flex items-center gap-0.5 p-0.5 rounded-lg bg-subtle border border-hairline shrink-0 ${
-              isNativeDesktop ? 'mr-1.5' : 'mr-2.5'
-            }`}
-          >
-            {(
-              [
-                { id: 'preview', label: '直接预览', shortcut: 'Ctrl+1', Icon: Eye },
-                { id: 'source', label: '源代码', shortcut: 'Ctrl+2', Icon: Code2 },
-                { id: 'split', label: '双屏', shortcut: 'Ctrl+3', Icon: Columns2 },
-              ] as const
-            ).map((item) => {
-              const active = mode === item.id;
-              const Icon = item.Icon;
+          {(() => {
+            const activeDoc = documents.find((d) => d.id === activeDocId) || documents[0];
+            const activeKind = getDocumentKind(activeDoc);
+            if (activeKind === 'docx') {
               return (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  aria-label={item.label}
-                  title={`${item.label} (${item.shortcut})`}
-                  onClick={() => onModeChange(item.id)}
-                  className={`w-7 h-7 flex items-center justify-center rounded-md transition-colors shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
-                    active
-                      ? 'bg-surface text-ink shadow-2xs'
-                      : 'text-ink-muted hover:text-ink'
+                <div
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400 text-[11px] font-medium shrink-0 ${
+                    isNativeDesktop ? 'mr-1.5' : 'mr-2.5'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5" aria-hidden="true" />
-                </button>
+                  <FileTypeIcon kind="docx" className="w-3.5 h-3.5" />
+                  <span>Word 排版</span>
+                </div>
               );
-            })}
-          </div>
+            }
+            if (activeKind === 'pdf') {
+              return (
+                <div
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-500/10 text-rose-600 dark:text-rose-400 text-[11px] font-medium shrink-0 ${
+                    isNativeDesktop ? 'mr-1.5' : 'mr-2.5'
+                  }`}
+                >
+                  <FileTypeIcon kind="pdf" className="w-3.5 h-3.5" />
+                  <span>PDF 只读</span>
+                </div>
+              );
+            }
+            return (
+              <div
+                role="tablist"
+                aria-label="编辑模式"
+                className={`flex items-center gap-0.5 p-0.5 rounded-lg bg-subtle border border-hairline shrink-0 ${
+                  isNativeDesktop ? 'mr-1.5' : 'mr-2.5'
+                }`}
+              >
+                {(
+                  [
+                    { id: 'preview', label: '直接预览', shortcut: 'Ctrl+1', Icon: Eye },
+                    { id: 'source', label: '源代码', shortcut: 'Ctrl+2', Icon: Code2 },
+                    { id: 'split', label: '双屏', shortcut: 'Ctrl+3', Icon: Columns2 },
+                  ] as const
+                ).map((item) => {
+                  const active = mode === item.id;
+                  const Icon = item.Icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      aria-label={item.label}
+                      title={`${item.label} (${item.shortcut})`}
+                      onClick={() => onModeChange(item.id)}
+                      className={`w-7 h-7 flex items-center justify-center rounded-md transition-colors shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
+                        active
+                          ? 'bg-surface text-ink shadow-2xs'
+                          : 'text-ink-muted hover:text-ink'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })()}
 
           {isNativeDesktop && (
             <div className="flex items-center h-full border-l border-hairline/70">
