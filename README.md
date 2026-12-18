@@ -11,6 +11,16 @@
 - **下载最新安装包**：[GitHub Releases](https://github.com/a8655099449/markLite/releases)
 - **开源协议**：[MIT License](./LICENSE)
 
+### macOS 小白安装指南（无需付费公证，30 秒直接装好）
+
+- **方式一 · 一行命令全自动安装（最推荐，无任何弹窗拦截）**：打开 Mac「终端（Terminal）」，复制粘贴回车即可自动下载最新 `.dmg` 并装入应用程序：
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/a8655099449/markLite/main/scripts/install-mac.sh | bash
+  ```
+- **方式二 · 下载 `.dmg` 手动拖拽安装**：
+  1. 双击打开 `.dmg` 后，按界面引导先把 **MarkLite** 拖入 **Applications**（请勿直接在镜像内运行）；
+  2. 如果首次打开提示“已损坏”或“无法验证开发者”，前往 **系统设置 → 隐私与安全性** 滑到底部点击 **「仍要打开」**，或在终端执行一次 `xattr -cr /Applications/MarkLite.app` 即可永久正常使用。
+
 ---
 
 ## 核心特性
@@ -107,6 +117,6 @@ MarkLite is a 100% local-first offline Markdown editor. It does not collect, upl
 You can verify downloaded installers against the `SHA256SUMS.txt` manifest attached to each release, or inspect Windows Authenticode signatures once signed:
 
 ```powershell
-Get-FileHash .\MarkLite_0.2.2_x64-setup.exe -Algorithm SHA256
-Get-AuthenticodeSignature .\MarkLite_0.2.2_x64-setup.exe | Format-List Status, SignerCertificate
+Get-FileHash .\MarkLite_0.2.3_x64-setup.exe -Algorithm SHA256
+Get-AuthenticodeSignature .\MarkLite_0.2.3_x64-setup.exe | Format-List Status, SignerCertificate
 ```

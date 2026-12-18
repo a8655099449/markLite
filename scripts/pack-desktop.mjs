@@ -367,10 +367,17 @@ function buildStyledMacDmg(version, appBundle) {
   fs.writeFileSync(
     path.join(stageDir, '首次打开必看.txt'),
     [
-      'MarkLite macOS 安装指引：',
-      '1. 请先将左侧 MarkLite.app 拖拽到右侧 Applications 文件夹中，再从“应用程序”打开（不要直接在磁盘映像内运行）。',
-      '2. 本项目为未购买 Apple 开发者公证的开源构建；若 macOS 提示“已损坏”或“无法验证开发者”，请在“终端”执行以下命令解除隔离即可正常启动：',
-      '   xattr -cr /Applications/MarkLite.app',
+      'MarkLite macOS 简易安装指南（免费开源版未购 $99 苹果公证）：',
+      '',
+      '【方式一：最省心 · 终端一行自动安装（免弹窗、无需拖拽）】',
+      '打开 Mac「终端（Terminal）」，复制运行下面这一行即可自动装好并打开：',
+      'curl -fsSL https://raw.githubusercontent.com/a8655099449/markLite/main/scripts/install-mac.sh | bash',
+      '',
+      '【方式二：手动拖入安装后放行】',
+      '1. 先把 MarkLite.app 拖入 Applications（应用程序）文件夹（不要直接在镜像窗口中双击启动）。',
+      '2. 若首次启动遇「已损坏」或「无法验证开发者」弹窗：',
+      '   - 方法 A（鼠标放行）：打开「系统设置 → 隐私与安全性」→ 滑到底部点击「仍要打开」；',
+      '   - 方法 B（命令放行）：打开 Mac「终端」粘贴运行一次：xattr -cr /Applications/MarkLite.app',
       '',
     ].join('\n'),
     'utf8'
@@ -414,9 +421,9 @@ function buildStyledMacDmg(version, appBundle) {
       fs.existsSync(bgSrc)
         ? `    set background picture of viewOptions to file ".background:dmg-background.png"`
         : '',
-      `    set position of item "MarkLite.app" of container window to {180, 170}`,
-      `    set position of item "Applications" of container window to {480, 170}`,
-      `    set position of item "首次打开必看.txt" of container window to {330, 326}`,
+      `    set position of item "MarkLite.app" of container window to {180, 148}`,
+      `    set position of item "Applications" of container window to {480, 148}`,
+      `    set position of item "首次打开必看.txt" of container window to {330, 356}`,
       `    close`,
       `    open`,
       `    update without registering applications`,
