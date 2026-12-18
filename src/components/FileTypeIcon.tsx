@@ -9,7 +9,7 @@ interface FileTypeIconProps {
 }
 
 /**
- * Colorful vector SVG icon distinguishing Markdown, Word (.docx), and PDF (.pdf) files.
+ * Colorful vector SVG icon distinguishing Markdown, Word (.docx), PDF (.pdf), and Image files.
  */
 export const FileTypeIcon: React.FC<FileTypeIconProps> = ({
   kind,
@@ -58,6 +58,30 @@ export const FileTypeIcon: React.FC<FileTypeIconProps> = ({
         <path
           d="M7.1 16.2v-3.4h1.35c.72 0 1.15.4 1.15 1.05 0 .66-.43 1.07-1.15 1.07h-.58v1.28H7.1Zm.77-1.92h.52c.3 0 .48-.15.48-.43 0-.27-.18-.42-.48-.42h-.52v.85Zm2.38 1.92v-3.4h1.2c1.03 0 1.66.62 1.66 1.7s-.63 1.7-1.66 1.7h-1.2Zm.77-.64h.41c.57 0 .9-.38.9-1.06 0-.68-.33-1.06-.9-1.06h-.41v2.12Zm2.84.64v-3.4h2.2v.64h-1.43v.76h1.24v.62h-1.24v1.38h-.77Z"
           fill="#DC2626"
+        />
+      </svg>
+    );
+  }
+
+  if (resolvedKind === 'image') {
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        xmlns="http://www.w3.org/2000/svg"
+        className={className}
+        aria-hidden="true"
+      >
+        <path
+          d="M5.5 2.5h8.2L19.5 8.3V20a1.5 1.5 0 0 1-1.5 1.5H5.5A1.5 1.5 0 0 1 4 20V4a1.5 1.5 0 0 1 1.5-1.5Z"
+          fill="#059669"
+        />
+        <path d="M13.7 2.5v4.3a1.5 1.5 0 0 0 1.5 1.5h4.3L13.7 2.5Z" fill="#A7F3D0" />
+        <circle cx="9.2" cy="11.2" r="1.45" fill="#FFFFFF" />
+        <path
+          d="M6.3 18.1 10.1 13.8l2.5 2.7 1.8-2 3.3 3.6H6.3Z"
+          fill="#FFFFFF"
+          fillOpacity="0.95"
         />
       </svg>
     );

@@ -1,14 +1,30 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   ChevronLeft,
   ChevronRight,
   FileOutput,
   FileText,
   Lock,
+  Maximize2,
+  Printer,
+  RotateCw,
+  Search,
+  StretchHorizontal,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { loadPdfBytesForDoc } from '../utils/docBinaryStore';
+import { loadPdfBytesForDoc, savePdfBytesForDoc } from '../utils/docBinaryStore';
+import { readLocalBinaryFile } from '../utils/localFileBridge';
 import {
   extractPdfContent,
   getPdfJs,
@@ -16,12 +32,20 @@ import {
   type PdfDocumentProxy,
 } from '../utils/pdfReader';
 import { FileTypeIcon } from './FileTypeIcon';
+import type { OutlineNodeItem } from './OutlinePanel';
+
+export interface PdfViewerHandle {
+  jumpToPage: (pageNumber: number) => void;
+  openSearch: () => void;
+}
 
 interface PdfViewerProps {
   docId: string;
   title: string;
+  filePath?: string;
   onConvertToMarkdown: (markdown: string, title: string) => void;
   onConvertToWord: (wordHtml: string, title: string) => void;
+  onOutlineChange?: (items: OutlineNodeItem[]) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -29,19 +53,52 @@ interface PdfPageCanvasProps {
   pdf: PdfDocumentProxy;
   pageNumber: number;
   scale: number;
+  rotation: number;
+  searchQuery?: string;
+  isActiveSearchPage?: boolean;
   onVisible?: (pageNumber: number) => void;
+}
+
+interface PdfSearchHit {
+  pageNumber: number;
+  matchIndexInPage: number;
+}
+
+function applyTextLayerHighlights(
+  textHost: HTMLElement,
+  query: string,
+  isActivePage: boolean
+): void {
+  const spans = Array.from(textHost.querySelectorAll<HTMLElement>('span'));
+  const needle = query.trim().toLowerCase();
+  for (const span of spans) {
+    span.style.backgroundColor = '';
+    span.style.borderRadius = '';
+    if (!needle) continue;
+    const text = (span.textContent || '').toLowerCase();
+    if (text.includes(needle)) {
+      span.style.backgroundColor = isActivePage
+        ? 'rgba(245, 158, 11, 0.48)'
+        : 'rgba(251, 191, 36, 0.28)';
+      span.style.borderRadius = '2px';
+    }
+  }
 }
 
 const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   pdf,
   pageNumber,
   scale,
+  rotation,
+  searchQuery = '',
+  isActiveSearchPage = false,
   onVisible,
 }) => {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
   const [inView, setInView] = useState(pageNumber <= 2);
+  const [pageError, setPageError] = useState<string | null>(null);
   const [pageSize, setPageSize] = useState<{ width: number; height: number }>({
     width: Math.round(595 * scale),
     height: Math.round(842 * scale),
@@ -77,7 +134,7 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
       try {
         const page = await pdf.getPage(pageNumber);
         if (cancelled) return;
-        const viewport = page.getViewport({ scale });
+        const viewport = page.getViewport({ scale, rotation });
         setPageSize({
           width: Math.ceil(viewport.width),
           height: Math.ceil(viewport.height),
@@ -93,12 +150,14 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
 
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.clearRect(0, 0, viewport.width, viewport.height);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
 
+        setPageError(null);
         renderTask = page.render({
           canvasContext: ctx,
           viewport,
+          transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
           canvas,
         }) as unknown as { cancel: () => void; promise: Promise<void> };
         await renderTask.promise;
@@ -119,9 +178,17 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
           });
           textLayerInstance = layer;
           await layer.render();
+          if (!cancelled && searchQuery.trim()) {
+            applyTextLayerHighlights(textHost, searchQuery, isActiveSearchPage);
+          }
         }
-      } catch {
-        // Ignore cancelled renders on zoom/unmount
+      } catch (err) {
+        if (cancelled) return;
+        const name = (err as { name?: string })?.name || '';
+        if (name === 'RenderingCancelledException') return;
+        setPageError(
+          err instanceof Error ? err.message : '当前页面渲染失败'
+        );
       }
     };
 
@@ -140,7 +207,13 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         // Ignore
       }
     };
-  }, [inView, pageNumber, pdf, scale]);
+  }, [inView, pageNumber, pdf, rotation, scale]);
+
+  useEffect(() => {
+    const textHost = textLayerRef.current;
+    if (!textHost) return;
+    applyTextLayerHighlights(textHost, searchQuery, isActiveSearchPage);
+  }, [isActiveSearchPage, searchQuery]);
 
   return (
     <div
@@ -151,6 +224,11 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
     >
       <canvas ref={canvasRef} className="block" />
       <div ref={textLayerRef} className="pdf-text-layer" />
+      {pageError && (
+        <div className="absolute inset-0 flex items-center justify-center bg-surface/90 p-4 text-center text-xs text-rose-600 dark:text-rose-400">
+          第 {pageNumber} 页渲染异常：{pageError}
+        </div>
+      )}
       <span className="no-print absolute bottom-2 right-2.5 px-1.5 py-0.5 rounded bg-black/45 text-white text-[10px] tabular-nums pointer-events-none">
         {pageNumber}
       </span>
@@ -158,211 +236,596 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   );
 };
 
-export const PdfViewer: React.FC<PdfViewerProps> = ({
-  docId,
-  title,
-  onConvertToMarkdown,
-  onConvertToWord,
-  onNotify,
-}) => {
-  const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const [pdfDoc, setPdfDoc] = useState<PdfDocumentProxy | null>(null);
-  const [numPages, setNumPages] = useState(0);
-  const [currentPage, setCurrentPage] = useState(1);
-  const [scale, setScale] = useState(1.25);
-  const [loading, setLoading] = useState(true);
-  const [extracting, setExtracting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+async function resolvePdfOutline(pdf: PdfDocumentProxy): Promise<OutlineNodeItem[]> {
+  try {
+    const rawOutline = await pdf.getOutline();
+    if (!rawOutline || rawOutline.length === 0) return [];
+    const results: OutlineNodeItem[] = [];
+    let counter = 0;
 
-  useEffect(() => {
-    let disposed = false;
-    let loadedDoc: PdfDocumentProxy | null = null;
+    const walk = async (
+      nodes: Array<{ title?: string; dest?: unknown; items?: unknown[] }>,
+      level: number
+    ) => {
+      for (const node of nodes) {
+        if (results.length >= 200) return;
+        const label = (node.title || '').trim();
+        let pageNumber: number | undefined;
+        try {
+          let dest = node.dest;
+          if (typeof dest === 'string') {
+            dest = await pdf.getDestination(dest);
+          }
+          if (Array.isArray(dest) && dest[0]) {
+            const ref = dest[0];
+            if (typeof ref === 'number') {
+              pageNumber = ref + 1;
+            } else {
+              const pageIdx = await pdf.getPageIndex(ref as never);
+              pageNumber = pageIdx + 1;
+            }
+          }
+        } catch {
+          // Skip unresolvable destination
+        }
+        if (label) {
+          results.push({
+            id: `pdf-outline-${counter++}`,
+            level: Math.min(6, Math.max(1, level)),
+            text: label,
+            pageNumber,
+          });
+        }
+        if (Array.isArray(node.items) && node.items.length > 0) {
+          await walk(
+            node.items as Array<{ title?: string; dest?: unknown; items?: unknown[] }>,
+            level + 1
+          );
+        }
+      }
+    };
 
-    setLoading(true);
-    setErrorMsg(null);
-    setPdfDoc(null);
-    setNumPages(0);
-    setCurrentPage(1);
+    await walk(
+      rawOutline as Array<{ title?: string; dest?: unknown; items?: unknown[] }>,
+      1
+    );
+    return results;
+  } catch {
+    return [];
+  }
+}
 
-    const load = async () => {
+export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
+  (
+    {
+      docId,
+      title,
+      filePath,
+      onConvertToMarkdown,
+      onConvertToWord,
+      onOutlineChange,
+      onNotify,
+    },
+    ref
+  ) => {
+    const scrollContainerRef = useRef<HTMLDivElement>(null);
+    const searchInputRef = useRef<HTMLInputElement>(null);
+    const [pdfDoc, setPdfDoc] = useState<PdfDocumentProxy | null>(null);
+    const [numPages, setNumPages] = useState(0);
+    const [currentPage, setCurrentPage] = useState(1);
+    const [scale, setScale] = useState(1.25);
+    const [rotation, setRotation] = useState(0);
+    const [loading, setLoading] = useState(true);
+    const [extracting, setExtracting] = useState(false);
+    const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+    const [searchOpen, setSearchOpen] = useState(false);
+    const [searchQuery, setSearchQuery] = useState('');
+    const [pageTexts, setPageTexts] = useState<string[]>([]);
+    const [indexingText, setIndexingText] = useState(false);
+    const [activeHitIdx, setActiveHitIdx] = useState(0);
+
+    const basePageSizeRef = useRef<{ width: number; height: number }>({
+      width: 595,
+      height: 842,
+    });
+
+    useEffect(() => {
+      let disposed = false;
+      let loadedDoc: PdfDocumentProxy | null = null;
+
+      setLoading(true);
+      setErrorMsg(null);
+      setPdfDoc(null);
+      setNumPages(0);
+      setCurrentPage(1);
+      setRotation(0);
+      setPageTexts([]);
+      setSearchOpen(false);
+      setSearchQuery('');
+      onOutlineChange?.([]);
+
+      const load = async () => {
+        try {
+          let bytes = await loadPdfBytesForDoc(docId);
+          if (!bytes && filePath) {
+            const diskBytes = await readLocalBinaryFile(filePath);
+            if (diskBytes) {
+              bytes = diskBytes;
+              await savePdfBytesForDoc(docId, diskBytes);
+            }
+          }
+          if (!bytes) {
+            throw new Error(
+              '未在当前会话缓存中找到 PDF 原始数据，请重新从本地打开该 PDF 文件'
+            );
+          }
+          const doc = await openPdfDocument(bytes);
+          if (disposed) {
+            await doc.loadingTask.destroy();
+            return;
+          }
+          loadedDoc = doc;
+          setPdfDoc(doc);
+          setNumPages(doc.numPages);
+
+          try {
+            const firstPage = await doc.getPage(1);
+            if (!disposed) {
+              const vp = firstPage.getViewport({ scale: 1 });
+              basePageSizeRef.current = { width: vp.width, height: vp.height };
+            }
+          } catch {
+            // Keep default A4 ratio
+          }
+
+          const outlineItems = await resolvePdfOutline(doc);
+          if (!disposed) {
+            onOutlineChange?.(outlineItems);
+          }
+        } catch (err) {
+          if (!disposed) {
+            setErrorMsg(
+              err instanceof Error ? err.message : 'PDF 加载失败（可能已加密或损坏）'
+            );
+          }
+        } finally {
+          if (!disposed) setLoading(false);
+        }
+      };
+
+      void load();
+
+      return () => {
+        disposed = true;
+        if (loadedDoc) {
+          void loadedDoc.loadingTask.destroy();
+        }
+      };
+    }, [docId]);
+
+    // Lazily index PDF page text only when user opens in-PDF search
+    useEffect(() => {
+      if (!searchOpen || !pdfDoc || pageTexts.length > 0 || indexingText) return;
+      let cancelled = false;
+      setIndexingText(true);
+      const run = async () => {
+        const texts: string[] = [];
+        try {
+          for (let p = 1; p <= pdfDoc.numPages; p++) {
+            if (cancelled) return;
+            const page = await pdfDoc.getPage(p);
+            const tc = await page.getTextContent();
+            const joined = tc.items
+              .map((item) => ('str' in item ? (item as { str: string }).str : ''))
+              .join(' ');
+            texts.push(joined);
+          }
+          if (!cancelled) {
+            setPageTexts(texts);
+          }
+        } finally {
+          if (!cancelled) setIndexingText(false);
+        }
+      };
+      void run();
+      return () => {
+        cancelled = true;
+      };
+    }, [indexingText, pageTexts.length, pdfDoc, searchOpen]);
+
+    const searchHits = useMemo<PdfSearchHit[]>(() => {
+      const needle = searchQuery.trim().toLowerCase();
+      if (!needle || pageTexts.length === 0) return [];
+      const hits: PdfSearchHit[] = [];
+      for (let i = 0; i < pageTexts.length; i++) {
+        const hay = pageTexts[i].toLowerCase();
+        let pos = 0;
+        let idxInPage = 0;
+        while ((pos = hay.indexOf(needle, pos)) !== -1) {
+          hits.push({ pageNumber: i + 1, matchIndexInPage: idxInPage++ });
+          pos += Math.max(1, needle.length);
+          if (hits.length >= 400) break;
+        }
+        if (hits.length >= 400) break;
+      }
+      return hits;
+    }, [pageTexts, searchQuery]);
+
+    useEffect(() => {
+      setActiveHitIdx(0);
+    }, [searchQuery]);
+
+    const jumpToPage = useCallback(
+      (targetPage: number) => {
+        const clamped = Math.max(1, Math.min(numPages || 1, targetPage));
+        setCurrentPage(clamped);
+        const container = scrollContainerRef.current;
+        const el = container?.querySelector(
+          `[data-pdf-page="${clamped}"]`
+        ) as HTMLElement | null;
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      },
+      [numPages]
+    );
+
+    const openSearch = useCallback(() => {
+      setSearchOpen(true);
+      requestAnimationFrame(() => {
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      });
+    }, []);
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        jumpToPage,
+        openSearch,
+      }),
+      [jumpToPage, openSearch]
+    );
+
+    useEffect(() => {
+      if (!searchOpen || searchHits.length === 0) return;
+      const safe = Math.min(activeHitIdx, searchHits.length - 1);
+      const hit = searchHits[safe];
+      if (hit) {
+        jumpToPage(hit.pageNumber);
+      }
+    }, [activeHitIdx, jumpToPage, searchHits, searchOpen]);
+
+    const handleFitWidth = () => {
+      const container = scrollContainerRef.current;
+      if (!container) return;
+      const availW = Math.max(320, container.clientWidth - 64);
+      const isRotated = rotation % 180 !== 0;
+      const pageW = isRotated
+        ? basePageSizeRef.current.height
+        : basePageSizeRef.current.width;
+      const next = Math.max(0.5, Math.min(2.6, Math.round((availW / pageW) * 100) / 100));
+      setScale(next);
+    };
+
+    const handleFitPage = () => {
+      const container = scrollContainerRef.current;
+      if (!container) return;
+      const availW = Math.max(320, container.clientWidth - 64);
+      const availH = Math.max(320, container.clientHeight - 64);
+      const isRotated = rotation % 180 !== 0;
+      const pageW = isRotated
+        ? basePageSizeRef.current.height
+        : basePageSizeRef.current.width;
+      const pageH = isRotated
+        ? basePageSizeRef.current.width
+        : basePageSizeRef.current.height;
+      const ratio = Math.min(availW / pageW, availH / pageH);
+      const next = Math.max(0.5, Math.min(2.6, Math.round(ratio * 100) / 100));
+      setScale(next);
+    };
+
+    const handlePrintOriginalPdf = async () => {
       try {
         const bytes = await loadPdfBytesForDoc(docId);
         if (!bytes) {
-          throw new Error('未在当前会话缓存中找到 PDF 原始数据，请重新从本地打开该 PDF 文件');
-        }
-        const doc = await openPdfDocument(bytes);
-        if (disposed) {
-          await doc.loadingTask.destroy();
+          window.print();
           return;
         }
-        loadedDoc = doc;
-        setPdfDoc(doc);
-        setNumPages(doc.numPages);
-      } catch (err) {
-        if (!disposed) {
-          setErrorMsg(err instanceof Error ? err.message : 'PDF 加载失败（可能已加密或损坏）');
+        const blob = new Blob([bytes.slice().buffer], { type: 'application/pdf' });
+        const url = URL.createObjectURL(blob);
+        const iframe = document.createElement('iframe');
+        iframe.style.position = 'fixed';
+        iframe.style.right = '0';
+        iframe.style.bottom = '0';
+        iframe.style.width = '0';
+        iframe.style.height = '0';
+        iframe.style.border = '0';
+        iframe.src = url;
+        document.body.appendChild(iframe);
+        iframe.onload = () => {
+          try {
+            iframe.contentWindow?.focus();
+            iframe.contentWindow?.print();
+          } catch {
+            window.print();
+          }
+          window.setTimeout(() => {
+            URL.revokeObjectURL(url);
+            iframe.remove();
+          }, 60_000);
+        };
+      } catch {
+        window.print();
+      }
+    };
+
+    const handleExtract = async (target: 'markdown' | 'docx') => {
+      setExtracting(true);
+      try {
+        const bytes = await loadPdfBytesForDoc(docId);
+        if (!bytes) {
+          onNotify('未找到 PDF 二进制数据，请重新打开文件');
+          return;
         }
+        const extracted = await extractPdfContent(bytes, title || 'PDF 文档');
+        if (target === 'markdown') {
+          onConvertToMarkdown(extracted.markdown, `${title || 'PDF 文档'} (提取)`);
+        } else {
+          onConvertToWord(extracted.wordHtml, `${title || 'PDF 文档'} (转换)`);
+        }
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : '提取 PDF 内容失败');
       } finally {
-        if (!disposed) setLoading(false);
+        setExtracting(false);
       }
     };
 
-    void load();
+    const activeSearchPage =
+      searchOpen && searchHits.length > 0
+        ? searchHits[Math.min(activeHitIdx, searchHits.length - 1)]?.pageNumber
+        : undefined;
 
-    return () => {
-      disposed = true;
-      if (loadedDoc) {
-        void loadedDoc.loadingTask.destroy();
-      }
-    };
-  }, [docId]);
-
-  const jumpToPage = useCallback(
-    (targetPage: number) => {
-      const clamped = Math.max(1, Math.min(numPages || 1, targetPage));
-      setCurrentPage(clamped);
-      const container = scrollContainerRef.current;
-      const el = container?.querySelector(`[data-pdf-page="${clamped}"]`) as HTMLElement | null;
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
-    },
-    [numPages]
-  );
-
-  const handleExtract = async (target: 'markdown' | 'docx') => {
-    setExtracting(true);
-    try {
-      const bytes = await loadPdfBytesForDoc(docId);
-      if (!bytes) {
-        onNotify('未找到 PDF 二进制数据，请重新打开文件');
-        return;
-      }
-      const extracted = await extractPdfContent(bytes, title || 'PDF 文档');
-      if (target === 'markdown') {
-        onConvertToMarkdown(extracted.markdown, `${title || 'PDF 文档'} (提取)`);
-      } else {
-        onConvertToWord(extracted.wordHtml, `${title || 'PDF 文档'} (转换)`);
-      }
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : '提取 PDF 内容失败');
-    } finally {
-      setExtracting(false);
-    }
-  };
-
-  return (
-    <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-canvas">
-      {/* Compact Read-Only PDF Toolbar */}
-      <div className="no-print h-10 px-3 border-b border-hairline bg-surface flex items-center justify-between gap-2 text-xs shrink-0 overflow-x-auto">
-        <div className="flex items-center gap-2 shrink-0">
-          <FileTypeIcon kind="pdf" className="w-4 h-4 shrink-0" />
-          <span className="font-medium text-ink truncate max-w-[180px]">{title || 'PDF 文档'}</span>
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-rose-500/10 text-rose-600 dark:text-rose-400 text-[11px] font-medium">
-            <Lock className="w-3 h-3" aria-hidden="true" />
-            只读预览
-          </span>
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            disabled={currentPage <= 1 || numPages === 0}
-            onClick={() => jumpToPage(currentPage - 1)}
-            title="上一页"
-            className="p-1 rounded-md text-ink-secondary hover:text-ink hover:bg-subtle disabled:opacity-40 cursor-pointer"
-          >
-            <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-          <span className="text-xs text-ink-secondary tabular-nums px-1">
-            {numPages > 0 ? `${currentPage} / ${numPages}` : '- / -'}
-          </span>
-          <button
-            type="button"
-            disabled={currentPage >= numPages || numPages === 0}
-            onClick={() => jumpToPage(currentPage + 1)}
-            title="下一页"
-            className="p-1 rounded-md text-ink-secondary hover:text-ink hover:bg-subtle disabled:opacity-40 cursor-pointer"
-          >
-            <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-
-          <div className="w-px h-4 bg-hairline mx-1" aria-hidden="true" />
-
-          <button
-            type="button"
-            onClick={() => setScale((s) => Math.max(0.6, Math.round((s - 0.15) * 100) / 100))}
-            title="缩小"
-            className="p-1 rounded-md text-ink-secondary hover:text-ink hover:bg-subtle cursor-pointer"
-          >
-            <ZoomOut className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-          <span className="text-xs text-ink-secondary tabular-nums w-11 text-center">
-            {Math.round(scale * 100)}%
-          </span>
-          <button
-            type="button"
-            onClick={() => setScale((s) => Math.min(2.4, Math.round((s + 0.15) * 100) / 100))}
-            title="放大"
-            className="p-1 rounded-md text-ink-secondary hover:text-ink hover:bg-subtle cursor-pointer"
-          >
-            <ZoomIn className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            disabled={extracting || !pdfDoc}
-            onClick={() => void handleExtract('markdown')}
-            title="将 PDF 文本提取到新的 Markdown 标签页"
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-hairline bg-canvas text-ink-secondary hover:text-ink hover:bg-subtle disabled:opacity-40 cursor-pointer"
-          >
-            <FileText className="w-3 h-3" aria-hidden="true" />
-            <span>提取 Markdown</span>
-          </button>
-          <button
-            type="button"
-            disabled={extracting || !pdfDoc}
-            onClick={() => void handleExtract('docx')}
-            title="将 PDF 内容转换为可编辑的 Word (.docx) 副本"
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40 cursor-pointer"
-          >
-            <FileOutput className="w-3 h-3" aria-hidden="true" />
-            <span>转为 Word 编辑</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Scrollable Page Canvas */}
-      <div
-        ref={scrollContainerRef}
-        className="flex-1 overflow-auto p-6 space-y-5 bg-subtle/60"
-      >
-        {loading && (
-          <div className="py-20 text-center text-xs text-ink-muted">
-            正在解析 PDF 页面...
+    return (
+      <div className="relative flex-1 flex flex-col min-w-0 min-h-0 bg-canvas">
+        {/* Compact Read-Only PDF Toolbar */}
+        <div className="no-print h-10 px-3 border-b border-hairline bg-surface flex items-center justify-between gap-2 text-xs shrink-0 overflow-x-auto">
+          <div className="flex items-center gap-2 shrink-0">
+            <FileTypeIcon kind="pdf" className="w-4 h-4 shrink-0" />
+            <span className="font-medium text-ink truncate max-w-[160px]">
+              {title || 'PDF 文档'}
+            </span>
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-rose-500/10 text-rose-600 dark:text-rose-400 text-[11px] font-medium">
+              <Lock className="w-3 h-3" aria-hidden="true" />
+              只读
+            </span>
           </div>
-        )}
-        {!loading && errorMsg && (
-          <div className="max-w-md mx-auto my-16 p-5 rounded-xl border border-hairline bg-surface text-center space-y-2">
-            <p className="text-sm font-medium text-ink">无法读取该 PDF 文档</p>
-            <p className="text-xs text-ink-muted leading-relaxed">{errorMsg}</p>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              disabled={currentPage <= 1 || numPages === 0}
+              onClick={() => jumpToPage(currentPage - 1)}
+              title="上一页"
+              className="p-1 rounded-md text-ink-secondary hover:text-ink hover:bg-subtle disabled:opacity-40 cursor-pointer"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+            <span className="text-xs text-ink-secondary tabular-nums px-1">
+              {numPages > 0 ? `${currentPage} / ${numPages}` : '- / -'}
+            </span>
+            <button
+              type="button"
+              disabled={currentPage >= numPages || numPages === 0}
+              onClick={() => jumpToPage(currentPage + 1)}
+              title="下一页"
+              className="p-1 rounded-md text-ink-secondary hover:text-ink hover:bg-subtle disabled:opacity-40 cursor-pointer"
+            >
+              <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+
+            <div className="w-px h-4 bg-hairline mx-1" aria-hidden="true" />
+
+            <button
+              type="button"
+              onClick={() =>
+                setScale((s) => Math.max(0.5, Math.round((s - 0.15) * 100) / 100))
+              }
+              title="缩小"
+              className="p-1 rounded-md text-ink-secondary hover:text-ink hover:bg-subtle cursor-pointer"
+            >
+              <ZoomOut className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+            <span className="text-xs text-ink-secondary tabular-nums w-10 text-center">
+              {Math.round(scale * 100)}%
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                setScale((s) => Math.min(2.6, Math.round((s + 0.15) * 100) / 100))
+              }
+              title="放大"
+              className="p-1 rounded-md text-ink-secondary hover:text-ink hover:bg-subtle cursor-pointer"
+            >
+              <ZoomIn className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={handleFitWidth}
+              title="适应页宽"
+              className="p-1 rounded-md text-ink-secondary hover:text-ink hover:bg-subtle cursor-pointer"
+            >
+              <StretchHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={handleFitPage}
+              title="适应整页"
+              className="p-1 rounded-md text-ink-secondary hover:text-ink hover:bg-subtle cursor-pointer"
+            >
+              <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setRotation((r) => (r + 90) % 360)}
+              title="顺时针旋转 90°"
+              className="p-1 rounded-md text-ink-secondary hover:text-ink hover:bg-subtle cursor-pointer"
+            >
+              <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+
+            <div className="w-px h-4 bg-hairline mx-1" aria-hidden="true" />
+
+            <button
+              type="button"
+              onClick={() => (searchOpen ? setSearchOpen(false) : openSearch())}
+              title="PDF 文内查找 (Ctrl+F)"
+              aria-pressed={searchOpen}
+              className={`p-1 rounded-md cursor-pointer ${
+                searchOpen
+                  ? 'bg-subtle text-accent'
+                  : 'text-ink-secondary hover:text-ink hover:bg-subtle'
+              }`}
+            >
+              <Search className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void handlePrintOriginalPdf()}
+              title="打印原版 PDF"
+              className="p-1 rounded-md text-ink-secondary hover:text-ink hover:bg-subtle cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
           </div>
-        )}
-        {!loading &&
-          !errorMsg &&
-          pdfDoc &&
-          Array.from({ length: numPages }, (_, idx) => idx + 1).map((pageNum) => (
-            <PdfPageCanvas
-              key={`${docId}-p${pageNum}`}
-              pdf={pdfDoc}
-              pageNumber={pageNum}
-              scale={scale}
-              onVisible={setCurrentPage}
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={extracting || !pdfDoc}
+              onClick={() => void handleExtract('markdown')}
+              title="将 PDF 文本提取到新的 Markdown 标签页"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-hairline bg-canvas text-ink-secondary hover:text-ink hover:bg-subtle disabled:opacity-40 cursor-pointer"
+            >
+              <FileText className="w-3 h-3" aria-hidden="true" />
+              <span>提取 Markdown</span>
+            </button>
+            <button
+              type="button"
+              disabled={extracting || !pdfDoc}
+              onClick={() => void handleExtract('docx')}
+              title="将 PDF 内容转换为可编辑的 Word (.docx) 副本"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40 cursor-pointer"
+            >
+              <FileOutput className="w-3 h-3" aria-hidden="true" />
+              <span>转为 Word 编辑</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Floating In-PDF Search Bar */}
+        {searchOpen && (
+          <div className="no-print absolute top-12 right-5 z-30 w-72 rounded-xl border border-hairline bg-surface shadow-lg p-2 flex items-center gap-1.5 text-xs">
+            <Search className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setSearchOpen(false);
+                } else if (e.key === 'Enter' && searchHits.length > 0) {
+                  e.preventDefault();
+                  if (e.shiftKey) {
+                    setActiveHitIdx(
+                      (i) => (i - 1 + searchHits.length) % searchHits.length
+                    );
+                  } else {
+                    setActiveHitIdx((i) => (i + 1) % searchHits.length);
+                  }
+                }
+              }}
+              placeholder={indexingText ? '正在索引全文...' : '在 PDF 中查找...'}
+              className="flex-1 min-w-0 bg-transparent text-ink placeholder:text-ink-muted/60 focus:outline-none"
             />
-          ))}
+            {searchQuery.trim() && (
+              <span className="text-[11px] tabular-nums text-ink-muted shrink-0">
+                {indexingText
+                  ? '...'
+                  : searchHits.length === 0
+                    ? '0/0'
+                    : `${Math.min(activeHitIdx, searchHits.length - 1) + 1}/${searchHits.length}`}
+              </span>
+            )}
+            <button
+              type="button"
+              disabled={searchHits.length === 0}
+              onClick={() =>
+                setActiveHitIdx((i) => (i - 1 + searchHits.length) % searchHits.length)
+              }
+              title="上一个"
+              className="p-1 rounded text-ink-muted hover:text-ink hover:bg-subtle disabled:opacity-35 cursor-pointer"
+            >
+              <ArrowUp className="w-3 h-3" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              disabled={searchHits.length === 0}
+              onClick={() => setActiveHitIdx((i) => (i + 1) % searchHits.length)}
+              title="下一个"
+              className="p-1 rounded text-ink-muted hover:text-ink hover:bg-subtle disabled:opacity-35 cursor-pointer"
+            >
+              <ArrowDown className="w-3 h-3" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSearchOpen(false)}
+              title="关闭"
+              className="p-1 rounded text-ink-muted hover:text-ink hover:bg-subtle cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
+        {/* Scrollable Page Canvas */}
+        <div
+          ref={scrollContainerRef}
+          className="flex-1 overflow-auto p-6 space-y-5 bg-subtle/60"
+        >
+          {loading && (
+            <div className="py-20 text-center text-xs text-ink-muted">
+              正在解析 PDF 页面...
+            </div>
+          )}
+          {!loading && errorMsg && (
+            <div className="max-w-md mx-auto my-16 p-5 rounded-xl border border-hairline bg-surface text-center space-y-2">
+              <p className="text-sm font-medium text-ink">无法读取该 PDF 文档</p>
+              <p className="text-xs text-ink-muted leading-relaxed">{errorMsg}</p>
+            </div>
+          )}
+          {!loading &&
+            !errorMsg &&
+            pdfDoc &&
+            Array.from({ length: numPages }, (_, idx) => idx + 1).map((pageNum) => (
+              <PdfPageCanvas
+                key={`${docId}-p${pageNum}`}
+                pdf={pdfDoc}
+                pageNumber={pageNum}
+                scale={scale}
+                rotation={rotation}
+                searchQuery={searchOpen ? searchQuery : ''}
+                isActiveSearchPage={activeSearchPage === pageNum}
+                onVisible={setCurrentPage}
+              />
+            ))}
+        </div>
       </div>
-    </div>
-  );
-};
+    );
+  }
+);
+
+PdfViewer.displayName = 'PdfViewer';

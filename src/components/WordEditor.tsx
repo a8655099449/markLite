@@ -7,29 +7,17 @@ import {
   Bold,
   ChevronDown,
   Code2,
-  FileDown,
-  FileText,
-  Highlighter,
-  Image as ImageIcon,
   Indent,
   Italic,
   Link2,
-  List,
-  ListOrdered,
-  Printer,
-  Redo2,
-  SeparatorHorizontal,
   Strikethrough,
-  Table2,
   Type,
   Underline,
-  Undo2,
 } from 'lucide-react';
 import { sanitizeRichWordHtml } from '../utils/docxCodec';
 import { compressImageFile } from '../utils/imageStore';
 import { sanitizeUrl } from '../utils/markdown';
-import { filterSlashCommands, type SlashCommandItem } from '../utils/multiCursor';
-import { FileTypeIcon } from './FileTypeIcon';
+import { SLASH_COMMANDS, type SlashCommandItem } from '../utils/multiCursor';
 import { ImageLightbox } from './ImageLightbox';
 import { SlashMenuPopup } from './SlashMenuPopup';
 import { WordColorPopover } from './WordColorPopover';
@@ -38,17 +26,14 @@ export interface WordEditorHandle {
   getHtml: () => string;
   focus: () => void;
   insertImages: (files: FileList | File[]) => Promise<void>;
+  scrollToHeadingIndex: (headingIndex: number) => void;
 }
 
 interface WordEditorProps {
   docId: string;
-  title: string;
   html: string;
   onChange: (nextHtml: string) => void;
   onEditorBlur?: () => void;
-  onExportDocx: () => void;
-  onConvertToMarkdown: () => void;
-  onPrintPdf: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -63,7 +48,6 @@ interface SlashMatchState {
 interface BubbleState {
   left: number;
   top: number;
-  placement: 'above' | 'below';
   bold: boolean;
   italic: boolean;
   underline: boolean;
@@ -71,53 +55,44 @@ interface BubbleState {
   code: boolean;
 }
 
-const FONT_FAMILIES = [
-  { label: '默认字体', value: '' },
-  { label: '微软雅黑', value: 'Microsoft YaHei' },
-  { label: '宋体', value: 'SimSun' },
-  { label: '黑体', value: 'SimHei' },
-  { label: '楷体', value: 'KaiTi' },
-  { label: '仿宋', value: 'FangSong' },
-  { label: '等宽 Consolas', value: 'Consolas' },
+const WORD_SLASH_COMMANDS: SlashCommandItem[] = [
+  ...SLASH_COMMANDS,
+  {
+    id: 'image',
+    label: '插入图片',
+    hint: 'img',
+    keywords: ['image', 'img', 'pic', 'tp', 'tupian', '图片'],
+    action: 'image',
+  },
+  {
+    id: 'pagebreak',
+    label: '分页符',
+    hint: 'page',
+    keywords: ['page', 'break', 'fy', 'fenye', '分页'],
+    action: 'pagebreak',
+  },
 ];
 
-const FONT_SIZES = [
-  { label: '10pt (五号)', value: '10pt' },
-  { label: '11pt', value: '11pt' },
-  { label: '12pt (小四)', value: '12pt' },
-  { label: '14pt (四号)', value: '14pt' },
-  { label: '16pt (三号)', value: '16pt' },
-  { label: '18pt (小二)', value: '18pt' },
-  { label: '22pt (二号)', value: '22pt' },
-  { label: '26pt (一号)', value: '26pt' },
-];
+function filterWordSlashCommands(query: string): SlashCommandItem[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return WORD_SLASH_COMMANDS;
+  return WORD_SLASH_COMMANDS.filter(
+    (item) =>
+      item.label.toLowerCase().includes(q) ||
+      item.hint.toLowerCase().includes(q) ||
+      item.keywords.some((kw) => kw.includes(q))
+  );
+}
 
-const LINE_HEIGHTS = [
-  { label: '1.15 倍', value: '1.15' },
-  { label: '1.5 倍', value: '1.5' },
-  { label: '1.75 倍', value: '1.75' },
-  { label: '2.0 倍', value: '2' },
-];
-
+/**
+ * Pure distraction-free A4 Word editor with slash-command insertion,
+ * floating selection formatting bubble, image lightbox, and table controls.
+ */
 export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
-  (
-    {
-      docId,
-      title,
-      html,
-      onChange,
-      onEditorBlur,
-      onExportDocx,
-      onConvertToMarkdown,
-      onPrintPdf,
-      onNotify,
-    },
-    ref
-  ) => {
+  ({ docId, html, onChange, onEditorBlur, onNotify }, ref) => {
     const containerRef = useRef<HTMLDivElement>(null);
     const editorRef = useRef<HTMLDivElement>(null);
     const imageInputRef = useRef<HTMLInputElement>(null);
-    const topColorBarRef = useRef<HTMLDivElement>(null);
     const bubbleRef = useRef<HTMLDivElement>(null);
     const savedRangeRef = useRef<Range | null>(null);
     const lastEmittedHtmlRef = useRef<string>('');
@@ -126,7 +101,6 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
     const [insideTable, setInsideTable] = useState(false);
     const [textColor, setTextColor] = useState<string | null>('#DC2626');
     const [highlightColor, setHighlightColor] = useState<string | null>('#FEF08A');
-    const [topColorMenu, setTopColorMenu] = useState<'text' | 'bg' | null>(null);
 
     const [bubble, setBubble] = useState<BubbleState | null>(null);
     const [bubbleSubmenu, setBubbleSubmenu] = useState<'block' | 'align' | 'color' | null>(null);
@@ -138,19 +112,77 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
     const [lightboxTarget, setLightboxTarget] = useState<{ src: string; alt?: string } | null>(
       null
     );
+    const [selectedImgEl, setSelectedImgEl] = useState<HTMLImageElement | null>(null);
+    const [selectedImgWidthPct, setSelectedImgWidthPct] = useState<number>(100);
+
+    // Controlled independent Undo/Redo stack so rich edits (image insert, resize, table, color) never break undo
+    const historyRef = useRef<{
+      docId: string;
+      stack: string[];
+      index: number;
+      lastPushAt: number;
+    }>({
+      docId,
+      stack: [sanitizeRichWordHtml(html)],
+      index: 0,
+      lastPushAt: 0,
+    });
 
     const slashItems = useMemo(
-      () => (slashMatch ? filterSlashCommands(slashMatch.query) : []),
+      () => (slashMatch ? filterWordSlashCommands(slashMatch.query) : []),
       [slashMatch]
     );
 
-    const emitChange = useCallback(() => {
-      const el = editorRef.current;
-      if (!el) return;
-      const cleaned = sanitizeRichWordHtml(el.innerHTML);
-      lastEmittedHtmlRef.current = cleaned;
-      onChange(cleaned);
-    }, [onChange]);
+    const pushHistorySnapshot = useCallback((cleaned: string, coalesce: boolean) => {
+      const h = historyRef.current;
+      if (h.stack[h.index] === cleaned) return;
+      const now = Date.now();
+      if (coalesce && now - h.lastPushAt < 420 && h.index === h.stack.length - 1 && h.index > 0) {
+        h.stack[h.index] = cleaned;
+        h.lastPushAt = now;
+        return;
+      }
+      const nextStack = h.stack.slice(0, h.index + 1);
+      nextStack.push(cleaned);
+      if (nextStack.length > 100) {
+        nextStack.shift();
+      }
+      h.stack = nextStack;
+      h.index = nextStack.length - 1;
+      h.lastPushAt = now;
+    }, []);
+
+    const emitChange = useCallback(
+      (coalesce: boolean = false) => {
+        const el = editorRef.current;
+        if (!el) return;
+        const cleaned = sanitizeRichWordHtml(el.innerHTML);
+        pushHistorySnapshot(cleaned, coalesce);
+        lastEmittedHtmlRef.current = cleaned;
+        onChange(cleaned);
+      },
+      [onChange, pushHistorySnapshot]
+    );
+
+    const applyHistoryDelta = useCallback(
+      (delta: -1 | 1) => {
+        const h = historyRef.current;
+        const nextIdx = h.index + delta;
+        if (nextIdx < 0 || nextIdx >= h.stack.length) return;
+        h.index = nextIdx;
+        const nextHtml = h.stack[nextIdx];
+        const el = editorRef.current;
+        if (el) {
+          el.innerHTML = nextHtml;
+          el.focus();
+        }
+        lastEmittedHtmlRef.current = nextHtml;
+        setSelectedImgEl(null);
+        setBubble(null);
+        onChange(nextHtml);
+      },
+      [onChange]
+    );
 
     const isSelectionInsideEditor = useCallback((sel: Selection | null): boolean => {
       if (!sel || sel.rangeCount === 0 || !editorRef.current) return false;
@@ -245,7 +277,6 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
       setBubble({
         left: clampedLeft,
         top,
-        placement: showBelow ? 'below' : 'above',
         bold,
         italic,
         underline,
@@ -284,9 +315,9 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
         return;
       }
       const rawLeft = (caretRect.left || hostRect.left + 48) - hostRect.left;
-      const rawTop = (caretRect.bottom || caretRect.top || hostRect.top + 80) - hostRect.top + 6;
+      const rawTop = (caretRect.bottom || caretRect.top || hostRect.top + 48) - hostRect.top + 6;
       const left = Math.max(16, Math.min(Math.max(16, hostRect.width - 230), rawLeft));
-      const top = Math.max(52, Math.min(Math.max(52, hostRect.height - 240), rawTop));
+      const top = Math.max(16, Math.min(Math.max(16, hostRect.height - 240), rawTop));
 
       setSlashMatch({
         textNode,
@@ -335,6 +366,15 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
         },
         focus: () => editorRef.current?.focus(),
         insertImages: handleInsertImages,
+        scrollToHeadingIndex: (headingIndex: number) => {
+          const el = editorRef.current;
+          if (!el) return;
+          const headings = el.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6');
+          const target = headings[headingIndex];
+          if (target) {
+            target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        },
       }),
       [handleInsertImages, html]
     );
@@ -348,18 +388,25 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
         const safe = sanitizeRichWordHtml(html);
         el.innerHTML = safe;
         lastEmittedHtmlRef.current = safe;
+        if (isDocSwitched) {
+          historyRef.current = {
+            docId,
+            stack: [safe],
+            index: 0,
+            lastPushAt: 0,
+          };
+        } else {
+          pushHistorySnapshot(safe, false);
+        }
         setBubble(null);
         setSlashMatch(null);
+        setSelectedImgEl(null);
       }
-    }, [docId, html]);
+    }, [docId, html, pushHistorySnapshot]);
 
-    // Close popovers when clicking outside
     useEffect(() => {
       const onPointerDown = (e: MouseEvent) => {
         const target = e.target as Node | null;
-        if (topColorMenu && topColorBarRef.current && !topColorBarRef.current.contains(target)) {
-          setTopColorMenu(null);
-        }
         if (bubbleSubmenu && bubbleRef.current && !bubbleRef.current.contains(target)) {
           setBubbleSubmenu(null);
         }
@@ -376,7 +423,6 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
       };
       const onKey = (e: KeyboardEvent) => {
         if (e.key === 'Escape') {
-          setTopColorMenu(null);
           setBubbleSubmenu(null);
           setSlashMatch(null);
         }
@@ -387,7 +433,7 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
         window.removeEventListener('mousedown', onPointerDown);
         window.removeEventListener('keydown', onKey);
       };
-    }, [bubble, bubbleSubmenu, topColorMenu]);
+    }, [bubble, bubbleSubmenu]);
 
     useEffect(() => {
       const onSelChange = () => {
@@ -533,54 +579,12 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
       refreshSelectionUi();
     }, [emitChange, findAncestorTag, refreshSelectionUi, restoreSavedRange, saveCurrentRange]);
 
-    const getSelectedBlockElement = (): HTMLElement | null => {
-      const sel = window.getSelection();
-      if (!sel || sel.rangeCount === 0) return null;
-      return findAncestorTag(sel.anchorNode, /^(P|H[1-6]|LI|BLOCKQUOTE|DIV|TD|TH|PRE)$/);
-    };
-
-    const applyInlineSpanStyle = (cssProp: 'fontFamily' | 'fontSize', cssVal: string) => {
+    const toggleFirstLineIndent = () => {
       const range = restoreSavedRange();
       if (!range) return;
-      if (range.collapsed) {
-        const block = getSelectedBlockElement();
-        if (block) {
-          block.style[cssProp] = cssVal;
-          emitChange();
-        }
-        return;
-      }
-      const span = document.createElement('span');
-      span.style[cssProp] = cssVal;
-      try {
-        span.appendChild(range.extractContents());
-        range.insertNode(span);
-        const sel = window.getSelection();
-        if (sel) {
-          sel.removeAllRanges();
-          const nextRange = document.createRange();
-          nextRange.selectNodeContents(span);
-          sel.addRange(nextRange);
-        }
-        saveCurrentRange();
-        emitChange();
-        refreshSelectionUi();
-      } catch {
-        // Fallback when selection spans complex table boundary
-      }
-    };
-
-    const toggleFirstLineIndent = () => {
-      const block = getSelectedBlockElement();
+      const block = findAncestorTag(range.startContainer, /^(P|H[1-6]|LI|BLOCKQUOTE|DIV|TD|TH)$/);
       if (!block) return;
       block.style.textIndent = block.style.textIndent === '2em' ? '' : '2em';
-      emitChange();
-    };
-
-    const applyLineHeight = (lh: string) => {
-      const block = getSelectedBlockElement();
-      if (!block) return;
-      block.style.lineHeight = lh;
       emitChange();
     };
 
@@ -673,6 +677,12 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
           case 'link':
             handleInsertLink();
             break;
+          case 'image':
+            imageInputRef.current?.click();
+            break;
+          case 'pagebreak':
+            insertHtmlAtCursor('<hr data-page-break="true" /><p><br /></p>');
+            break;
           default:
             break;
         }
@@ -764,12 +774,51 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
       const target = e.target;
       if (target instanceof HTMLImageElement && target.src) {
         e.preventDefault();
+        setSelectedImgEl(target);
+        const wStyle = target.style.width || '';
+        const pctMatch = wStyle.match(/^(\d+)%$/);
+        setSelectedImgWidthPct(pctMatch ? Number(pctMatch[1]) : 100);
+        return;
+      }
+      if (selectedImgEl) {
+        setSelectedImgEl(null);
+      }
+    };
+
+    const handleSheetDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+      const target = e.target;
+      if (target instanceof HTMLImageElement && target.src) {
+        e.preventDefault();
         setLightboxImgEl(target);
         setLightboxTarget({ src: target.src, alt: target.alt || undefined });
       }
     };
 
+    const applySelectedImageWidth = (pct: number) => {
+      if (!selectedImgEl) return;
+      selectedImgEl.style.width = `${pct}%`;
+      selectedImgEl.style.maxWidth = '100%';
+      selectedImgEl.style.height = 'auto';
+      setSelectedImgWidthPct(pct);
+      emitChange(false);
+    };
+
     const handleEditorKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && !e.altKey) {
+        const lower = e.key.toLowerCase();
+        if (lower === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          applyHistoryDelta(-1);
+          return;
+        }
+        if (lower === 'y' || (lower === 'z' && e.shiftKey)) {
+          e.preventDefault();
+          applyHistoryDelta(1);
+          return;
+        }
+      }
+
       if (slashMatch && slashItems.length > 0) {
         if (e.key === 'ArrowDown') {
           e.preventDefault();
@@ -797,7 +846,6 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
 
     return (
       <div ref={containerRef} className="relative flex-1 flex flex-col min-w-0 min-h-0 bg-canvas">
-        {/* Hidden Image Input */}
         <input
           ref={imageInputRef}
           type="file"
@@ -812,404 +860,7 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
           }}
         />
 
-        {/* Compact Word Formatting Bar */}
-        <div
-          ref={topColorBarRef}
-          className="no-print px-3 py-1.5 border-b border-hairline bg-surface flex flex-wrap items-center gap-1 text-xs shrink-0 relative z-20"
-        >
-          <div className="flex items-center gap-1.5 mr-1 pr-2 border-r border-hairline">
-            <FileTypeIcon kind="docx" className="w-4 h-4 shrink-0" />
-            <span className="font-medium text-ink truncate max-w-[130px]">{title || 'Word 文档'}</span>
-          </div>
-
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => exec('undo')}
-            title="撤销 (Ctrl+Z)"
-            className="p-1.5 rounded hover:bg-subtle text-ink-secondary hover:text-ink cursor-pointer"
-          >
-            <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => exec('redo')}
-            title="重做 (Ctrl+Y)"
-            className="p-1.5 rounded hover:bg-subtle text-ink-secondary hover:text-ink cursor-pointer"
-          >
-            <Redo2 className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-
-          <div className="w-px h-4 bg-hairline mx-0.5" aria-hidden="true" />
-
-          <select
-            aria-label="段落样式"
-            defaultValue="p"
-            onChange={(e) => {
-              const v = e.target.value;
-              if (v === 'blockquote') exec('formatBlock', 'blockquote');
-              else if (v === 'pre') exec('formatBlock', 'pre');
-              else exec('formatBlock', v);
-            }}
-            className="h-7 px-1.5 rounded border border-hairline bg-canvas text-ink text-xs cursor-pointer focus:outline-none"
-          >
-            <option value="p">正文</option>
-            <option value="h1">标题 1</option>
-            <option value="h2">标题 2</option>
-            <option value="h3">标题 3</option>
-            <option value="h4">标题 4</option>
-            <option value="blockquote">引用块</option>
-            <option value="pre">代码块</option>
-          </select>
-
-          <select
-            aria-label="字体"
-            defaultValue=""
-            onChange={(e) => applyInlineSpanStyle('fontFamily', e.target.value)}
-            className="h-7 px-1.5 rounded border border-hairline bg-canvas text-ink text-xs cursor-pointer focus:outline-none"
-          >
-            {FONT_FAMILIES.map((f) => (
-              <option key={f.label} value={f.value}>
-                {f.label}
-              </option>
-            ))}
-          </select>
-
-          <select
-            aria-label="字号"
-            defaultValue="12pt"
-            onChange={(e) => applyInlineSpanStyle('fontSize', e.target.value)}
-            className="h-7 px-1.5 rounded border border-hairline bg-canvas text-ink text-xs cursor-pointer focus:outline-none"
-          >
-            {FONT_SIZES.map((s) => (
-              <option key={s.value} value={s.value}>
-                {s.label}
-              </option>
-            ))}
-          </select>
-
-          <div className="w-px h-4 bg-hairline mx-0.5" aria-hidden="true" />
-
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => exec('bold')}
-            title="加粗 (Ctrl+B)"
-            className="p-1.5 rounded hover:bg-subtle text-ink-secondary hover:text-ink cursor-pointer"
-          >
-            <Bold className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => exec('italic')}
-            title="斜体 (Ctrl+I)"
-            className="p-1.5 rounded hover:bg-subtle text-ink-secondary hover:text-ink cursor-pointer"
-          >
-            <Italic className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => exec('underline')}
-            title="下划线 (Ctrl+U)"
-            className="p-1.5 rounded hover:bg-subtle text-ink-secondary hover:text-ink cursor-pointer"
-          >
-            <Underline className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => exec('strikeThrough')}
-            title="删除线"
-            className="p-1.5 rounded hover:bg-subtle text-ink-secondary hover:text-ink cursor-pointer"
-          >
-            <Strikethrough className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-
-          {/* Text Color Swatch Popover */}
-          <div className="relative">
-            <button
-              type="button"
-              aria-label="文字颜色"
-              aria-expanded={topColorMenu === 'text'}
-              title="文字颜色"
-              onMouseDown={(e) => {
-                e.preventDefault();
-                saveCurrentRange();
-              }}
-              onClick={() => setTopColorMenu((prev) => (prev === 'text' ? null : 'text'))}
-              className={`h-7 px-1.5 rounded inline-flex items-center gap-0.5 cursor-pointer transition-colors ${
-                topColorMenu === 'text'
-                  ? 'bg-subtle text-ink'
-                  : 'hover:bg-subtle text-ink-secondary hover:text-ink'
-              }`}
-            >
-              <span className="flex flex-col items-center leading-none">
-                <span className="font-bold text-[12px]">A</span>
-                <span
-                  className="w-3.5 h-[2.5px] rounded-full mt-0.5"
-                  style={{ backgroundColor: textColor || 'currentColor' }}
-                />
-              </span>
-              <ChevronDown className="w-2.5 h-2.5 text-ink-muted" aria-hidden="true" />
-            </button>
-            {topColorMenu === 'text' && (
-              <div className="absolute right-0 top-full mt-1.5 z-50">
-                <WordColorPopover
-                  mode="text"
-                  activeTextColor={textColor}
-                  onSelectTextColor={(c) => {
-                    applyColorToSelection('color', c);
-                    setTopColorMenu(null);
-                  }}
-                  onSelectBgColor={() => {}}
-                />
-              </div>
-            )}
-          </div>
-
-          {/* Highlight / Background Color Swatch Popover */}
-          <div className="relative">
-            <button
-              type="button"
-              aria-label="文字背景颜色"
-              aria-expanded={topColorMenu === 'bg'}
-              title="文字背景颜色"
-              onMouseDown={(e) => {
-                e.preventDefault();
-                saveCurrentRange();
-              }}
-              onClick={() => setTopColorMenu((prev) => (prev === 'bg' ? null : 'bg'))}
-              className={`h-7 px-1.5 rounded inline-flex items-center gap-0.5 cursor-pointer transition-colors ${
-                topColorMenu === 'bg'
-                  ? 'bg-subtle text-ink'
-                  : 'hover:bg-subtle text-ink-secondary hover:text-ink'
-              }`}
-            >
-              <span className="flex flex-col items-center leading-none">
-                <Highlighter className="w-3 h-3" aria-hidden="true" />
-                <span
-                  className="w-3.5 h-[2.5px] rounded-full mt-0.5 border border-black/10"
-                  style={{ backgroundColor: highlightColor || 'transparent' }}
-                />
-              </span>
-              <ChevronDown className="w-2.5 h-2.5 text-ink-muted" aria-hidden="true" />
-            </button>
-            {topColorMenu === 'bg' && (
-              <div className="absolute right-0 top-full mt-1.5 z-50">
-                <WordColorPopover
-                  mode="bg"
-                  activeBgColor={highlightColor}
-                  onSelectTextColor={() => {}}
-                  onSelectBgColor={(c) => {
-                    applyColorToSelection('backgroundColor', c);
-                    setTopColorMenu(null);
-                  }}
-                />
-              </div>
-            )}
-          </div>
-
-          <div className="w-px h-4 bg-hairline mx-0.5" aria-hidden="true" />
-
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => exec('justifyLeft')}
-            title="左对齐"
-            className="p-1.5 rounded hover:bg-subtle text-ink-secondary hover:text-ink cursor-pointer"
-          >
-            <AlignLeft className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => exec('justifyCenter')}
-            title="居中对齐"
-            className="p-1.5 rounded hover:bg-subtle text-ink-secondary hover:text-ink cursor-pointer"
-          >
-            <AlignCenter className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => exec('justifyRight')}
-            title="右对齐"
-            className="p-1.5 rounded hover:bg-subtle text-ink-secondary hover:text-ink cursor-pointer"
-          >
-            <AlignRight className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => exec('justifyFull')}
-            title="两端对齐"
-            className="p-1.5 rounded hover:bg-subtle text-ink-secondary hover:text-ink cursor-pointer"
-          >
-            <AlignJustify className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={toggleFirstLineIndent}
-            title="首行缩进（中文两字符）"
-            className="p-1.5 rounded hover:bg-subtle text-ink-secondary hover:text-ink cursor-pointer"
-          >
-            <Indent className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-
-          <select
-            aria-label="行距"
-            defaultValue="1.5"
-            onChange={(e) => applyLineHeight(e.target.value)}
-            title="段落行距"
-            className="h-7 px-1 rounded border border-hairline bg-canvas text-ink text-xs cursor-pointer focus:outline-none"
-          >
-            {LINE_HEIGHTS.map((l) => (
-              <option key={l.value} value={l.value}>
-                行距 {l.label}
-              </option>
-            ))}
-          </select>
-
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => exec('insertUnorderedList')}
-            title="无序列表"
-            className="p-1.5 rounded hover:bg-subtle text-ink-secondary hover:text-ink cursor-pointer"
-          >
-            <List className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => exec('insertOrderedList')}
-            title="有序列表"
-            className="p-1.5 rounded hover:bg-subtle text-ink-secondary hover:text-ink cursor-pointer"
-          >
-            <ListOrdered className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-
-          <div className="w-px h-4 bg-hairline mx-0.5" aria-hidden="true" />
-
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={handleInsertTable}
-            title="插入表格"
-            className="p-1.5 rounded hover:bg-subtle text-ink-secondary hover:text-ink cursor-pointer"
-          >
-            <Table2 className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => imageInputRef.current?.click()}
-            title="插入图片"
-            className="p-1.5 rounded hover:bg-subtle text-ink-secondary hover:text-ink cursor-pointer"
-          >
-            <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={handleInsertLink}
-            title="插入超链接"
-            className="p-1.5 rounded hover:bg-subtle text-ink-secondary hover:text-ink cursor-pointer"
-          >
-            <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => insertHtmlAtCursor('<hr data-page-break="true" /><p><br /></p>')}
-            title="插入分页符"
-            className="p-1.5 rounded hover:bg-subtle text-ink-secondary hover:text-ink cursor-pointer"
-          >
-            <SeparatorHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-
-          {insideTable && (
-            <div className="flex items-center gap-0.5 ml-1 pl-1.5 border-l border-hairline">
-              <button
-                type="button"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => mutateCurrentTable('add-row')}
-                className="px-1.5 py-0.5 rounded bg-subtle hover:bg-hover text-[11px] cursor-pointer"
-              >
-                +行
-              </button>
-              <button
-                type="button"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => mutateCurrentTable('add-col')}
-                className="px-1.5 py-0.5 rounded bg-subtle hover:bg-hover text-[11px] cursor-pointer"
-              >
-                +列
-              </button>
-              <button
-                type="button"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => mutateCurrentTable('del-row')}
-                className="px-1.5 py-0.5 rounded bg-subtle hover:bg-hover text-[11px] cursor-pointer"
-              >
-                -行
-              </button>
-              <button
-                type="button"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => mutateCurrentTable('del-col')}
-                className="px-1.5 py-0.5 rounded bg-subtle hover:bg-hover text-[11px] cursor-pointer"
-              >
-                -列
-              </button>
-              <button
-                type="button"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => mutateCurrentTable('del-table')}
-                className="px-1.5 py-0.5 rounded text-rose-600 hover:bg-rose-500/10 text-[11px] cursor-pointer"
-              >
-                删表
-              </button>
-            </div>
-          )}
-
-          <div className="ml-auto flex items-center gap-1.5 pl-2">
-            <button
-              type="button"
-              onClick={onConvertToMarkdown}
-              title="将当前 Word 文档转为 Markdown 副本"
-              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-hairline bg-canvas text-ink-secondary hover:text-ink hover:bg-subtle cursor-pointer"
-            >
-              <FileText className="w-3 h-3" aria-hidden="true" />
-              <span>转 Markdown</span>
-            </button>
-            <button
-              type="button"
-              onClick={onPrintPdf}
-              title="打印 / 导出 PDF (Ctrl+P)"
-              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-hairline bg-canvas text-ink-secondary hover:text-ink hover:bg-subtle cursor-pointer"
-            >
-              <Printer className="w-3 h-3" aria-hidden="true" />
-              <span>打印 PDF</span>
-            </button>
-            <button
-              type="button"
-              onClick={onExportDocx}
-              title="保存或导出为兼容 WPS / Office 的 .docx 文件"
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-600 text-white hover:bg-blue-700 font-medium cursor-pointer"
-            >
-              <FileDown className="w-3 h-3" aria-hidden="true" />
-              <span>保存 .docx</span>
-            </button>
-          </div>
-        </div>
-
-        {/* A4 Paper Writing Surface */}
+        {/* Pure A4 Paper Writing Surface (No Top Toolbar Clutter) */}
         <div
           onScroll={() => {
             if (bubble) setBubble(null);
@@ -1225,10 +876,11 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
             aria-multiline="true"
             aria-label="Word 文档编辑区"
             onInput={() => {
-              emitChange();
+              emitChange(true);
               detectSlashInEditor();
             }}
             onClick={handleSheetClick}
+            onDoubleClick={handleSheetDoubleClick}
             onKeyDown={handleEditorKeyDown}
             onKeyUp={() => {
               refreshSelectionUi();
@@ -1243,6 +895,107 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
             className="word-a4-sheet mx-auto w-full max-w-[794px] min-h-[1040px] bg-surface border border-hairline shadow-sm rounded-sm px-10 py-10 sm:px-16 sm:py-14 text-ink focus:outline-none print:border-0 print:shadow-none print:p-0"
           />
         </div>
+
+        {/* Contextual Image Resize Pill (When an image is selected) */}
+        {selectedImgEl && !insideTable && (
+          <div
+            onMouseDown={(e) => e.preventDefault()}
+            className="no-print absolute bottom-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1 px-2.5 py-1 rounded-xl border border-hairline bg-surface/95 backdrop-blur-sm shadow-lg text-[11px] text-ink"
+          >
+            <span className="text-ink-muted mr-1">图片缩放:</span>
+            {[30, 50, 75, 100].map((pct) => (
+              <button
+                key={pct}
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => applySelectedImageWidth(pct)}
+                className={`px-1.5 py-0.5 rounded cursor-pointer ${
+                  selectedImgWidthPct === pct
+                    ? 'bg-accent text-white'
+                    : 'bg-subtle hover:bg-hover'
+                }`}
+              >
+                {pct}%
+              </button>
+            ))}
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setLightboxImgEl(selectedImgEl);
+                setLightboxTarget({
+                  src: selectedImgEl.src,
+                  alt: selectedImgEl.alt || undefined,
+                });
+              }}
+              className="px-1.5 py-0.5 rounded bg-subtle hover:bg-hover cursor-pointer"
+            >
+              放大预览
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                selectedImgEl.remove();
+                setSelectedImgEl(null);
+                emitChange(false);
+              }}
+              className="px-1.5 py-0.5 rounded text-rose-600 hover:bg-rose-500/10 cursor-pointer"
+            >
+              删除
+            </button>
+          </div>
+        )}
+
+        {/* Subtle Contextual Table Pill (Only visible when cursor is inside a table) */}
+        {insideTable && (
+          <div
+            onMouseDown={(e) => e.preventDefault()}
+            className="no-print absolute bottom-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1 px-2.5 py-1 rounded-xl border border-hairline bg-surface/95 backdrop-blur-sm shadow-lg text-[11px] text-ink"
+          >
+            <span className="text-ink-muted mr-1">表格:</span>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => mutateCurrentTable('add-row')}
+              className="px-1.5 py-0.5 rounded bg-subtle hover:bg-hover cursor-pointer"
+            >
+              +行
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => mutateCurrentTable('add-col')}
+              className="px-1.5 py-0.5 rounded bg-subtle hover:bg-hover cursor-pointer"
+            >
+              +列
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => mutateCurrentTable('del-row')}
+              className="px-1.5 py-0.5 rounded bg-subtle hover:bg-hover cursor-pointer"
+            >
+              -行
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => mutateCurrentTable('del-col')}
+              className="px-1.5 py-0.5 rounded bg-subtle hover:bg-hover cursor-pointer"
+            >
+              -列
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => mutateCurrentTable('del-table')}
+              className="px-1.5 py-0.5 rounded text-rose-600 hover:bg-rose-500/10 cursor-pointer"
+            >
+              删表
+            </button>
+          </div>
+        )}
 
         {/* Slash (/) Quick Insert Menu */}
         {slashMatch && (
@@ -1308,11 +1061,11 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
               )}
             </div>
 
-            {/* Alignment Dropdown */}
+            {/* Alignment & Indent Dropdown */}
             <div className="relative">
               <button
                 type="button"
-                title="对齐方式"
+                title="对齐与缩进"
                 aria-label="对齐方式"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setBubbleSubmenu((prev) => (prev === 'align' ? null : 'align'))}
@@ -1322,7 +1075,7 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
                 <ChevronDown className="w-2.5 h-2.5 text-ink-muted" aria-hidden="true" />
               </button>
               {bubbleSubmenu === 'align' && (
-                <div className="absolute left-0 top-full mt-1.5 w-28 rounded-xl border border-hairline bg-surface p-1 shadow-xl z-50">
+                <div className="absolute left-0 top-full mt-1.5 w-32 rounded-xl border border-hairline bg-surface p-1 shadow-xl z-50">
                   {[
                     { label: '左对齐', cmd: 'justifyLeft', Icon: AlignLeft },
                     { label: '居中对齐', cmd: 'justifyCenter', Icon: AlignCenter },
@@ -1343,6 +1096,19 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
                       <span>{label}</span>
                     </button>
                   ))}
+                  <div className="my-1 h-px bg-hairline" aria-hidden="true" />
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      toggleFirstLineIndent();
+                      setBubbleSubmenu(null);
+                    }}
+                    className="w-full flex items-center gap-1.5 px-2 py-1 rounded-lg text-left text-xs hover:bg-subtle cursor-pointer"
+                  >
+                    <Indent className="w-3 h-3 text-ink-muted" aria-hidden="true" />
+                    <span>首行缩进</span>
+                  </button>
                 </div>
               )}
             </div>

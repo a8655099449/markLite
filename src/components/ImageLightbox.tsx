@@ -144,10 +144,11 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
         <img
           src={image.src}
           alt={image.alt || ''}
+          draggable={false}
           className={
             actualSize
-              ? 'max-w-none rounded-xl shadow-2xl'
-              : 'max-w-[90vw] max-h-[82vh] object-contain rounded-xl shadow-2xl'
+              ? 'max-w-none rounded-xl shadow-2xl select-none'
+              : 'max-w-[90vw] max-h-[82vh] object-contain rounded-xl shadow-2xl select-none'
           }
         />
       </div>

@@ -1,7 +1,7 @@
 {
   "name": "marklite",
   "private": false,
-  "version": "0.2.6",
+  "version": "0.3.0",
   "description": "Ultra-lightweight minimalist Markdown editor (< 2MB Dual-Engine Desktop Client)",
   "author": "MarkLite Contributors <opensource@marklite.app>",
   "license": "MIT",
@@ -24,11 +24,8 @@
     "pack:doctor": "node scripts/pack-desktop.mjs --doctor"
   },
   "dependencies": {
-    "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",
-    "dotenv": "^17.2.3",
-    "express": "^4.21.2",
     "fflate": "^0.8.4",
     "lucide-react": "^0.546.0",
     "pdfjs-dist": "^6.5.438",

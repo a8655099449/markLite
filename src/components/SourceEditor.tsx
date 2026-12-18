@@ -52,6 +52,7 @@ interface SourceEditorProps {
   enableMultiCursorSelectWord?: boolean;
   typewriterScroll?: boolean;
   showLineNumbers?: boolean;
+  focusMode?: boolean;
   canvasWidth?: CanvasWidthMode;
   isSplitPane?: boolean;
   onScrollRatio?: (ratio: number) => void;
@@ -64,6 +65,96 @@ interface HistorySnapshot {
   value: string;
   selections: CursorSelection[];
   primaryIndex: number;
+}
+
+interface SyntaxSpan {
+  start: number;
+  end: number;
+  cls: string;
+}
+
+function tokenizeMarkdownSourceLine(lineText: string, inFence: boolean): SyntaxSpan[] {
+  if (!lineText) return [];
+  if (/^\s*(?:```|~~~)/.test(lineText)) {
+    return [{ start: 0, end: lineText.length, cls: 'text-ink-muted/70' }];
+  }
+  if (inFence) {
+    return [{ start: 0, end: lineText.length, cls: 'text-emerald-700/90 dark:text-emerald-400/90' }];
+  }
+
+  const spans: SyntaxSpan[] = [];
+  const headingMatch = lineText.match(/^(\s*#{1,6})(\s+)(.*)$/);
+  if (headingMatch) {
+    const markerEnd = headingMatch[1].length + headingMatch[2].length;
+    spans.push({ start: 0, end: markerEnd, cls: 'text-ink-muted/55' });
+    if (markerEnd < lineText.length) {
+      spans.push({ start: markerEnd, end: lineText.length, cls: 'text-accent' });
+    }
+    return spans;
+  }
+
+  if (/^\s*(?:[-*_]\s*){3,}$/.test(lineText)) {
+    return [{ start: 0, end: lineText.length, cls: 'text-ink-muted/50' }];
+  }
+
+  let bodyOffset = 0;
+  const quoteMatch = lineText.match(/^(\s*(?:>\s*)+)/);
+  if (quoteMatch) {
+    spans.push({ start: 0, end: quoteMatch[1].length, cls: 'text-ink-muted/55' });
+    bodyOffset = quoteMatch[1].length;
+  } else {
+    const listMatch = lineText.match(/^(\s*(?:[-*+]|\d+\.)\s+(?:\[[ xX]\]\s+)?)/);
+    if (listMatch) {
+      spans.push({ start: 0, end: listMatch[1].length, cls: 'text-accent/80' });
+      bodyOffset = listMatch[1].length;
+    }
+  }
+
+  const inlineRegex =
+    /(`[^`\n]+`|\[\[[^\]\n]+\]\]|!?\[[^\]\n]*\]\([^)\n]*\)|\*\*[^*\n]+\*\*|==[^=\n]+==|~~[^~\n]+~~|\$[^$\n]+\$|(?:^|\s)#[\u4e00-\u9fa5A-Za-z][A-Za-z0-9_\u4e00-\u9fa5/-]{0,31})/g;
+  inlineRegex.lastIndex = bodyOffset;
+  let m: RegExpExecArray | null;
+  while ((m = inlineRegex.exec(lineText)) !== null) {
+    const token = m[0];
+    const start = m.index;
+    const end = start + token.length;
+    if (token.startsWith('`')) {
+      spans.push({
+        start,
+        end,
+        cls: 'text-amber-700 dark:text-amber-400 bg-subtle/80 rounded-[3px]',
+      });
+    } else if (token.startsWith('[[')) {
+      spans.push({ start, end, cls: 'text-sky-700 dark:text-sky-400' });
+    } else if (token.startsWith('![') || token.startsWith('[')) {
+      const mid = token.indexOf('](');
+      if (mid !== -1) {
+        spans.push({ start, end: start + mid + 1, cls: 'text-sky-700 dark:text-sky-400' });
+        spans.push({ start: start + mid + 1, end, cls: 'text-ink-muted/60' });
+      } else {
+        spans.push({ start, end, cls: 'text-sky-700 dark:text-sky-400' });
+      }
+    } else if (token.startsWith('**')) {
+      spans.push({ start, end: start + 2, cls: 'text-ink-muted/50' });
+      spans.push({ start: start + 2, end: end - 2, cls: 'text-ink' });
+      spans.push({ start: end - 2, end, cls: 'text-ink-muted/50' });
+    } else if (token.startsWith('==')) {
+      spans.push({
+        start,
+        end,
+        cls: 'bg-amber-200/45 dark:bg-amber-500/25 rounded-[2px]',
+      });
+    } else if (token.startsWith('~~')) {
+      spans.push({ start, end, cls: 'text-ink-muted/65 line-through' });
+    } else if (token.startsWith('$')) {
+      spans.push({ start, end, cls: 'text-violet-700 dark:text-violet-400' });
+    } else if (token.trimStart().startsWith('#')) {
+      const hashOffset = token.indexOf('#');
+      spans.push({ start: start + hashOffset, end, cls: 'text-accent/90' });
+    }
+  }
+
+  return spans;
 }
 
 const MAX_HISTORY_ENTRIES = 200;
@@ -80,6 +171,7 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
       enableMultiCursorSelectWord = true,
       typewriterScroll = false,
       showLineNumbers = false,
+      focusMode = false,
       canvasWidth = 'standard',
       isSplitPane = false,
       onScrollRatio,
@@ -102,6 +194,7 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
     const [primaryIndex, setPrimaryIndex] = useState<number>(0);
 
     const isComposingRef = useRef(false);
+    const [isComposingState, setIsComposingState] = useState(false);
     const collapseOnSelectRef = useRef(false);
     const pendingNativeSelRef = useRef<{
       sels: CursorSelection[];
@@ -738,6 +831,7 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
 
     const handleCompositionStart = () => {
       isComposingRef.current = true;
+      setIsComposingState(true);
       preCompositionRef.current = {
         value,
         selections,
@@ -747,6 +841,7 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
 
     const handleCompositionEnd = (e: React.CompositionEvent<HTMLTextAreaElement>) => {
       isComposingRef.current = false;
+      setIsComposingState(false);
       const el = e.currentTarget;
       const pre = preCompositionRef.current;
       preCompositionRef.current = null;
@@ -1078,22 +1173,53 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
       return () => observer.disconnect();
     }, [canvasWidth, isSplitPane, showLineNumbers, value]);
 
-    // Build mirror lines with selection highlights, search highlights, carets, and slash anchor
+    // Build mirror lines with syntax highlighting, selection highlights, search highlights, carets, and slash anchor
     const renderedMirrorLines = useMemo(() => {
       const rawLines = value.split('\n');
       const normalizedSels = isMulti ? selections.map(normalizeSelection) : [];
       const cursorOffsets = isMulti ? selections.map((s) => s.focus) : [];
       const slashAnchorOffset = slashTrigger ? slashTrigger.triggerEnd : -1;
+      const enableSyntaxColors = value.length <= 180_000;
+
+      // Active paragraph bounds for Focus Mode
+      let focusStartLine = activeLineIndex;
+      let focusEndLine = activeLineIndex;
+      if (focusMode && rawLines.length > 0) {
+        const clamped = Math.max(0, Math.min(activeLineIndex, rawLines.length - 1));
+        focusStartLine = clamped;
+        focusEndLine = clamped;
+        while (focusStartLine > 0 && rawLines[focusStartLine - 1].trim() !== '') {
+          focusStartLine--;
+        }
+        while (focusEndLine < rawLines.length - 1 && rawLines[focusEndLine + 1].trim() !== '') {
+          focusEndLine++;
+        }
+      }
 
       const out: React.ReactNode[] = [];
       let lineStart = 0;
+      let inCodeFence = false;
 
       for (let li = 0; li < rawLines.length; li++) {
         const lineText = rawLines[li];
         const lineEnd = lineStart + lineText.length;
+        const isFenceToggle = /^\s*(?:```|~~~)/.test(lineText);
+        const syntaxSpans = enableSyntaxColors
+          ? tokenizeMarkdownSourceLine(lineText, inCodeFence)
+          : [];
+        if (isFenceToggle) {
+          inCodeFence = !inCodeFence;
+        }
 
         // Collect boundary points relative to line [0..lineText.length]
         const cuts = new Set<number>([0, lineText.length]);
+
+        for (const sp of syntaxSpans) {
+          if (sp.end > sp.start) {
+            cuts.add(sp.start);
+            cuts.add(sp.end);
+          }
+        }
 
         const selRanges: Array<{ start: number; end: number }> = [];
         for (const s of normalizedSels) {
@@ -1176,14 +1302,21 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
               const searchHit = searchRanges.find(
                 (r) => pos >= r.start && nextPos <= r.end
               );
-              let cls = '';
+              const syntaxHit = syntaxSpans.find(
+                (r) => pos >= r.start && nextPos <= r.end
+              );
+              const clsParts: string[] = [];
+              if (syntaxHit) clsParts.push(syntaxHit.cls);
               if (inSel) {
-                cls = 'bg-[var(--selection-bg)] rounded-[2px]';
+                clsParts.push('bg-[var(--selection-bg)] rounded-[2px]');
               } else if (searchHit) {
-                cls = searchHit.active
-                  ? 'bg-amber-400/50 ring-1 ring-amber-500/70 rounded-[2px]'
-                  : 'bg-amber-300/30 rounded-[2px]';
+                clsParts.push(
+                  searchHit.active
+                    ? 'bg-amber-400/50 ring-1 ring-amber-500/70 rounded-[2px]'
+                    : 'bg-amber-300/30 rounded-[2px]'
+                );
               }
+              const cls = clsParts.join(' ');
               nodes.push(
                 cls ? (
                   <span key={`t-${nodeKey++}`} className={cls}>
@@ -1206,6 +1339,14 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
         }
 
         const isActiveLine = showLineNumbers && li === activeLineIndex;
+        const isDimmedByFocus =
+          focusMode && (li < focusStartLine || li > focusEndLine);
+        const lineClasses = [
+          isActiveLine ? 'bg-ink/[0.035] rounded-[3px]' : '',
+          isDimmedByFocus ? 'opacity-35 transition-opacity duration-150' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
 
         out.push(
           <div
@@ -1213,7 +1354,7 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
             data-line-idx={li}
             data-line-start={lineStart}
             data-line-len={lineText.length}
-            className={isActiveLine ? 'bg-ink/[0.035] rounded-[3px]' : undefined}
+            className={lineClasses || undefined}
           >
             {nodes}
           </div>
@@ -1226,6 +1367,7 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
     }, [
       activeLineIndex,
       activeSearchMatchIndex,
+      focusMode,
       isMulti,
       searchMatches,
       selections,
@@ -1276,11 +1418,13 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
             </div>
           )}
 
-          {/* Mirror Layer for Multi-Cursor Carets, Selections, Search Highlights & Slash Anchor */}
+          {/* Mirror Layer for Syntax Highlighting, Multi-Cursor Carets, Selections, Search Highlights & Slash Anchor */}
           <div
             ref={mirrorRef}
             aria-hidden="true"
-            className={`pointer-events-none absolute inset-0 ${editorPadClass} pt-10 md:pt-12 pb-[38vh] font-code text-[15px] leading-[1.85] text-transparent whitespace-pre-wrap break-words overflow-y-auto [&::-webkit-scrollbar]:opacity-0 select-none`}
+            className={`pointer-events-none absolute inset-0 ${editorPadClass} pt-10 md:pt-12 pb-[38vh] font-code text-[15px] leading-[1.85] whitespace-pre-wrap break-words overflow-y-auto [&::-webkit-scrollbar]:opacity-0 select-none ${
+              isComposingState ? 'text-transparent' : 'text-ink'
+            }`}
           >
             {renderedMirrorLines}
           </div>
@@ -1327,7 +1471,9 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
             }}
             spellCheck={false}
             placeholder="开始输入 Markdown，输入 / 唤起快捷菜单，Alt+点击 添加多光标..."
-            className={`relative z-10 w-full h-full resize-none bg-transparent text-ink ${editorPadClass} pt-10 md:pt-12 pb-[38vh] font-code text-[15px] leading-[1.85] whitespace-pre-wrap break-words focus:outline-none overflow-y-auto ${
+            className={`relative z-10 w-full h-full resize-none bg-transparent ${
+              isComposingState ? 'text-ink' : 'text-transparent'
+            } selection:bg-[var(--selection-bg)] ${editorPadClass} pt-10 md:pt-12 pb-[38vh] font-code text-[15px] leading-[1.85] whitespace-pre-wrap break-words focus:outline-none overflow-y-auto ${
               isMulti ? 'caret-transparent multi-cursor-textarea' : 'caret-accent'
             }`}
           />

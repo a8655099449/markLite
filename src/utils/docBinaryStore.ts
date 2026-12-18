@@ -3,16 +3,24 @@ export interface DocxPreservedContext {
   preservedEntries: Record<string, Uint8Array>;
 }
 
+export interface StoredImageBinary {
+  bytes: Uint8Array;
+  mimeType: string;
+}
+
 const DB_NAME = 'marklite_doc_binary_db';
 const STORE_NAME = 'doc_binaries';
 const DB_VERSION = 1;
 
 const memoryPdfBytes = new Map<string, Uint8Array>();
+const memoryImageBytes = new Map<string, StoredImageBinary>();
 const memoryDocxPreserved = new Map<string, DocxPreservedContext>();
 
 interface StoredRecord {
-  kind: 'pdf' | 'docx-preserved';
+  kind: 'pdf' | 'docx-preserved' | 'image';
   pdfBytes?: Uint8Array;
+  imageBytes?: Uint8Array;
+  mimeType?: string;
   preservedEntries?: Record<string, Uint8Array>;
 }
 
@@ -121,8 +129,36 @@ export async function loadDocxPreservedContext(
   return null;
 }
 
+export async function saveImageBytesForDoc(
+  docId: string,
+  bytes: Uint8Array,
+  mimeType: string
+): Promise<void> {
+  const entry = { bytes, mimeType };
+  memoryImageBytes.set(docId, entry);
+  await putRecord(docId, { kind: 'image', imageBytes: bytes, mimeType });
+}
+
+export async function loadImageBytesForDoc(
+  docId: string
+): Promise<StoredImageBinary | null> {
+  const mem = memoryImageBytes.get(docId);
+  if (mem) return mem;
+  const rec = await getRecord(docId);
+  if (rec?.kind === 'image' && rec.imageBytes) {
+    const entry = {
+      bytes: rec.imageBytes,
+      mimeType: rec.mimeType || 'image/png',
+    };
+    memoryImageBytes.set(docId, entry);
+    return entry;
+  }
+  return null;
+}
+
 export async function removeBinaryAssetsForDoc(docId: string): Promise<void> {
   memoryPdfBytes.delete(docId);
+  memoryImageBytes.delete(docId);
   memoryDocxPreserved.delete(docId);
   await deleteRecord(docId);
 }

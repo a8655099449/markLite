@@ -1,6 +1,6 @@
 export type EditorMode = 'preview' | 'source' | 'split';
 
-export type DocKind = 'markdown' | 'docx' | 'pdf';
+export type DocKind = 'markdown' | 'docx' | 'pdf' | 'image';
 
 export type ThemeId = 'pure' | 'paper' | 'mist' | 'obsidian' | 'pine';
 
@@ -19,12 +19,20 @@ export interface EditorSettings {
   typewriterScroll?: boolean;
   showLineNumbers?: boolean;
   enableRichDiagrams?: boolean;
+  focusMode?: boolean;
+  outlineOpen?: boolean;
   saveMode?: SaveMode;
   defaultDocDir?: string;
   preferredEngine: EngineChannel;
   githubRepo: string;
   autoCheckUpdates: boolean;
   customImageDir: string;
+  imageHostEnabled?: boolean;
+  imageHostMode?: 'picgo' | 'custom';
+  imageHostEndpoint?: string;
+  imageHostToken?: string;
+  imageHostFieldName?: string;
+  imageHostResponsePath?: string;
 }
 
 export interface RecentFileEntry {
@@ -233,4 +241,6 @@ export type FormatActionType =
   | 'task'
   | 'link'
   | 'table'
-  | 'hr';
+  | 'hr'
+  | 'image'
+  | 'pagebreak';

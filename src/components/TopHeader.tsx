@@ -3,12 +3,19 @@ import {
   ChevronDown,
   Code2,
   Columns2,
+  Command,
   Copy,
   Eye,
   FileCode,
+  FileDown,
+  FileText,
   Folder,
   FolderOpen,
+  History,
   Keyboard,
+  ListTree,
+  Maximize2,
+  MessageSquareShare,
   Minus,
   PanelLeft,
   Plus,
@@ -58,8 +65,16 @@ interface TopHeaderProps {
   onRevealDoc: (filePath: string) => void;
   onExportHtml: (doc: MarkdownDocument) => void;
   onExportDocx: (doc: MarkdownDocument) => void;
+  onConvertWordToMarkdown: (doc: MarkdownDocument) => void;
   onPrintPdf: (docId: string) => void;
   onCopyRichText: (doc: MarkdownDocument) => void;
+  onCopyWeChatHtml?: (doc: MarkdownDocument) => void;
+  onOpenCommandPalette?: (mode: 'files' | 'commands') => void;
+  onOpenHistory?: (doc: MarkdownDocument) => void;
+  outlineOpen?: boolean;
+  onToggleOutline?: () => void;
+  zenMode?: boolean;
+  onToggleZenMode?: () => void;
   onReorderDocs: (fromId: string, toId: string) => void;
   onRequestCloseWindow?: () => void;
   mode: EditorMode;
@@ -96,8 +111,16 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onRevealDoc,
   onExportHtml,
   onExportDocx,
+  onConvertWordToMarkdown,
   onPrintPdf,
   onCopyRichText,
+  onCopyWeChatHtml,
+  onOpenCommandPalette,
+  onOpenHistory,
+  outlineOpen = false,
+  onToggleOutline,
+  zenMode = false,
+  onToggleZenMode,
   onReorderDocs,
   onRequestCloseWindow,
   mode,
@@ -108,10 +131,12 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   const [isMaximized, setIsMaximized] = useState(false);
   const [contextMenu, setContextMenu] = useState<TabContextMenuState | null>(null);
   const [logoMenuOpen, setLogoMenuOpen] = useState(false);
+  const [wordMenuOpen, setWordMenuOpen] = useState(false);
   const [draggedTabId, setDraggedTabId] = useState<string | null>(null);
   const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const logoMenuRef = useRef<HTMLDivElement>(null);
+  const wordMenuRef = useRef<HTMLDivElement>(null);
   const tabListRef = useRef<HTMLDivElement>(null);
   const isNativeDesktop = isTauriNativeClient();
   const supportsFolderPicker = isNativeDesktop || hasBrowserDirectoryPicker();
@@ -123,21 +148,27 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
   useEffect(() => {
     if (editingTabId) {
-      renameInputRef.current?.focus();
-      renameInputRef.current?.select();
+      requestAnimationFrame(() => {
+        renameInputRef.current?.focus();
+        renameInputRef.current?.select();
+      });
     }
   }, [editingTabId]);
 
   useEffect(() => {
-    if (!logoMenuOpen) return;
+    if (!logoMenuOpen && !wordMenuOpen) return;
     const handlePointerDown = (e: MouseEvent) => {
       if (logoMenuRef.current && !logoMenuRef.current.contains(e.target as Node)) {
         setLogoMenuOpen(false);
+      }
+      if (wordMenuRef.current && !wordMenuRef.current.contains(e.target as Node)) {
+        setWordMenuOpen(false);
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setLogoMenuOpen(false);
+        setWordMenuOpen(false);
       }
     };
     window.addEventListener('mousedown', handlePointerDown);
@@ -146,7 +177,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
       window.removeEventListener('mousedown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [logoMenuOpen]);
+  }, [logoMenuOpen, wordMenuOpen]);
 
   const startRenameTab = (doc: MarkdownDocument) => {
     setEditingTabId(doc.id);
@@ -277,20 +308,21 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   if (!activeDoc) return null;
                   return (
                     <>
-                      {getDocumentKind(activeDoc) !== 'pdf' && (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setLogoMenuOpen(false);
-                            onExportDocx(activeDoc);
-                          }}
-                          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
-                        >
-                          <FileTypeIcon kind="docx" className="w-3.5 h-3.5 shrink-0" />
-                          <span>导出 Word (.docx)</span>
-                        </button>
-                      )}
+                      {getDocumentKind(activeDoc) !== 'pdf' &&
+                        getDocumentKind(activeDoc) !== 'image' && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setLogoMenuOpen(false);
+                              onExportDocx(activeDoc);
+                            }}
+                            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                          >
+                            <FileTypeIcon kind="docx" className="w-3.5 h-3.5 shrink-0" />
+                            <span>导出 Word (.docx)</span>
+                          </button>
+                        )}
 
                       <button
                         type="button"
@@ -318,7 +350,6 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                           <Printer className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
                           <span>打印 / 导出 PDF</span>
                         </span>
-                        <span className="text-[10px] text-ink-muted">Ctrl+P</span>
                       </button>
 
                       <button
@@ -334,10 +365,83 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                         <span>复制为富文本格式</span>
                       </button>
 
+                      {onCopyWeChatHtml &&
+                        getDocumentKind(activeDoc) !== 'pdf' &&
+                        getDocumentKind(activeDoc) !== 'image' && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setLogoMenuOpen(false);
+                            onCopyWeChatHtml(activeDoc);
+                          }}
+                          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                        >
+                          <MessageSquareShare
+                            className="w-3.5 h-3.5 text-ink-muted"
+                            aria-hidden="true"
+                          />
+                          <span>复制为公众号排版</span>
+                        </button>
+                      )}
+
+                      {onOpenHistory &&
+                        getDocumentKind(activeDoc) !== 'pdf' &&
+                        getDocumentKind(activeDoc) !== 'image' && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setLogoMenuOpen(false);
+                            onOpenHistory(activeDoc);
+                          }}
+                          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                        >
+                          <History className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                          <span>本地历史快照</span>
+                        </button>
+                      )}
+
                       <div className="my-1 h-px bg-hairline" aria-hidden="true" />
                     </>
                   );
                 })()}
+
+                {onOpenCommandPalette && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setLogoMenuOpen(false);
+                      onOpenCommandPalette('commands');
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Command className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                      <span>命令面板 / 找文件</span>
+                    </span>
+                    <span className="text-[10px] text-ink-muted">Ctrl+P</span>
+                  </button>
+                )}
+
+                {onToggleZenMode && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setLogoMenuOpen(false);
+                      onToggleZenMode();
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Maximize2 className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                      <span>{zenMode ? '退出禅模式' : '全屏禅模式'}</span>
+                    </span>
+                    <span className="text-[10px] text-ink-muted">Alt+Z</span>
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -537,7 +641,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                       onChange={(e) => setDraftTitle(e.target.value)}
                       onBlur={() => commitRename(doc.id)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                           e.preventDefault();
                           commitRename(doc.id);
                         } else if (e.key === 'Escape') {
@@ -545,6 +649,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                           setEditingTabId(null);
                         }
                       }}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onDoubleClick={(e) => e.stopPropagation()}
                       onClick={(e) => e.stopPropagation()}
                       className="w-24 bg-subtle text-ink text-xs px-1 py-0.5 rounded focus:outline-none"
                     />
@@ -616,12 +722,78 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             if (activeKind === 'docx') {
               return (
                 <div
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400 text-[11px] font-medium shrink-0 ${
-                    isNativeDesktop ? 'mr-1.5' : 'mr-2.5'
-                  }`}
+                  ref={wordMenuRef}
+                  className={`relative shrink-0 ${isNativeDesktop ? 'mr-1.5' : 'mr-2.5'}`}
                 >
-                  <FileTypeIcon kind="docx" className="w-3.5 h-3.5" />
-                  <span>Word 排版</span>
+                  <button
+                    type="button"
+                    onClick={() => setWordMenuOpen((prev) => !prev)}
+                    aria-haspopup="menu"
+                    aria-expanded={wordMenuOpen}
+                    title="Word 文档操作（保存 .docx、转 Markdown、打印 PDF）"
+                    className={`h-7 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                      wordMenuOpen
+                        ? 'bg-blue-500/20 text-blue-700 dark:text-blue-300'
+                        : 'bg-blue-500/10 text-blue-600 dark:text-blue-400 hover:bg-blue-500/15'
+                    }`}
+                  >
+                    <FileTypeIcon kind="docx" className="w-3.5 h-3.5" />
+                    <span>Word 排版</span>
+                    <ChevronDown className="w-3 h-3 opacity-75" aria-hidden="true" />
+                  </button>
+
+                  {wordMenuOpen && activeDoc && (
+                    <div
+                      role="menu"
+                      aria-label="Word 文档操作菜单"
+                      className="absolute right-0 top-full mt-1.5 w-44 rounded-xl border border-hairline bg-surface p-1 shadow-xl text-xs text-ink z-50"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setWordMenuOpen(false);
+                          onSaveDoc(activeDoc.id);
+                        }}
+                        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2">
+                          <FileDown className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+                          <span>保存 .docx</span>
+                        </span>
+                        <span className="text-[10px] text-ink-muted">Ctrl+S</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setWordMenuOpen(false);
+                          onConvertWordToMarkdown(activeDoc);
+                        }}
+                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                      >
+                        <FileText className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                        <span>转为 Markdown</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setWordMenuOpen(false);
+                          onPrintPdf(activeDoc.id);
+                        }}
+                        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2">
+                          <Printer className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                          <span>打印 / 导出 PDF</span>
+                        </span>
+                        <span className="text-[10px] text-ink-muted">Ctrl+P</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             }
@@ -634,6 +806,18 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 >
                   <FileTypeIcon kind="pdf" className="w-3.5 h-3.5" />
                   <span>PDF 只读</span>
+                </div>
+              );
+            }
+            if (activeKind === 'image') {
+              return (
+                <div
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 text-[11px] font-medium shrink-0 ${
+                    isNativeDesktop ? 'mr-1.5' : 'mr-2.5'
+                  }`}
+                >
+                  <FileTypeIcon kind="image" className="w-3.5 h-3.5" />
+                  <span>图片预览</span>
                 </div>
               );
             }
@@ -673,6 +857,60 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                     </button>
                   );
                 })}
+              </div>
+            );
+          })()}
+
+          {(() => {
+            const activeDoc = documents.find((d) => d.id === activeDocId) || documents[0];
+            return (
+              <div className="hidden sm:flex items-center gap-0.5 mr-1">
+                {onOpenHistory &&
+                  activeDoc &&
+                  getDocumentKind(activeDoc) !== 'pdf' &&
+                  getDocumentKind(activeDoc) !== 'image' && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenHistory(activeDoc)}
+                    aria-label="本地历史快照"
+                    title="本地历史快照"
+                    className="w-7 h-7 flex items-center justify-center rounded-md text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+                  >
+                    <History className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
+                {onToggleOutline && (
+                  <button
+                    type="button"
+                    onClick={onToggleOutline}
+                    aria-pressed={outlineOpen}
+                    aria-label="文档大纲"
+                    title="切换右侧大纲 (Ctrl+Shift+O)"
+                    className={`w-7 h-7 flex items-center justify-center rounded-md transition-colors cursor-pointer ${
+                      outlineOpen
+                        ? 'bg-subtle text-accent'
+                        : 'text-ink-muted hover:text-ink hover:bg-subtle'
+                    }`}
+                  >
+                    <ListTree className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
+                {onToggleZenMode && (
+                  <button
+                    type="button"
+                    onClick={onToggleZenMode}
+                    aria-pressed={zenMode}
+                    aria-label="禅模式"
+                    title="全屏禅模式 (Alt+Z)"
+                    className={`w-7 h-7 flex items-center justify-center rounded-md transition-colors cursor-pointer ${
+                      zenMode
+                        ? 'bg-subtle text-accent'
+                        : 'text-ink-muted hover:text-ink hover:bg-subtle'
+                    }`}
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
               </div>
             );
           })()}
@@ -730,6 +968,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             docId: contextDoc.id,
             title: contextDoc.title || '无标题',
             filePath: contextDoc.filePath,
+            docKind: getDocumentKind(contextDoc),
             isPinned: Boolean(contextDoc.isPinned),
           }}
           position={{ x: contextMenu.x, y: contextMenu.y }}
@@ -744,8 +983,19 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             contextDoc.filePath ? () => onRevealDoc(contextDoc.filePath!) : undefined
           }
           onExportHtml={() => onExportHtml(contextDoc)}
+          onConvertToMarkdown={
+            getDocumentKind(contextDoc) === 'docx'
+              ? () => onConvertWordToMarkdown(contextDoc)
+              : undefined
+          }
           onPrintPdf={() => onPrintPdf(contextDoc.id)}
           onCopyRichText={() => onCopyRichText(contextDoc)}
+          onCopyWeChatHtml={
+            onCopyWeChatHtml ? () => onCopyWeChatHtml(contextDoc) : undefined
+          }
+          onOpenHistory={
+            onOpenHistory ? () => onOpenHistory(contextDoc) : undefined
+          }
           onCloseTab={() => onCloseDoc(contextDoc.id)}
           onCloseOtherTabs={() => onCloseOtherDocs(contextDoc.id)}
         />

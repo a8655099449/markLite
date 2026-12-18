@@ -95,7 +95,7 @@ function uint8ArrayToBase64(bytes: Uint8Array): string {
 
 function normalizeTauriOpenedPayload(res: TauriLocalFilePayload): OpenedLocalFile {
   const kind: DocKind =
-    res.docKind === 'docx' || res.docKind === 'pdf'
+    res.docKind === 'docx' || res.docKind === 'pdf' || res.docKind === 'image'
       ? res.docKind
       : detectDocKindFromName(res.path);
   return {
@@ -323,12 +323,13 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
         multiple: false,
         types: [
           {
-            description: '支持文档（Markdown / Word / PDF）',
+            description: '全部支持文件（Markdown / Word / PDF / 图片）',
             accept: {
               'text/markdown': ['.md', '.markdown'],
               'text/plain': ['.txt'],
               'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
               'application/pdf': ['.pdf'],
+              'image/*': ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg', '.ico', '.avif'],
             },
           },
           {
@@ -343,13 +344,19 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
               'application/pdf': ['.pdf'],
             },
           },
+          {
+            description: '图片文件',
+            accept: {
+              'image/*': ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg', '.ico', '.avif'],
+            },
+          },
         ],
       });
       if (!handle) return null;
       const file = await handle.getFile();
       const docKind = detectDocKindFromName(file.name);
       const name = stripDocExtension(file.name);
-      if (docKind === 'docx' || docKind === 'pdf') {
+      if (docKind === 'docx' || docKind === 'pdf' || docKind === 'image') {
         const binaryBytes = new Uint8Array(await file.arrayBuffer());
         return {
           path: file.name,
@@ -1356,6 +1363,7 @@ export async function refreshWorkspaceFolder(params: {
 
 export async function createWorkspaceMarkdownFile(params: {
   rootPath?: string;
+  targetDir?: string;
   rootDirHandle?: unknown;
   fileName: string;
 }): Promise<{ opened: OpenedLocalFile; entries: WorkspaceTreeEntry[] }> {
@@ -1366,16 +1374,18 @@ export async function createWorkspaceMarkdownFile(params: {
   const initialContent = `# ${stem}\n\n`;
 
   const invoke = getTauriInvoke();
-  if (invoke && params.rootPath) {
+  if (invoke && (params.targetDir || params.rootPath)) {
     const created = await invoke<TauriLocalFilePayload>('create_local_markdown_file', {
-      dirPath: params.rootPath,
+      dirPath: params.targetDir || params.rootPath,
       fileName: finalFile,
       content: initialContent,
     });
-    const refreshed = await invoke<{ entries: WorkspaceTreeEntry[] }>(
-      'refresh_workspace_markdown_dir',
-      { dirPath: params.rootPath }
-    );
+    const refreshed = params.rootPath
+      ? await invoke<{ entries: WorkspaceTreeEntry[] }>(
+          'refresh_workspace_markdown_dir',
+          { dirPath: params.rootPath }
+        )
+      : { entries: [] };
     return {
       opened: {
         path: created.path,
@@ -1434,7 +1444,7 @@ export async function openWorkspaceFileHandle(
     const stemName = stripDocExtension(maybeEntry.name);
 
     if (maybeEntry.fullPath) {
-      if (docKind === 'docx' || docKind === 'pdf') {
+      if (docKind === 'docx' || docKind === 'pdf' || docKind === 'image') {
         const binaryBytes = await readLocalBinaryFile(maybeEntry.fullPath);
         if (!binaryBytes) return null;
         return {
@@ -1458,7 +1468,7 @@ export async function openWorkspaceFileHandle(
     const fileHandle = maybeEntry.handle as FileSystemFileHandle | undefined;
     if (!fileHandle || typeof fileHandle.getFile !== 'function') return null;
     const file = await fileHandle.getFile();
-    if (docKind === 'docx' || docKind === 'pdf') {
+    if (docKind === 'docx' || docKind === 'pdf' || docKind === 'image') {
       const binaryBytes = new Uint8Array(await file.arrayBuffer());
       return {
         path: maybeEntry.relativePath || fileHandle.name || file.name,
@@ -1487,7 +1497,7 @@ export async function openWorkspaceFileHandle(
   if (!fileHandle || typeof fileHandle.getFile !== 'function') return null;
   const file = await fileHandle.getFile();
   const docKind = detectDocKindFromName(file.name);
-  if (docKind === 'docx' || docKind === 'pdf') {
+  if (docKind === 'docx' || docKind === 'pdf' || docKind === 'image') {
     const binaryBytes = new Uint8Array(await file.arrayBuffer());
     return {
       path: fileHandle.name || file.name,
@@ -1506,4 +1516,207 @@ export async function openWorkspaceFileHandle(
     docKind: 'markdown',
     browserHandle: fileHandle,
   };
+}
+
+export interface DiskWorkspaceSearchHit {
+  filePath: string;
+  fileName: string;
+  relativePath: string;
+  line: number;
+  colStart: number;
+  colEnd: number;
+  lineText: string;
+}
+
+export async function searchWorkspaceDiskFiles(
+  rootDirs: string[],
+  query: string,
+  caseSensitive: boolean = false
+): Promise<DiskWorkspaceSearchHit[]> {
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+  const invoke = getTauriInvoke();
+  if (!invoke || rootDirs.length === 0) return [];
+  try {
+    const res = await invoke<DiskWorkspaceSearchHit[]>('search_workspace_files', {
+      rootDirs,
+      query: trimmed,
+      caseSensitive,
+    });
+    return Array.isArray(res) ? res : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function createWorkspaceSubfolder(
+  folder: { rootPath?: string; dirHandle?: unknown },
+  targetParentDir: string | undefined,
+  folderName: string
+): Promise<{ path: string; entries: WorkspaceTreeEntry[] }> {
+  const cleanName = folderName.trim().replace(/[\\/:*?"<>|]/g, '-');
+  if (!cleanName) {
+    throw new Error('请输入有效的文件夹名称');
+  }
+  const invoke = getTauriInvoke();
+  const baseDir = targetParentDir || folder.rootPath;
+  if (invoke && baseDir) {
+    const createdPath = await invoke<string>('create_local_directory', {
+      dirPath: baseDir,
+      folderName: cleanName,
+    });
+    const refreshed = folder.rootPath
+      ? await refreshWorkspaceFolder({ rootPath: folder.rootPath })
+      : null;
+    return { path: createdPath, entries: refreshed?.entries || [] };
+  }
+
+  const rootDir = folder.dirHandle as
+    | (BrowserDirectoryHandleLike & DirEntryHandleLike)
+    | undefined;
+  if (rootDir && typeof rootDir.getDirectoryHandle === 'function') {
+    const granted = await ensureDirectoryWritePermission(rootDir);
+    if (!granted) throw new Error('未获得文件夹写入权限');
+    await rootDir.getDirectoryHandle(cleanName, { create: true });
+    const entries = await scanBrowserDir(rootDir, rootDir, '', 0);
+    return { path: cleanName, entries };
+  }
+
+  throw new Error('当前环境暂不支持新建子文件夹');
+}
+
+export async function trashLocalWorkspaceFile(filePath: string): Promise<boolean> {
+  const invoke = getTauriInvoke();
+  if (!invoke || !filePath) return false;
+  await invoke('trash_local_file', { path: filePath });
+  return true;
+}
+
+export async function moveLocalWorkspaceFile(
+  sourcePath: string,
+  targetDir: string
+): Promise<string> {
+  const invoke = getTauriInvoke();
+  if (!invoke || !sourcePath || !targetDir) {
+    throw new Error('仅桌面客户端支持在本地磁盘移动文件');
+  }
+  return await invoke<string>('move_local_file', {
+    sourcePath,
+    targetDir,
+  });
+}
+
+export async function isImageContextMenuRegistered(): Promise<boolean> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return false;
+  try {
+    return Boolean(await invoke<boolean>('is_image_context_menu_registered'));
+  } catch {
+    return false;
+  }
+}
+
+export async function listSiblingImagePathsNative(filePath: string): Promise<string[]> {
+  const invoke = getTauriInvoke();
+  if (!invoke || !filePath) return [];
+  try {
+    const res = await invoke<string[]>('list_sibling_images', { filePath });
+    return Array.isArray(res) ? res : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function setImageContextMenu(enabled: boolean): Promise<boolean> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    throw new Error('仅桌面客户端支持配置图片右键菜单');
+  }
+  return Boolean(await invoke<boolean>('set_image_context_menu', { enabled }));
+}
+
+export interface NativeLosslessCompressOutcome {
+  bytes: Uint8Array;
+  originalBytes: number;
+  compressedBytes: number;
+  engine: string;
+}
+
+export async function compressImageLosslessNative(
+  bytes: Uint8Array,
+  mimeType: string
+): Promise<NativeLosslessCompressOutcome | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  try {
+    const res = await invoke<{
+      base64Data: string;
+      originalBytes: number;
+      compressedBytes: number;
+      engine: string;
+    }>('compress_image_lossless', {
+      base64Data: uint8ArrayToBase64(bytes),
+      mimeType,
+    });
+    return {
+      bytes: base64ToUint8Array(res.base64Data),
+      originalBytes: res.originalBytes,
+      compressedBytes: res.compressedBytes,
+      engine: res.engine,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveImageBytesToLocal(params: {
+  bytes: Uint8Array;
+  filePath?: string;
+  defaultName: string;
+  ext: string;
+  forceSaveAs?: boolean;
+}): Promise<{ saved: boolean; path?: string }> {
+  const invoke = getTauriInvoke();
+  const base64Data = uint8ArrayToBase64(params.bytes);
+
+  if (invoke) {
+    if (!params.forceSaveAs && params.filePath) {
+      await invoke('write_local_binary_file', {
+        path: params.filePath,
+        base64Data,
+      });
+      return { saved: true, path: params.filePath };
+    }
+    const defaultDir = params.filePath
+      ? params.filePath.replace(/[\\/][^\\/]+$/, '')
+      : undefined;
+    const savedPath = await invoke<string | null>('pick_save_image_file', {
+      defaultName: params.defaultName,
+      defaultDir,
+      base64Data,
+      ext: params.ext,
+    });
+    if (!savedPath) return { saved: false };
+    return { saved: true, path: savedPath };
+  }
+
+  // Browser download fallback
+  const mime =
+    params.ext === 'jpg' || params.ext === 'jpeg'
+      ? 'image/jpeg'
+      : params.ext === 'webp'
+        ? 'image/webp'
+        : 'image/png';
+  const blob = new Blob([params.bytes.slice().buffer], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = params.defaultName.toLowerCase().endsWith(`.${params.ext}`)
+    ? params.defaultName
+    : `${params.defaultName || 'image'}.${params.ext}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+  return { saved: true };
 }

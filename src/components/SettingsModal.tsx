@@ -25,9 +25,11 @@ import type {
 } from '../types/editor';
 import {
   hasBrowserDirectoryPicker,
+  isImageContextMenuRegistered,
   isMarkdownContextMenuRegistered,
   isTauriNativeClient,
   openWindowsDefaultApps,
+  setImageContextMenu,
   setMarkdownContextMenu,
 } from '../utils/localFileBridge';
 import { detectClientOs, parseGitHubRepo } from '../utils/updater';
@@ -78,12 +80,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const [contextMenuEnabled, setContextMenuEnabled] = useState(false);
   const [contextMenuBusy, setContextMenuBusy] = useState(false);
+  const [imageMenuEnabled, setImageMenuEnabled] = useState(false);
+  const [imageMenuBusy, setImageMenuBusy] = useState(false);
   const [integrationHint, setIntegrationHint] = useState<string | null>(null);
   const [showRepoEditor, setShowRepoEditor] = useState(false);
 
   useEffect(() => {
     if (!open || !isWindowsNative) return;
     void isMarkdownContextMenuRegistered().then(setContextMenuEnabled);
+    void isImageContextMenuRegistered().then(setImageMenuEnabled);
   }, [open, isWindowsNative]);
 
   useEffect(() => {
@@ -327,6 +332,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 />
                 <span>离线数学公式与 Mermaid 图表</span>
               </label>
+
+              <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.focusMode)}
+                  onChange={(e) =>
+                    onUpdateSettings({ focusMode: e.target.checked })
+                  }
+                  className="w-3.5 h-3.5 rounded accent-accent cursor-pointer"
+                />
+                <span>专注写作模式（柔化非当前段落）</span>
+              </label>
+
+              <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.outlineOpen)}
+                  onChange={(e) =>
+                    onUpdateSettings({ outlineOpen: e.target.checked })
+                  }
+                  className="w-3.5 h-3.5 rounded accent-accent cursor-pointer"
+                />
+                <span>展开右侧大纲目录面板</span>
+              </label>
             </div>
           </section>
 
@@ -469,6 +498,110 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
 
+            {/* Optional Image Host (PicGo / Custom Webhook) */}
+            <div className="pt-2 border-t border-hairline/70 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.imageHostEnabled)}
+                    onChange={(e) =>
+                      onUpdateSettings({ imageHostEnabled: e.target.checked })
+                    }
+                    className="w-3.5 h-3.5 rounded accent-accent cursor-pointer"
+                  />
+                  <span>粘贴图片自动上传图床（失败自动回退本地）</span>
+                </label>
+              </div>
+
+              {settings.imageHostEnabled && (
+                <div className="space-y-2 pl-5">
+                  <div className="flex items-center gap-1.5 text-[11px]">
+                    {(
+                      [
+                        { id: 'picgo', label: 'PicGo 本地服务' },
+                        { id: 'custom', label: '自定义上传接口' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = (settings.imageHostMode || 'picgo') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() =>
+                            onUpdateSettings({
+                              imageHostMode: opt.id,
+                              imageHostEndpoint:
+                                opt.id === 'picgo' && !settings.imageHostEndpoint
+                                  ? 'http://127.0.0.1:36677/upload'
+                                  : settings.imageHostEndpoint,
+                            })
+                          }
+                          className={`px-2 py-1 rounded-md border transition-colors cursor-pointer ${
+                            active
+                              ? 'border-accent/50 bg-subtle text-accent font-medium'
+                              : 'border-hairline bg-canvas text-ink-secondary hover:text-ink'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <input
+                    type="text"
+                    value={settings.imageHostEndpoint || ''}
+                    onChange={(e) =>
+                      onUpdateSettings({ imageHostEndpoint: e.target.value })
+                    }
+                    placeholder={
+                      (settings.imageHostMode || 'picgo') === 'picgo'
+                        ? 'http://127.0.0.1:36677/upload'
+                        : 'https://your-image-host.example/api/upload'
+                    }
+                    spellCheck={false}
+                    className="w-full px-2.5 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
+                  />
+
+                  {(settings.imageHostMode || 'picgo') === 'custom' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                      <input
+                        type="password"
+                        value={settings.imageHostToken || ''}
+                        onChange={(e) =>
+                          onUpdateSettings({ imageHostToken: e.target.value })
+                        }
+                        placeholder="Bearer Token（可选）"
+                        spellCheck={false}
+                        className="px-2 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
+                      />
+                      <input
+                        type="text"
+                        value={settings.imageHostFieldName || ''}
+                        onChange={(e) =>
+                          onUpdateSettings({ imageHostFieldName: e.target.value })
+                        }
+                        placeholder="字段名 (默认 file)"
+                        spellCheck={false}
+                        className="px-2 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
+                      />
+                      <input
+                        type="text"
+                        value={settings.imageHostResponsePath || ''}
+                        onChange={(e) =>
+                          onUpdateSettings({ imageHostResponsePath: e.target.value })
+                        }
+                        placeholder="JSON 路径 (如 data.url)"
+                        spellCheck={false}
+                        className="px-2 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
             {isWindowsNative && (
               <div className="pt-1 space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -485,7 +618,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           const res = await setMarkdownContextMenu(next);
                           setContextMenuEnabled(res);
                           setIntegrationHint(
-                            res ? '已启用右键「使用 MarkLite 打开」' : '已移除右键菜单'
+                            res
+                              ? '已启用 .md / .docx / .pdf 右键「使用 MarkLite 打开」'
+                              : '已移除右键菜单'
                           );
                         } catch (err) {
                           setIntegrationHint(
@@ -497,7 +632,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       }}
                       className="w-3.5 h-3.5 rounded accent-accent cursor-pointer"
                     />
-                    <span>右键菜单「使用 MarkLite 打开」</span>
+                    <span>右键「使用 MarkLite 打开」(.md / .docx / .pdf)</span>
                   </label>
 
                   <button
@@ -508,7 +643,63 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-[11px] text-ink-secondary hover:text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                    <span>设为 .md 默认应用</span>
+                    <span>设为默认文档 / 图片应用</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={imageMenuEnabled}
+                      disabled={imageMenuBusy}
+                      onChange={async (e) => {
+                        const next = e.target.checked;
+                        setImageMenuBusy(true);
+                        setIntegrationHint(null);
+                        try {
+                          const res = await setImageContextMenu(next);
+                          setImageMenuEnabled(res);
+                          setIntegrationHint(
+                            res
+                              ? '已启用图片右键「使用 MarkLite 查看图片」，并在系统默认应用中注册全部图片格式'
+                              : '已移除图片右键菜单'
+                          );
+                        } catch (err) {
+                          setIntegrationHint(
+                            err instanceof Error ? err.message : '操作失败'
+                          );
+                        } finally {
+                          setImageMenuBusy(false);
+                        }
+                      }}
+                      className="w-3.5 h-3.5 rounded accent-accent cursor-pointer"
+                    />
+                    <span>右键「使用 MarkLite 查看图片」(.png / .jpg / .webp / .gif)</span>
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        if (!imageMenuEnabled) {
+                          const ok = await setImageContextMenu(true);
+                          setImageMenuEnabled(ok);
+                        }
+                        await openWindowsDefaultApps();
+                        setIntegrationHint(
+                          '已跳转 Windows 默认应用页，请在 MarkLite 中勾选所需图片格式设为默认查看器'
+                        );
+                      } catch (err) {
+                        setIntegrationHint(
+                          err instanceof Error ? err.message : '打开系统设置失败'
+                        );
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-[11px] text-ink-secondary hover:text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                    <span>设为默认图片查看器</span>
                   </button>
                 </div>
                 {integrationHint && (

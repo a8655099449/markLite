@@ -2,19 +2,25 @@ import React, { useEffect, useRef } from 'react';
 import {
   Copy,
   FileCode,
+  FileText,
   FolderOpen,
+  History,
+  MessageSquareShare,
   Pencil,
   Pin,
   PinOff,
   Printer,
   Save,
+  Trash2,
   X,
 } from 'lucide-react';
+import type { DocKind } from '../types/editor';
 
 export interface DocContextMenuTarget {
   docId?: string;
   title: string;
   filePath?: string;
+  docKind?: DocKind;
   isPinned: boolean;
 }
 
@@ -30,8 +36,12 @@ interface DocContextMenuProps {
   onSave?: () => void;
   onReveal?: () => void;
   onExportHtml: () => void;
+  onConvertToMarkdown?: () => void;
   onPrintPdf: () => void;
   onCopyRichText: () => void;
+  onCopyWeChatHtml?: () => void;
+  onOpenHistory?: () => void;
+  onTrashFile?: () => void;
   onCloseTab?: () => void;
   onCloseOtherTabs?: () => void;
 }
@@ -48,8 +58,12 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = ({
   onSave,
   onReveal,
   onExportHtml,
+  onConvertToMarkdown,
   onPrintPdf,
   onCopyRichText,
+  onCopyWeChatHtml,
+  onOpenHistory,
+  onTrashFile,
   onCloseTab,
   onCloseOtherTabs,
 }) => {
@@ -173,6 +187,21 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = ({
 
       <div className="my-1 h-px bg-hairline" aria-hidden="true" />
 
+      {target.docKind === 'docx' && onConvertToMarkdown && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onClose();
+            onConvertToMarkdown();
+          }}
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+        >
+          <FileText className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+          <span>转为 Markdown</span>
+        </button>
+      )}
+
       <button
         type="button"
         role="menuitem"
@@ -211,6 +240,54 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = ({
         <Copy className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
         <span>复制为富文本格式</span>
       </button>
+
+      {onCopyWeChatHtml && target.docKind !== 'pdf' && target.docKind !== 'image' && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onClose();
+            onCopyWeChatHtml();
+          }}
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+        >
+          <MessageSquareShare className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+          <span>复制为公众号排版</span>
+        </button>
+      )}
+
+      {onOpenHistory && target.docKind !== 'pdf' && target.docKind !== 'image' && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onClose();
+            onOpenHistory();
+          }}
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+        >
+          <History className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+          <span>本地历史快照</span>
+        </button>
+      )}
+
+      {onTrashFile && isNativeDesktop && target.filePath && (
+        <>
+          <div className="my-1 h-px bg-hairline" aria-hidden="true" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onClose();
+              onTrashFile();
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-rose-600 dark:text-rose-400 hover:bg-subtle transition-colors cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>移至回收站</span>
+          </button>
+        </>
+      )}
 
       {(onCloseTab || canCloseOthers) && (
         <>

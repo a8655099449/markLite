@@ -8,6 +8,9 @@ interface FindReplaceBarProps {
   query: string;
   replacement: string;
   caseSensitive: boolean;
+  wholeWord?: boolean;
+  useRegex?: boolean;
+  regexError?: string | null;
   matchCount: number;
   activeMatchIndex: number;
   focusTarget: 'find' | 'replace';
@@ -15,6 +18,8 @@ interface FindReplaceBarProps {
   onQueryChange: (next: string) => void;
   onReplacementChange: (next: string) => void;
   onToggleCaseSensitive: () => void;
+  onToggleWholeWord?: () => void;
+  onToggleRegex?: () => void;
   onFindPrev: () => void;
   onFindNext: () => void;
   onReplaceOne: () => void;
@@ -34,6 +39,9 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
   query,
   replacement,
   caseSensitive,
+  wholeWord = false,
+  useRegex = false,
+  regexError = null,
   matchCount,
   activeMatchIndex,
   focusTarget,
@@ -41,6 +49,8 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
   onQueryChange,
   onReplacementChange,
   onToggleCaseSensitive,
+  onToggleWholeWord,
+  onToggleRegex,
   onFindPrev,
   onFindNext,
   onReplaceOne,
@@ -75,7 +85,7 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
     <div
       role="region"
       aria-label="文档内查找与替换"
-      className="no-print absolute top-3 right-5 z-30 w-[348px] max-w-[calc(100%-24px)] rounded-xl border border-hairline bg-surface shadow-lg p-2.5 space-y-2 text-xs text-ink"
+      className="no-print absolute top-3 right-5 z-30 w-[396px] max-w-[calc(100%-24px)] rounded-xl border border-hairline bg-surface shadow-lg p-2.5 space-y-2 text-xs text-ink"
     >
       {/* Scope Header */}
       <div className="flex items-center justify-between px-0.5 text-[10px] text-ink-muted select-none">
@@ -146,6 +156,40 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
           Aa
         </button>
 
+        {onToggleWholeWord && (
+          <button
+            type="button"
+            onClick={onToggleWholeWord}
+            aria-pressed={wholeWord}
+            aria-label="全词匹配"
+            title="全词匹配"
+            className={`w-7 h-7 rounded-md text-[11px] font-semibold flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+              wholeWord
+                ? 'bg-accent/15 text-accent border border-accent/40'
+                : 'text-ink-muted hover:text-ink hover:bg-subtle'
+            }`}
+          >
+            \b
+          </button>
+        )}
+
+        {onToggleRegex && (
+          <button
+            type="button"
+            onClick={onToggleRegex}
+            aria-pressed={useRegex}
+            aria-label="正则表达式"
+            title="使用正则表达式"
+            className={`w-7 h-7 rounded-md text-[11px] font-code font-semibold flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+              useRegex
+                ? 'bg-accent/15 text-accent border border-accent/40'
+                : 'text-ink-muted hover:text-ink hover:bg-subtle'
+            }`}
+          >
+            .*
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onFindPrev}
@@ -168,6 +212,12 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
           <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
         </button>
       </div>
+
+      {regexError && (
+        <div className="px-1 text-[10px] text-rose-600 dark:text-rose-400 truncate" title={regexError}>
+          正则语法错误：{regexError}
+        </div>
+      )}
 
       {/* Unified Replace Row */}
       <div className="flex items-center gap-1">

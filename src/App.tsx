@@ -5,6 +5,10 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CommandPaletteModal,
+  type PaletteCommandItem,
+} from './components/CommandPaletteModal';
+import {
   DirectPreview,
   type DirectPreviewHandle,
   type PastedImageMarkdownItem,
@@ -14,6 +18,11 @@ import {
   GlobalSearchModal,
   type GlobalSearchHit,
 } from './components/GlobalSearchModal';
+import { HistoryModal } from './components/HistoryModal';
+import {
+  OutlinePanel,
+  type OutlineNodeItem,
+} from './components/OutlinePanel';
 import { SettingsModal } from './components/SettingsModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import {
@@ -24,7 +33,8 @@ import { SourceEditor, type SourceEditorHandle } from './components/SourceEditor
 import { TopHeader } from './components/TopHeader';
 import { UpdateDialog } from './components/UpdateDialog';
 import { WordEditor, type WordEditorHandle } from './components/WordEditor';
-import { PdfViewer } from './components/PdfViewer';
+import { PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
+import { ImageViewer } from './components/ImageViewer';
 import { INITIAL_DOCUMENTS, MINIMALIST_THEMES } from './constants/themes';
 import {
   DEFAULT_GITHUB_REPO,
@@ -43,11 +53,13 @@ import {
   loadDocxPreservedContext,
   removeBinaryAssetsForDoc,
   saveDocxPreservedContext,
+  saveImageBytesForDoc,
   savePdfBytesForDoc,
 } from './utils/docBinaryStore';
 import {
   detectDocKindFromName,
   getDocumentKind,
+  getMimeTypeFromImageName,
   stripDocExtension,
 } from './utils/docType';
 import {
@@ -70,12 +82,15 @@ import {
   clearDefaultDocDirectory,
   closeNativeWindow,
   createWorkspaceMarkdownFile,
+  createWorkspaceSubfolder,
   exportHtmlDocumentToLocal,
   hasBoundBrowserWorkspaceRoot,
   hasBoundLocalTarget,
   hydrateBrowserDefaultDocDirHandle,
   hydrateBrowserImageDirHandle,
   isTauriNativeClient,
+  listSiblingImagePathsNative,
+  moveLocalWorkspaceFile,
   openLocalMarkdownViaPicker,
   openWorkspaceFileHandle,
   persistImageForDocument,
@@ -94,9 +109,13 @@ import {
   saveMarkdownDocumentToLocal,
   subscribeOpenFilesEvent,
   takePendingOpenFiles,
+  trashLocalWorkspaceFile,
   type OpenedLocalFile,
   type WorkspaceTreeEntry,
 } from './utils/localFileBridge';
+import { uploadImageToHost } from './utils/imageHost';
+import { recordDocumentSnapshot } from './utils/localHistory';
+import { exportWeChatHtml } from './utils/wechatExport';
 import { extractPdfContent } from './utils/pdfReader';
 import {
   calculateStats,
@@ -110,6 +129,8 @@ import {
   replaceAllTextMatches,
   replaceTextMatch,
   resolveRelativeMarkdownPath,
+  validateSearchRegex,
+  type FindTextOptions,
 } from './utils/markdown';
 
 const STORAGE_KEYS = {
@@ -177,12 +198,20 @@ function getDefaultSettings(): EditorSettings {
     typewriterScroll: false,
     showLineNumbers: false,
     enableRichDiagrams: true,
+    focusMode: false,
+    outlineOpen: false,
     saveMode: 'blur',
     defaultDocDir: '',
     preferredEngine: carrier === 'compat-electron' ? 'compat' : 'lite',
     githubRepo: DEFAULT_GITHUB_REPO,
     autoCheckUpdates: false,
     customImageDir: '',
+    imageHostEnabled: false,
+    imageHostMode: 'picgo',
+    imageHostEndpoint: 'http://127.0.0.1:36677/upload',
+    imageHostToken: '',
+    imageHostFieldName: 'file',
+    imageHostResponsePath: '',
   };
 }
 
@@ -213,6 +242,22 @@ function loadInitialSettings(): EditorSettings {
           typeof parsed.typewriterScroll === 'boolean'
             ? parsed.typewriterScroll
             : defaults.typewriterScroll,
+        showLineNumbers:
+          typeof parsed.showLineNumbers === 'boolean'
+            ? parsed.showLineNumbers
+            : defaults.showLineNumbers,
+        enableRichDiagrams:
+          typeof parsed.enableRichDiagrams === 'boolean'
+            ? parsed.enableRichDiagrams
+            : defaults.enableRichDiagrams,
+        focusMode:
+          typeof parsed.focusMode === 'boolean'
+            ? parsed.focusMode
+            : defaults.focusMode,
+        outlineOpen:
+          typeof parsed.outlineOpen === 'boolean'
+            ? parsed.outlineOpen
+            : defaults.outlineOpen,
         saveMode:
           parsed.saveMode === 'auto' ||
           parsed.saveMode === 'blur' ||
@@ -240,6 +285,30 @@ function loadInitialSettings(): EditorSettings {
           typeof parsed.customImageDir === 'string'
             ? parsed.customImageDir
             : defaults.customImageDir,
+        imageHostEnabled:
+          typeof parsed.imageHostEnabled === 'boolean'
+            ? parsed.imageHostEnabled
+            : defaults.imageHostEnabled,
+        imageHostMode:
+          parsed.imageHostMode === 'custom' || parsed.imageHostMode === 'picgo'
+            ? parsed.imageHostMode
+            : defaults.imageHostMode,
+        imageHostEndpoint:
+          typeof parsed.imageHostEndpoint === 'string'
+            ? parsed.imageHostEndpoint
+            : defaults.imageHostEndpoint,
+        imageHostToken:
+          typeof parsed.imageHostToken === 'string'
+            ? parsed.imageHostToken
+            : defaults.imageHostToken,
+        imageHostFieldName:
+          typeof parsed.imageHostFieldName === 'string'
+            ? parsed.imageHostFieldName
+            : defaults.imageHostFieldName,
+        imageHostResponsePath:
+          typeof parsed.imageHostResponsePath === 'string'
+            ? parsed.imageHostResponsePath
+            : defaults.imageHostResponsePath,
       };
     }
   } catch {
@@ -345,6 +414,8 @@ export default function App() {
   const [isDraggingSplit, setIsDraggingSplit] = useState<boolean>(false);
   const [imageAssets, setImageAssets] = useState<Record<string, string>>({});
   const [isDraggingOver, setIsDraggingOver] = useState<boolean>(false);
+  const isInternalDragRef = useRef<boolean>(false);
+  const externalDragDepthRef = useRef<number>(0);
   const [pendingCloseDocId, setPendingCloseDocId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [findOpen, setFindOpen] = useState<boolean>(false);
@@ -352,14 +423,28 @@ export default function App() {
   const [findQuery, setFindQuery] = useState<string>('');
   const [findReplacement, setFindReplacement] = useState<string>('');
   const [findCaseSensitive, setFindCaseSensitive] = useState<boolean>(false);
+  const [findWholeWord, setFindWholeWord] = useState<boolean>(false);
+  const [findUseRegex, setFindUseRegex] = useState<boolean>(false);
   const [findMatchIndex, setFindMatchIndex] = useState<number>(0);
   const [findFocusTrigger, setFindFocusTrigger] = useState<number>(0);
   const [globalSearchOpen, setGlobalSearchOpen] = useState<boolean>(false);
+  const [globalSearchSeedQuery, setGlobalSearchSeedQuery] = useState<string | undefined>(
+    undefined
+  );
+  const [paletteState, setPaletteState] = useState<{
+    open: boolean;
+    mode: 'files' | 'commands';
+  }>({ open: false, mode: 'files' });
+  const [historyDocId, setHistoryDocId] = useState<string | null>(null);
+  const [zenMode, setZenMode] = useState<boolean>(false);
+  const [activeOutlineLine, setActiveOutlineLine] = useState<number>(1);
+  const [pdfOutlineItems, setPdfOutlineItems] = useState<OutlineNodeItem[]>([]);
   const [statsPopoverOpen, setStatsPopoverOpen] = useState<boolean>(false);
 
   const sourceEditorRef = useRef<SourceEditorHandle>(null);
   const directPreviewRef = useRef<DirectPreviewHandle>(null);
   const wordEditorRef = useRef<WordEditorHandle>(null);
+  const pdfViewerRef = useRef<PdfViewerHandle>(null);
   const browserFileInputRef = useRef<HTMLInputElement>(null);
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const statsPopoverRef = useRef<HTMLDivElement>(null);
@@ -520,6 +605,36 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.splitPercent, String(splitPercent));
   }, [splitPercent]);
+
+  useEffect(() => {
+    const clearExternalDragState = () => {
+      isInternalDragRef.current = false;
+      externalDragDepthRef.current = 0;
+      setIsDraggingOver(false);
+    };
+    const onWindowDragStart = () => {
+      isInternalDragRef.current = true;
+      externalDragDepthRef.current = 0;
+      setIsDraggingOver(false);
+    };
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        clearExternalDragState();
+      }
+    };
+    window.addEventListener('dragstart', onWindowDragStart, true);
+    window.addEventListener('dragend', clearExternalDragState, true);
+    window.addEventListener('drop', clearExternalDragState);
+    window.addEventListener('blur', clearExternalDragState);
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => {
+      window.removeEventListener('dragstart', onWindowDragStart, true);
+      window.removeEventListener('dragend', clearExternalDragState, true);
+      window.removeEventListener('drop', clearExternalDragState);
+      window.removeEventListener('blur', clearExternalDragState);
+      window.removeEventListener('keydown', onWindowKeyDown);
+    };
+  }, []);
 
   useEffect(() => {
     if (!isDraggingSplit) return;
@@ -725,12 +840,73 @@ export default function App() {
     [activeDoc.content, activeDocKind]
   );
 
+  const outlineItems = useMemo<OutlineNodeItem[]>(() => {
+    if (activeDocKind === 'markdown') {
+      return headings.map((h) => ({
+        id: h.id,
+        level: h.level,
+        text: h.text,
+        line: h.line,
+      }));
+    }
+    if (activeDocKind === 'docx') {
+      const results: OutlineNodeItem[] = [];
+      const regex = /<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi;
+      let m: RegExpExecArray | null;
+      let idx = 0;
+      while ((m = regex.exec(activeDoc.content)) !== null) {
+        const text = m[2].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+        if (text) {
+          results.push({
+            id: `word-h-${idx}`,
+            level: Number(m[1]),
+            text,
+            headingIndex: idx,
+          });
+        }
+        idx += 1;
+      }
+      return results;
+    }
+    if (activeDocKind === 'pdf') {
+      return pdfOutlineItems;
+    }
+    return [];
+  }, [activeDoc.content, activeDocKind, headings, pdfOutlineItems]);
+
+  const activeOutlineId = useMemo<string | null>(() => {
+    if (activeDocKind !== 'markdown' || outlineItems.length === 0) return null;
+    let current = outlineItems[0]?.id || null;
+    for (const item of outlineItems) {
+      if (typeof item.line === 'number' && item.line <= activeOutlineLine + 1) {
+        current = item.id;
+      }
+    }
+    return current;
+  }, [activeDocKind, activeOutlineLine, outlineItems]);
+
+  const findRegexError = useMemo(
+    () => validateSearchRegex(findQuery, findUseRegex),
+    [findQuery, findUseRegex]
+  );
+
   const sourceSearchMatches = useMemo(() => {
-    if (!findOpen || !findQuery || mode === 'preview') return [];
+    if (!findOpen || !findQuery || mode === 'preview' || findRegexError) return [];
     return findTextMatches(activeDoc.content, findQuery, {
       caseSensitive: findCaseSensitive,
+      wholeWord: findWholeWord,
+      useRegex: findUseRegex,
     });
-  }, [findOpen, activeDoc.content, findQuery, findCaseSensitive, mode]);
+  }, [
+    activeDoc.content,
+    findCaseSensitive,
+    findOpen,
+    findQuery,
+    findRegexError,
+    findUseRegex,
+    findWholeWord,
+    mode,
+  ]);
 
   const previewSearchMatches = useMemo(() => {
     if (!findOpen || !findQuery || mode !== 'preview') return [];
@@ -828,6 +1004,74 @@ export default function App() {
     [activeDoc.id]
   );
 
+  const syncRenamedPathInSidebar = useCallback(
+    (oldPath: string, newPath: string, newName: string) => {
+      const normOld = oldPath.replace(/\\/g, '/').toLowerCase();
+      setRecentFiles((prev) =>
+        prev.map((item) =>
+          item.filePath.replace(/\\/g, '/').toLowerCase() === normOld
+            ? { ...item, title: newName, filePath: newPath }
+            : item
+        )
+      );
+      workspaceFolders.forEach((folder) => {
+        if (!folder.rootPath) return;
+        const normRoot = folder.rootPath.replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '');
+        if (normOld.startsWith(`${normRoot}/`)) {
+          void refreshWorkspaceFolder({ rootPath: folder.rootPath }).then((refreshed) => {
+            if (!refreshed) return;
+            setWorkspaceFolders((prev) =>
+              prev.map((f) =>
+                f.id === folder.id ? { ...f, entries: refreshed.entries } : f
+              )
+            );
+          });
+        }
+      });
+    },
+    [workspaceFolders]
+  );
+
+  const performDiskRename = useCallback(
+    async (oldPath: string, newName: string, docId?: string) => {
+      try {
+        const renamed = await renameLocalMarkdownFile(oldPath, newName);
+        if (renamed.path !== oldPath) {
+          setImageAssets((prev) => {
+            const next = { ...prev };
+            const oldPrefix = `${oldPath}::`;
+            const newPrefix = `${renamed.path}::`;
+            for (const key of Object.keys(prev)) {
+              if (key.startsWith(oldPrefix)) {
+                next[newPrefix + key.slice(oldPrefix.length)] = prev[key];
+              }
+            }
+            return next;
+          });
+        }
+        const normOld = oldPath.replace(/\\/g, '/').toLowerCase();
+        setDocuments((prev) =>
+          prev.map((doc) =>
+            doc.id === docId ||
+            (doc.filePath && doc.filePath.replace(/\\/g, '/').toLowerCase() === normOld)
+              ? {
+                  ...doc,
+                  title: renamed.name,
+                  filePath: renamed.path,
+                  updatedAt: Date.now(),
+                }
+              : doc
+          )
+        );
+        syncRenamedPathInSidebar(oldPath, renamed.path, renamed.name);
+        showToast(`已重命名为：${renamed.name}`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '重命名文件失败');
+      }
+    },
+    [showToast, syncRenamedPathInSidebar]
+  );
+
   const handleRenameDoc = useCallback(
     async (docId: string, nextTitle: string) => {
       const target = documents.find((d) => d.id === docId);
@@ -836,55 +1080,38 @@ export default function App() {
       if (!trimmed) return;
 
       if (target.filePath && isTauriNativeClient()) {
-        try {
-          const oldPath = target.filePath;
-          const renamed = await renameLocalMarkdownFile(oldPath, trimmed);
-          if (renamed.path !== oldPath) {
-            setImageAssets((prev) => {
-              const next = { ...prev };
-              const oldPrefix = `${oldPath}::`;
-              const newPrefix = `${renamed.path}::`;
-              for (const key of Object.keys(prev)) {
-                if (key.startsWith(oldPrefix)) {
-                  next[newPrefix + key.slice(oldPrefix.length)] = prev[key];
-                }
-              }
-              return next;
-            });
-          }
-          setDocuments((prev) =>
-            prev.map((doc) =>
-              doc.id === docId
-                ? {
-                    ...doc,
-                    title: renamed.name,
-                    filePath: renamed.path,
-                    updatedAt: Date.now(),
-                  }
-                : doc
-            )
-          );
-          showToast(`已重命名为：${renamed.name}`);
-        } catch (err) {
-          showToast(err instanceof Error ? err.message : '重命名文件失败');
-        }
+        await performDiskRename(target.filePath, trimmed, docId);
         return;
       }
 
+      const cleanTitle = stripDocExtension(trimmed);
       setDocuments((prev) =>
         prev.map((doc) =>
           doc.id === docId
             ? {
                 ...doc,
-                title: trimmed,
+                title: cleanTitle,
                 isDirty: doc.filePath ? doc.isDirty : true,
                 updatedAt: Date.now(),
               }
             : doc
         )
       );
+      if (target.filePath) {
+        syncRenamedPathInSidebar(target.filePath, target.filePath, cleanTitle);
+      }
+      showToast(`已重命名为：${cleanTitle}`);
     },
-    [documents, showToast]
+    [documents, performDiskRename, showToast, syncRenamedPathInSidebar]
+  );
+
+  const handleRenameFileByPath = useCallback(
+    async (filePath: string, nextTitle: string) => {
+      const trimmed = nextTitle.trim();
+      if (!trimmed || !filePath || !isTauriNativeClient()) return;
+      await performDiskRename(filePath, trimmed);
+    },
+    [performDiskRename]
   );
 
   const handleCopyDocPath = useCallback(
@@ -925,33 +1152,52 @@ export default function App() {
       const imageFiles = files.filter((f) => f.type.startsWith('image/'));
       if (imageFiles.length === 0) return [];
 
-      const compressedList = await Promise.all(
-        imageFiles.map((f) => compressImageFile(f, { persistToDb: false }))
-      );
+      const results: PastedImageMarkdownItem[] = [];
+      let uploadedToHostCount = 0;
+      let savedLocalCount = 0;
 
-      const persistedList = await Promise.all(
-        compressedList.map(async (item) => {
-          const persisted = await persistImageForDocument({
-            doc: activeDoc,
-            customImageDir: settings.customImageDir,
-            compressed: item,
+      for (const file of imageFiles) {
+        if (settings.imageHostEnabled) {
+          const uploadRes = await uploadImageToHost(file, {
+            enabled: true,
+            mode: settings.imageHostMode || 'picgo',
+            endpoint: settings.imageHostEndpoint || '',
+            token: settings.imageHostToken,
+            fieldName: settings.imageHostFieldName,
+            responsePath: settings.imageHostResponsePath,
           });
-          return {
-            altText: item.altText,
-            ...persisted,
-          };
-        })
-      );
-
-      setImageAssets((prev) => {
-        const next = { ...prev };
-        for (const item of persistedList) {
-          next[item.cacheKey] = item.previewDataUrl;
+          if (uploadRes.uploaded && uploadRes.url) {
+            uploadedToHostCount += 1;
+            const altText =
+              file.name.replace(/\.[^.]+$/, '').trim() || 'image';
+            results.push({ altText, markdownSrc: uploadRes.url });
+            continue;
+          }
+          if (uploadRes.error) {
+            showToast(`${uploadRes.error}，已自动回退至本地保存`);
+          }
         }
-        return next;
-      });
 
-      if (persistedList.some((p) => p.savedToDisk)) {
+        const compressed = await compressImageFile(file, { persistToDb: false });
+        const persisted = await persistImageForDocument({
+          doc: activeDoc,
+          customImageDir: settings.customImageDir,
+          compressed,
+        });
+        setImageAssets((prev) => ({
+          ...prev,
+          [persisted.cacheKey]: persisted.previewDataUrl,
+        }));
+        if (persisted.savedToDisk) savedLocalCount += 1;
+        results.push({
+          altText: compressed.altText,
+          markdownSrc: persisted.markdownSrc,
+        });
+      }
+
+      if (uploadedToHostCount > 0 && savedLocalCount === 0) {
+        showToast(`已上传 ${uploadedToHostCount} 张图片至图床`);
+      } else if (savedLocalCount > 0) {
         showToast(
           settings.customImageDir
             ? `图片已保存至指定目录`
@@ -959,12 +1205,19 @@ export default function App() {
         );
       }
 
-      return persistedList.map((item) => ({
-        altText: item.altText,
-        markdownSrc: item.markdownSrc,
-      }));
+      return results;
     },
-    [activeDoc, settings.customImageDir, showToast]
+    [
+      activeDoc,
+      settings.customImageDir,
+      settings.imageHostEnabled,
+      settings.imageHostEndpoint,
+      settings.imageHostFieldName,
+      settings.imageHostMode,
+      settings.imageHostResponsePath,
+      settings.imageHostToken,
+      showToast,
+    ]
   );
 
   const handleUploadImages = useCallback(
@@ -1155,6 +1408,81 @@ export default function App() {
     }
   }, [activeMatchCount, focusSourceOnMatch, mode, safeMatchIndex, sourceSearchMatches]);
 
+  const handleCopyWeChatHtml = useCallback(
+    async (doc: MarkdownDocument = activeDoc) => {
+      const kind = getDocumentKind(doc);
+      if (kind === 'pdf') {
+        showToast('请先将 PDF 转为 Markdown 或 Word 后再复制排版');
+        return;
+      }
+      const mdSource =
+        kind === 'docx' ? wordHtmlToMarkdown(doc.content) : doc.content;
+      const html = exportWeChatHtml(mdSource, imageAssets, doc.filePath);
+      try {
+        if (
+          typeof ClipboardItem !== 'undefined' &&
+          navigator.clipboard &&
+          typeof navigator.clipboard.write === 'function'
+        ) {
+          await navigator.clipboard.write([
+            new ClipboardItem({
+              'text/html': new Blob([html], { type: 'text/html' }),
+              'text/plain': new Blob([mdSource], { type: 'text/plain' }),
+            }),
+          ]);
+          showToast('已复制公众号友好排版（可直接粘贴到微信公众号 / 飞书 / 知乎）');
+          return;
+        }
+      } catch {
+        // Fallback below
+      }
+      try {
+        await navigator.clipboard.writeText(html);
+        showToast('已复制内联 HTML 排版代码');
+      } catch {
+        showToast('复制失败，请检查剪贴板权限');
+      }
+    },
+    [activeDoc, imageAssets, showToast]
+  );
+
+  const handleBatchReplaceOpenDocs = useCallback(
+    (query: string, replacement: string, options: FindTextOptions) => {
+      if (!query.trim()) return;
+      let totalReplaced = 0;
+      let affectedDocs = 0;
+      setDocuments((prev) =>
+        prev.map((doc) => {
+          if (getDocumentKind(doc) !== 'markdown') return doc;
+          const res = replaceAllTextMatches(doc.content, query, replacement, options);
+          if (res.count === 0) return doc;
+          totalReplaced += res.count;
+          affectedDocs += 1;
+          recordDocumentSnapshot({
+            docId: doc.id,
+            filePath: doc.filePath,
+            title: doc.title,
+            docKind: 'markdown',
+            content: doc.content,
+            reason: 'before-restore',
+          });
+          return {
+            ...doc,
+            content: res.value,
+            isDirty: true,
+            updatedAt: Date.now(),
+          };
+        })
+      );
+      if (totalReplaced === 0) {
+        showToast('未在已打开的 Markdown 文稿中找到匹配项');
+      } else {
+        showToast(`已跨 ${affectedDocs} 篇文稿批量替换 ${totalReplaced} 处（已自动留存快照）`);
+      }
+    },
+    [showToast]
+  );
+
   const handleReplaceOne = useCallback(() => {
     if (mode === 'preview' || sourceSearchMatches.length === 0) return;
     const currentMatch = sourceSearchMatches[safeMatchIndex];
@@ -1163,6 +1491,8 @@ export default function App() {
     updateActiveContent(res.value);
     const nextMatches = findTextMatches(res.value, findQuery, {
       caseSensitive: findCaseSensitive,
+      wholeWord: findWholeWord,
+      useRegex: findUseRegex,
     });
     if (nextMatches.length > 0) {
       const nextIdx = safeMatchIndex % nextMatches.length;
@@ -1176,6 +1506,8 @@ export default function App() {
     findCaseSensitive,
     findQuery,
     findReplacement,
+    findUseRegex,
+    findWholeWord,
     focusSourceOnMatch,
     mode,
     safeMatchIndex,
@@ -1184,12 +1516,16 @@ export default function App() {
   ]);
 
   const handleReplaceAll = useCallback(() => {
-    if (mode === 'preview' || !findQuery) return;
+    if (mode === 'preview' || !findQuery || findRegexError) return;
     const res = replaceAllTextMatches(
       activeDoc.content,
       findQuery,
       findReplacement,
-      { caseSensitive: findCaseSensitive }
+      {
+        caseSensitive: findCaseSensitive,
+        wholeWord: findWholeWord,
+        useRegex: findUseRegex,
+      }
     );
     if (res.count === 0) {
       showToast('未找到匹配内容');
@@ -1202,7 +1538,10 @@ export default function App() {
     activeDoc.content,
     findCaseSensitive,
     findQuery,
+    findRegexError,
     findReplacement,
+    findUseRegex,
+    findWholeWord,
     mode,
     showToast,
     updateActiveContent,
@@ -1482,6 +1821,10 @@ export default function App() {
         showToast('PDF 为只读预览格式，可点击「转为 Word 编辑」或「提取 Markdown」');
         return false;
       }
+      if (kind === 'image') {
+        showToast('图片文件当前为预览模式');
+        return false;
+      }
 
       if (kind === 'docx') {
         try {
@@ -1502,6 +1845,17 @@ export default function App() {
               ),
           });
           if (!res.saved) return false;
+          if (res.path) {
+            recordRecentFile(res.name || targetDoc.title, res.path);
+          }
+          recordDocumentSnapshot({
+            docId: targetDoc.id,
+            filePath: res.path ?? targetDoc.filePath,
+            title: res.name || targetDoc.title,
+            docKind: 'docx',
+            content: latestHtml,
+            reason: 'manual',
+          });
           setDocuments((prev) =>
             prev.map((d) =>
               d.id === targetDoc.id
@@ -1551,6 +1905,14 @@ export default function App() {
           diskBaselineRef.current.set(targetDoc.id, savedContent);
           recordRecentFile(savedTitle, savedPath);
         }
+        recordDocumentSnapshot({
+          docId: targetDoc.id,
+          filePath: savedPath,
+          title: savedTitle,
+          docKind: 'markdown',
+          content: savedContent,
+          reason: 'manual',
+        });
 
         setDocuments((prev) =>
           prev.map((d) =>
@@ -1631,6 +1993,7 @@ export default function App() {
         let payload: OpenedLocalFile & { pin?: boolean } = { ...rawPayload, docKind };
         let preserved: { preservedEntries: Record<string, Uint8Array> } | undefined;
         let pdfBytes: Uint8Array | undefined;
+        let imageBytes: Uint8Array | undefined;
 
         if (docKind === 'docx' && rawPayload.binaryBytes) {
           const parsed = parseDocxBytes(rawPayload.binaryBytes);
@@ -1639,6 +2002,9 @@ export default function App() {
         } else if (docKind === 'pdf' && rawPayload.binaryBytes) {
           payload = { ...payload, content: rawPayload.content || '' };
           pdfBytes = rawPayload.binaryBytes;
+        } else if (docKind === 'image' && rawPayload.binaryBytes) {
+          payload = { ...payload, content: '' };
+          imageBytes = rawPayload.binaryBytes;
         }
 
         let targetDocId: string | null = null;
@@ -1659,7 +2025,7 @@ export default function App() {
             const updatedDoc: MarkdownDocument = {
               ...existing,
               docKind,
-              readOnly: docKind === 'pdf',
+              readOnly: docKind === 'pdf' || docKind === 'image',
               content:
                 !existing.isDirty && existing.content !== payload.content
                   ? payload.content
@@ -1677,7 +2043,7 @@ export default function App() {
             id: targetDocId,
             title: payload.name || '无标题',
             docKind,
-            readOnly: docKind === 'pdf',
+            readOnly: docKind === 'pdf' || docKind === 'image',
             content: payload.content,
             filePath: payload.path,
             isDirty: false,
@@ -1704,6 +2070,10 @@ export default function App() {
         }
         if (preserved) {
           void saveDocxPreservedContext(targetDocId, preserved);
+        }
+        if (imageBytes) {
+          const mime = getMimeTypeFromImageName(payload.path || payload.name);
+          void saveImageBytesForDoc(targetDocId, imageBytes, mime);
         }
         if (pdfBytes) {
           const capturedId = targetDocId;
@@ -1799,13 +2169,51 @@ export default function App() {
     }
   }, [showToast]);
 
+  const handleRefreshWorkspaceFolder = useCallback(
+    async (folderId: string, silent: boolean = false) => {
+      const folder = workspaceFolders.find((f) => f.id === folderId);
+      if (!folder) return;
+      const refreshed = await refreshWorkspaceFolder({
+        rootPath: folder.rootPath,
+        rootDirHandle: folder.rootDirHandle,
+      });
+      if (!refreshed) return;
+      setWorkspaceFolders((prev) =>
+        prev.map((f) =>
+          f.id === folderId
+            ? { ...f, folderName: refreshed.folderName, entries: refreshed.entries }
+            : f
+        )
+      );
+      if (!silent) {
+        showToast(`已刷新目录：${refreshed.folderName}`);
+      }
+    },
+    [showToast, workspaceFolders]
+  );
+
+  // Auto-refresh mounted workspace folders when window regains focus
+  useEffect(() => {
+    if (workspaceFolders.length === 0) return;
+    const onFocus = () => {
+      for (const f of workspaceFolders) {
+        if (f.rootPath || f.rootDirHandle) {
+          void handleRefreshWorkspaceFolder(f.id, true);
+        }
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [handleRefreshWorkspaceFolder, workspaceFolders]);
+
   const handleCreateFileInFolder = useCallback(
-    async (folderId: string, fileName: string) => {
+    async (folderId: string, fileName: string, targetDir?: string) => {
       const folder = workspaceFolders.find((f) => f.id === folderId);
       if (!folder) return;
       try {
         const { opened, entries } = await createWorkspaceMarkdownFile({
           rootPath: folder.rootPath,
+          targetDir,
           rootDirHandle: folder.rootDirHandle,
           fileName,
         });
@@ -1819,6 +2227,97 @@ export default function App() {
       }
     },
     [openDocumentPayload, showToast, workspaceFolders]
+  );
+
+  const handleCreateSubfolderInFolder = useCallback(
+    async (folderId: string, folderName: string, targetDir?: string) => {
+      const folder = workspaceFolders.find((f) => f.id === folderId);
+      if (!folder) return;
+      try {
+        const { entries } = await createWorkspaceSubfolder(
+          { rootPath: folder.rootPath, dirHandle: folder.rootDirHandle },
+          targetDir,
+          folderName
+        );
+        setWorkspaceFolders((prev) =>
+          prev.map((f) => (f.id === folderId ? { ...f, entries } : f))
+        );
+        showToast(`已新建文件夹：${folderName}`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '新建文件夹失败');
+      }
+    },
+    [showToast, workspaceFolders]
+  );
+
+  const handleTrashWorkspaceFile = useCallback(
+    async (folderId: string | undefined, filePath: string, displayName: string) => {
+      if (!window.confirm(`确定将「${displayName}」移至系统回收站吗？`)) {
+        return;
+      }
+      try {
+        const ok = await trashLocalWorkspaceFile(filePath);
+        if (!ok) {
+          showToast('当前环境不支持移至回收站');
+          return;
+        }
+        const normDeleted = filePath.replace(/\\/g, '/').toLowerCase();
+        setDocuments((prev) => {
+          const remaining = prev.filter(
+            (d) =>
+              !d.filePath ||
+              d.filePath.replace(/\\/g, '/').toLowerCase() !== normDeleted
+          );
+          if (remaining.length === 0) {
+            return INITIAL_DOCUMENTS;
+          }
+          if (!remaining.some((d) => d.id === activeDoc.id)) {
+            setActiveDocId(remaining[0].id);
+          }
+          return remaining;
+        });
+        setRecentFiles((prev) =>
+          prev.filter(
+            (r) => r.filePath.replace(/\\/g, '/').toLowerCase() !== normDeleted
+          )
+        );
+        if (folderId) {
+          await handleRefreshWorkspaceFolder(folderId, true);
+        }
+        showToast(`已将「${displayName}」移至回收站`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '移至回收站失败');
+      }
+    },
+    [activeDoc.id, handleRefreshWorkspaceFolder, showToast]
+  );
+
+  const handleMoveWorkspaceFile = useCallback(
+    async (folderId: string, sourcePath: string, targetDir: string) => {
+      try {
+        const nextPath = await moveLocalWorkspaceFile(sourcePath, targetDir);
+        const normOld = sourcePath.replace(/\\/g, '/').toLowerCase();
+        setDocuments((prev) =>
+          prev.map((d) =>
+            d.filePath && d.filePath.replace(/\\/g, '/').toLowerCase() === normOld
+              ? { ...d, filePath: nextPath }
+              : d
+          )
+        );
+        setRecentFiles((prev) =>
+          prev.map((r) =>
+            r.filePath.replace(/\\/g, '/').toLowerCase() === normOld
+              ? { ...r, filePath: nextPath }
+              : r
+          )
+        );
+        await handleRefreshWorkspaceFolder(folderId, true);
+        showToast('文件已移动');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '移动文件失败');
+      }
+    },
+    [handleRefreshWorkspaceFolder, showToast]
   );
 
   const handleCloseWorkspaceFolder = useCallback((folderId: string) => {
@@ -1926,7 +2425,7 @@ export default function App() {
       }
 
       const kind = detectDocKindFromName(entry.filePath);
-      if (kind === 'docx' || kind === 'pdf') {
+      if (kind === 'docx' || kind === 'pdf' || kind === 'image') {
         const binaryBytes = await readLocalBinaryFile(entry.filePath);
         if (!binaryBytes) {
           showToast(`未找到文件：${entry.filePath}`);
@@ -1988,6 +2487,60 @@ export default function App() {
 
   const handleOpenRelativeDoc = useCallback(
     async (href: string) => {
+      // Wiki-style internal link [[Target]]
+      if (href.startsWith('#wikilink:')) {
+        const target = decodeURIComponent(href.slice('#wikilink:'.length)).trim();
+        if (!target) return;
+        const targetLower = target.toLowerCase();
+        const openMatch = documents.find((d) => {
+          const tLower = (d.title || '').trim().toLowerCase();
+          const stemLower = d.filePath
+            ? stripDocExtension(d.filePath.split(/[\\/]/).pop() || '').toLowerCase()
+            : '';
+          return tLower === targetLower || stemLower === targetLower;
+        });
+        if (openMatch) {
+          setActiveDocId(openMatch.id);
+          return;
+        }
+
+        // Search across mounted workspace folders for matching file stem
+        const findEntry = (list: WorkspaceTreeEntry[]): WorkspaceTreeEntry | null => {
+          for (const item of list) {
+            if (item.isDir && item.children) {
+              const found = findEntry(item.children);
+              if (found) return found;
+            } else if (!item.isDir) {
+              if (stripDocExtension(item.name).toLowerCase() === targetLower) {
+                return item;
+              }
+            }
+          }
+          return null;
+        };
+        for (const folder of workspaceFolders) {
+          const entry = findEntry(folder.entries);
+          if (entry) {
+            await handleOpenWorkspaceEntry(entry);
+            return;
+          }
+        }
+
+        // Create a fresh linked draft with the wiki target title
+        const newDoc: MarkdownDocument = {
+          id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title: target,
+          docKind: 'markdown',
+          content: `# ${target}\n\n`,
+          updatedAt: Date.now(),
+          isDirty: true,
+        };
+        setDocuments((prev) => [newDoc, ...prev]);
+        setActiveDocId(newDoc.id);
+        showToast(`已新建双链文档「${target}」`);
+        return;
+      }
+
       if (!activeDoc.filePath || !isTauriNativeClient()) {
         showToast('相对链接跳转仅在桌面端已保存的本地文档中可用');
         return;
@@ -2017,7 +2570,14 @@ export default function App() {
         content,
       });
     },
-    [activeDoc.filePath, documents, openDocumentPayload, showToast]
+    [
+      activeDoc.filePath,
+      documents,
+      handleOpenWorkspaceEntry,
+      openDocumentPayload,
+      showToast,
+      workspaceFolders,
+    ]
   );
 
   const handleReorderDocs = useCallback((fromId: string, toId: string) => {
@@ -2113,7 +2673,7 @@ export default function App() {
       const kind = detectDocKindFromName(file.name);
       const rawTitle = stripDocExtension(file.name);
       try {
-        if (kind === 'docx' || kind === 'pdf') {
+        if (kind === 'docx' || kind === 'pdf' || kind === 'image') {
           const binaryBytes = new Uint8Array(await file.arrayBuffer());
           openDocumentPayload({
             path: file.name,
@@ -2153,6 +2713,18 @@ export default function App() {
       showToast(`已生成 Markdown 副本：${newDoc.title}`);
     },
     [showToast]
+  );
+
+  const handleConvertWordToMarkdown = useCallback(
+    (doc: MarkdownDocument = activeDoc) => {
+      const htmlSource =
+        doc.id === activeDoc.id && wordEditorRef.current
+          ? wordEditorRef.current.getHtml()
+          : doc.content;
+      const md = wordHtmlToMarkdown(htmlSource);
+      handleOpenConvertedMarkdown(md, `${doc.title || 'Word 文档'} (Markdown)`);
+    },
+    [activeDoc, handleOpenConvertedMarkdown]
   );
 
   const handleOpenConvertedWord = useCallback(
@@ -2313,16 +2885,24 @@ export default function App() {
         } else if (!e.shiftKey && e.key === '\\') {
           e.preventDefault();
           setSidebarOpen((prev) => !prev);
+        } else if (e.shiftKey && keyLower === 'o') {
+          e.preventDefault();
+          handleUpdateSettings({ outlineOpen: !settings.outlineOpen });
         } else if (!e.shiftKey && e.key === '/') {
           e.preventDefault();
           setShortcutsOpen((prev) => !prev);
         } else if (!e.shiftKey && keyLower === 'f') {
           e.preventDefault();
-          setFindOpen(true);
-          setFindFocusTarget('find');
-          setFindFocusTrigger((n) => n + 1);
+          if (activeDocKind === 'pdf') {
+            pdfViewerRef.current?.openSearch();
+          } else {
+            setFindOpen(true);
+            setFindFocusTarget('find');
+            setFindFocusTrigger((n) => n + 1);
+          }
         } else if (e.shiftKey && keyLower === 'f') {
           e.preventDefault();
+          setGlobalSearchSeedQuery(undefined);
           setGlobalSearchOpen(true);
         } else if (e.shiftKey && keyLower === 't') {
           e.preventDefault();
@@ -2334,11 +2914,19 @@ export default function App() {
           setFindFocusTrigger((n) => n + 1);
         } else if (!e.shiftKey && keyLower === 'p') {
           e.preventDefault();
-          handlePrintPdf(activeDoc.id);
+          setPaletteState({ open: true, mode: 'files' });
+        } else if (e.shiftKey && keyLower === 'p') {
+          e.preventDefault();
+          setPaletteState({ open: true, mode: 'commands' });
         } else if (!e.shiftKey && e.key === ',') {
           e.preventDefault();
           setSettingsOpen((prev) => !prev);
         }
+      } else if (e.altKey && !isMod && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        setZenMode((prev) => !prev);
+      } else if (e.key === 'Escape' && zenMode) {
+        setZenMode(false);
       } else if (e.altKey && !isMod && !e.shiftKey && /^[1-9]$/.test(e.key)) {
         const targetIdx = Number(e.key) - 1;
         if (targetIdx < documents.length) {
@@ -2387,9 +2975,382 @@ export default function App() {
     handleReopenClosedDoc,
     handleSaveDoc,
     handleSwitchMode,
+    handleUpdateSettings,
     handleUploadImages,
     requestCloseDoc,
+    settings.outlineOpen,
+    zenMode,
   ]);
+
+  const handleSelectOutlineItem = useCallback(
+    (item: OutlineNodeItem) => {
+      if (activeDocKind === 'pdf' && typeof item.pageNumber === 'number') {
+        pdfViewerRef.current?.jumpToPage(item.pageNumber);
+        return;
+      }
+      if (activeDocKind === 'docx' && typeof item.headingIndex === 'number') {
+        wordEditorRef.current?.scrollToHeadingIndex(item.headingIndex);
+        return;
+      }
+      if (typeof item.line === 'number') {
+        setActiveOutlineLine(item.line);
+        if (mode === 'source') {
+          sourceEditorRef.current?.jumpToLine(item.line);
+        } else if (mode === 'split') {
+          sourceEditorRef.current?.jumpToLine(item.line);
+          directPreviewRef.current?.scrollToLineSilent(item.line);
+        } else {
+          directPreviewRef.current?.scrollToLineSilent(item.line);
+        }
+      }
+    },
+    [activeDocKind, mode]
+  );
+
+  const workspaceRootPaths = useMemo(
+    () =>
+      workspaceFolders
+        .map((f) => f.rootPath)
+        .filter((p): p is string => Boolean(p && p.trim())),
+    [workspaceFolders]
+  );
+
+  // Sibling images in the same folder for Left/Right quick switching inside ImageViewer
+  const [nativeSiblingImages, setNativeSiblingImages] = useState<string[]>([]);
+
+  const workspaceSiblingImages = useMemo<WorkspaceTreeEntry[]>(() => {
+    if (activeDocKind !== 'image' || !activeDoc.filePath) return [];
+    const targetNorm = activeDoc.filePath.replace(/\\/g, '/').toLowerCase();
+
+    const findSameDirSiblings = (
+      entries: WorkspaceTreeEntry[]
+    ): WorkspaceTreeEntry[] | null => {
+      const hitHere = entries.some(
+        (e) =>
+          !e.isDir &&
+          (e.fullPath || e.relativePath).replace(/\\/g, '/').toLowerCase() ===
+            targetNorm
+      );
+      if (hitHere) {
+        return entries
+          .filter((e) => !e.isDir && detectDocKindFromName(e.name) === 'image')
+          .sort((a, b) =>
+            a.name.localeCompare(b.name, undefined, {
+              numeric: true,
+              sensitivity: 'base',
+            })
+          );
+      }
+      for (const e of entries) {
+        if (e.isDir && e.children) {
+          const found = findSameDirSiblings(e.children);
+          if (found) return found;
+        }
+      }
+      return null;
+    };
+
+    for (const folder of workspaceFolders) {
+      const siblings = findSameDirSiblings(folder.entries);
+      if (siblings && siblings.length > 0) return siblings;
+    }
+    return [];
+  }, [activeDoc.filePath, activeDocKind, workspaceFolders]);
+
+  useEffect(() => {
+    if (
+      activeDocKind !== 'image' ||
+      !activeDoc.filePath ||
+      !isTauriNativeClient() ||
+      workspaceSiblingImages.length > 0
+    ) {
+      setNativeSiblingImages([]);
+      return;
+    }
+    let cancelled = false;
+    void listSiblingImagePathsNative(activeDoc.filePath).then((paths) => {
+      if (cancelled) return;
+      const sorted = [...paths].sort((a, b) =>
+        a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+      );
+      setNativeSiblingImages(sorted);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeDoc.filePath, activeDocKind, workspaceSiblingImages.length]);
+
+  const siblingNavState = useMemo(() => {
+    if (activeDocKind !== 'image' || !activeDoc.filePath) {
+      return { index: -1, count: 0 };
+    }
+    const targetNorm = activeDoc.filePath.replace(/\\/g, '/').toLowerCase();
+    if (workspaceSiblingImages.length > 1) {
+      const idx = workspaceSiblingImages.findIndex(
+        (e) =>
+          (e.fullPath || e.relativePath).replace(/\\/g, '/').toLowerCase() ===
+          targetNorm
+      );
+      return { index: idx, count: workspaceSiblingImages.length };
+    }
+    if (nativeSiblingImages.length > 1) {
+      const idx = nativeSiblingImages.findIndex(
+        (p) => p.replace(/\\/g, '/').toLowerCase() === targetNorm
+      );
+      return { index: idx, count: nativeSiblingImages.length };
+    }
+    return { index: -1, count: 0 };
+  }, [activeDoc.filePath, activeDocKind, nativeSiblingImages, workspaceSiblingImages]);
+
+  const handleNavigateSiblingImage = useCallback(
+    async (delta: -1 | 1) => {
+      if (activeDocKind !== 'image' || siblingNavState.count <= 1 || siblingNavState.index < 0) {
+        return;
+      }
+      const nextIdx =
+        (siblingNavState.index + delta + siblingNavState.count) % siblingNavState.count;
+      const currentTabId = activeDoc.id;
+
+      try {
+        if (workspaceSiblingImages.length > 1) {
+          const entry = workspaceSiblingImages[nextIdx];
+          if (!entry) return;
+          const opened = await openWorkspaceFileHandle(entry);
+          if (!opened || !opened.binaryBytes) {
+            showToast(`无法读取图片：${entry.name}`);
+            return;
+          }
+          const nextPath = opened.path || entry.fullPath || entry.relativePath;
+          const mime = getMimeTypeFromImageName(nextPath || entry.name);
+          await saveImageBytesForDoc(currentTabId, opened.binaryBytes, mime);
+          if (nextPath) {
+            recordRecentFile(opened.name, nextPath);
+          }
+          setDocuments((prev) =>
+            prev.map((d) =>
+              d.id === currentTabId
+                ? {
+                    ...d,
+                    title: opened.name,
+                    filePath: nextPath,
+                    docKind: 'image',
+                    readOnly: true,
+                    updatedAt: Date.now(),
+                  }
+                : d
+            )
+          );
+          return;
+        }
+
+        if (nativeSiblingImages.length > 1) {
+          const nextPath = nativeSiblingImages[nextIdx];
+          if (!nextPath) return;
+          const bytes = await readLocalBinaryFile(nextPath);
+          if (!bytes) {
+            showToast(`无法读取图片：${nextPath}`);
+            return;
+          }
+          const rawFile = nextPath.split(/[\\/]/).pop() || '图片';
+          const stem = stripDocExtension(rawFile);
+          const mime = getMimeTypeFromImageName(nextPath);
+          await saveImageBytesForDoc(currentTabId, bytes, mime);
+          recordRecentFile(stem, nextPath);
+          setDocuments((prev) =>
+            prev.map((d) =>
+              d.id === currentTabId
+                ? {
+                    ...d,
+                    title: stem,
+                    filePath: nextPath,
+                    docKind: 'image',
+                    readOnly: true,
+                    updatedAt: Date.now(),
+                  }
+                : d
+            )
+          );
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '切换图片失败');
+      }
+    },
+    [
+      activeDoc.id,
+      activeDocKind,
+      nativeSiblingImages,
+      recordRecentFile,
+      showToast,
+      siblingNavState.count,
+      siblingNavState.index,
+      workspaceSiblingImages,
+    ]
+  );
+
+  const paletteCommands = useMemo<PaletteCommandItem[]>(
+    () => [
+      {
+        id: 'new-md',
+        label: '新建 Markdown 文稿',
+        shortcut: 'Ctrl+N',
+        keywords: ['new', 'create', 'md', 'markdown'],
+        run: handleCreateDoc,
+      },
+      {
+        id: 'new-word',
+        label: '新建 Word (.docx) 文档',
+        keywords: ['word', 'docx', 'new'],
+        run: handleCreateWordDoc,
+      },
+      {
+        id: 'open-file',
+        label: '打开本地文件...',
+        shortcut: 'Ctrl+O',
+        keywords: ['open', 'file'],
+        run: handleOpenLocalFile,
+      },
+      {
+        id: 'open-folder',
+        label: '打开文件夹工作区...',
+        keywords: ['folder', 'workspace', 'project'],
+        run: () => void handlePickWorkspaceFolder(),
+      },
+      {
+        id: 'save-doc',
+        label: '保存当前文稿',
+        shortcut: 'Ctrl+S',
+        keywords: ['save'],
+        run: () => void handleSaveDoc(activeDoc.id, false),
+      },
+      {
+        id: 'global-search',
+        label: '跨文稿与工作区全局搜索',
+        shortcut: 'Ctrl+Shift+F',
+        keywords: ['search', 'grep', 'find'],
+        run: () => {
+          setGlobalSearchSeedQuery(undefined);
+          setGlobalSearchOpen(true);
+        },
+      },
+      {
+        id: 'toggle-outline',
+        label: settings.outlineOpen ? '收起右侧大纲面板' : '展开右侧大纲面板',
+        shortcut: 'Ctrl+Shift+O',
+        keywords: ['outline', 'toc', '大纲'],
+        run: () => handleUpdateSettings({ outlineOpen: !settings.outlineOpen }),
+      },
+      {
+        id: 'toggle-focus',
+        label: settings.focusMode ? '关闭专注写作模式' : '开启专注写作模式（柔化非当前段）',
+        keywords: ['focus', '专注'],
+        run: () => handleUpdateSettings({ focusMode: !settings.focusMode }),
+      },
+      {
+        id: 'toggle-zen',
+        label: zenMode ? '退出全屏禅模式' : '进入全屏禅模式',
+        shortcut: 'Alt+Z',
+        keywords: ['zen', 'fullscreen', '禅'],
+        run: () => setZenMode((p) => !p),
+      },
+      {
+        id: 'history',
+        label: '查看当前文稿本地历史快照',
+        keywords: ['history', 'snapshot', 'restore', '历史', '快照'],
+        run: () => {
+          if (activeDocKind === 'pdf') {
+            showToast('PDF 只读文件不记录历史快照');
+            return;
+          }
+          setHistoryDocId(activeDoc.id);
+        },
+      },
+      {
+        id: 'copy-wechat',
+        label: '复制为公众号排版（微信 / 飞书 / 知乎）',
+        keywords: ['wechat', 'mp', '公众号', '排版'],
+        run: () => void handleCopyWeChatHtml(activeDoc),
+      },
+      {
+        id: 'copy-rich',
+        label: '复制为富文本格式',
+        keywords: ['rich', 'copy'],
+        run: () => void handleCopyRichText(activeDoc),
+      },
+      {
+        id: 'export-html',
+        label: '导出独立 HTML 文件',
+        keywords: ['html', 'export'],
+        run: () => void handleExportHtml(activeDoc),
+      },
+      {
+        id: 'export-docx',
+        label: '导出 Word (.docx) 文件',
+        keywords: ['docx', 'word', 'export'],
+        run: () => void handleExportDocx(activeDoc),
+      },
+      {
+        id: 'print-pdf',
+        label: '打印 / 导出 PDF',
+        keywords: ['print', 'pdf'],
+        run: () => handlePrintPdf(activeDoc.id),
+      },
+      {
+        id: 'mode-preview',
+        label: '切换到「直接预览」模式',
+        shortcut: 'Ctrl+1',
+        keywords: ['preview'],
+        run: () => handleSwitchMode('preview'),
+      },
+      {
+        id: 'mode-source',
+        label: '切换到「源代码」模式',
+        shortcut: 'Ctrl+2',
+        keywords: ['source'],
+        run: () => handleSwitchMode('source'),
+      },
+      {
+        id: 'mode-split',
+        label: '切换到「双屏」模式',
+        shortcut: 'Ctrl+3',
+        keywords: ['split'],
+        run: () => handleSwitchMode('split'),
+      },
+      {
+        id: 'open-settings',
+        label: '打开偏好设置',
+        shortcut: 'Ctrl+,',
+        keywords: ['settings', 'config', 'preferences'],
+        run: () => setSettingsOpen(true),
+      },
+      {
+        id: 'open-shortcuts',
+        label: '打开快捷键速查',
+        shortcut: 'Ctrl+/',
+        keywords: ['shortcuts', 'keys'],
+        run: () => setShortcutsOpen(true),
+      },
+    ],
+    [
+      activeDoc,
+      activeDocKind,
+      handleCopyRichText,
+      handleCopyWeChatHtml,
+      handleCreateDoc,
+      handleCreateWordDoc,
+      handleExportDocx,
+      handleExportHtml,
+      handleOpenLocalFile,
+      handlePickWorkspaceFolder,
+      handlePrintPdf,
+      handleSaveDoc,
+      handleSwitchMode,
+      handleUpdateSettings,
+      settings.focusMode,
+      settings.outlineOpen,
+      showToast,
+      zenMode,
+    ]
+  );
 
   const handleJumpToHeading = (heading: HeadingItem) => {
     if (mode === 'source') {
@@ -2405,25 +3366,40 @@ export default function App() {
     }
   };
 
+  const isExternalFileDrag = (dt: DataTransfer | null | undefined): boolean => {
+    if (isInternalDragRef.current || !dt) return false;
+    return Array.from(dt.types || []).includes('Files');
+  };
+
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
+    const externalFilesDrag = isExternalFileDrag(e.dataTransfer);
+    isInternalDragRef.current = false;
+    externalDragDepthRef.current = 0;
     setIsDraggingOver(false);
+    if (!externalFilesDrag) return;
+    e.preventDefault();
     const files = Array.from(e.dataTransfer?.files || []);
     if (files.length === 0) return;
 
-    const imageFiles = files.filter((f) => f.type.startsWith('image/'));
+    const imageFiles = files.filter(
+      (f) => f.type.startsWith('image/') || detectDocKindFromName(f.name) === 'image'
+    );
     if (imageFiles.length > 0) {
-      if (activeDocKind === 'docx') {
+      if (e.shiftKey || activeDocKind === 'pdf' || activeDocKind === 'image') {
+        for (const imgFile of imageFiles) {
+          void handleImportFile(imgFile);
+        }
+      } else if (activeDocKind === 'docx') {
         void wordEditorRef.current?.insertImages(imageFiles);
-      } else if (activeDocKind === 'pdf') {
-        showToast('PDF 为只读预览格式，不支持直接插入图片');
       } else {
         void handleUploadImages(imageFiles);
       }
       return;
     }
 
-    const docFile = files.find((f) => /\.(md|markdown|txt|docx|pdf)$/i.test(f.name));
+    const docFile = files.find((f) =>
+      /\.(md|markdown|txt|docx|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i.test(f.name)
+    );
     if (docFile) {
       void handleImportFile(docFile);
     }
@@ -2435,12 +3411,28 @@ export default function App() {
 
   return (
     <div
+      onDragEnter={(e) => {
+        if (!isExternalFileDrag(e.dataTransfer)) return;
+        e.preventDefault();
+        externalDragDepthRef.current += 1;
+        setIsDraggingOver(true);
+      }}
       onDragOver={(e) => {
+        if (!isExternalFileDrag(e.dataTransfer)) return;
         e.preventDefault();
         if (!isDraggingOver) setIsDraggingOver(true);
       }}
       onDragLeave={(e) => {
-        if (e.currentTarget === e.target) {
+        if (!isExternalFileDrag(e.dataTransfer)) {
+          externalDragDepthRef.current = 0;
+          setIsDraggingOver(false);
+          return;
+        }
+        externalDragDepthRef.current = Math.max(0, externalDragDepthRef.current - 1);
+        const leavingRoot =
+          !e.relatedTarget || !e.currentTarget.contains(e.relatedTarget as Node);
+        if (externalDragDepthRef.current === 0 || leavingRoot) {
+          externalDragDepthRef.current = 0;
           setIsDraggingOver(false);
         }
       }}
@@ -2451,7 +3443,7 @@ export default function App() {
       <input
         ref={browserFileInputRef}
         type="file"
-        accept=".md,.markdown,.txt,.docx,.pdf"
+        accept=".md,.markdown,.txt,.docx,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.ico,.avif"
         aria-label="打开本地文档（Markdown / Word / PDF）"
         className="hidden"
         onChange={(e) => {
@@ -2474,70 +3466,99 @@ export default function App() {
 
       {/* Workspace Column: AGY-Style Top Nav + Drawer & Editor Canvas */}
       <div className="print-canvas flex-1 flex flex-col min-w-0 min-h-0">
-        <TopHeader
-          documents={documents}
-          activeDocId={activeDoc.id}
-          sidebarOpen={sidebarOpen}
-          onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
-          onOpenSettings={() => setSettingsOpen(true)}
-          onOpenShortcuts={() => setShortcutsOpen(true)}
-          onOpenLocalFile={handleOpenLocalFile}
-          onPickWorkspaceFolder={() => {
-            void handlePickWorkspaceFolder();
-          }}
-          onOpenGlobalSearch={() => setGlobalSearchOpen(true)}
-          onCheckUpdates={() => {
-            setSettingsOpen(true);
-            void updateController.check(true);
-          }}
-          hasUpdateAvailable={
-            updateController.updateResult?.status === 'update-available'
-          }
-          onSelectDoc={(id) => {
-            if (id !== activeDoc.id) {
-              void handleAutoSaveDoc(activeDoc.id);
+        {!zenMode && (
+          <TopHeader
+            documents={documents}
+            activeDocId={activeDoc.id}
+            sidebarOpen={sidebarOpen}
+            onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenShortcuts={() => setShortcutsOpen(true)}
+            onOpenLocalFile={handleOpenLocalFile}
+            onPickWorkspaceFolder={() => {
+              void handlePickWorkspaceFolder();
+            }}
+            onOpenGlobalSearch={() => {
+              setGlobalSearchSeedQuery(undefined);
+              setGlobalSearchOpen(true);
+            }}
+            onOpenCommandPalette={(paletteMode) =>
+              setPaletteState({ open: true, mode: paletteMode })
             }
-            setActiveDocId(id);
-          }}
-          onCreateDoc={handleCreateDoc}
-          onCreateWordDoc={handleCreateWordDoc}
-          onCloseDoc={requestCloseDoc}
-          onCloseOtherDocs={handleCloseOtherDocs}
-          onTogglePinDoc={handleTogglePinDoc}
-          onRenameDoc={(id, nextTitle) => {
-            void handleRenameDoc(id, nextTitle);
-          }}
-          onSaveDoc={(id) => {
-            void handleSaveDoc(id, false);
-          }}
-          onCopyDocPath={(doc) => {
-            void handleCopyDocPath(doc);
-          }}
-          onRevealDoc={handleRevealDoc}
-          onExportHtml={(doc) => {
-            void handleExportHtml(doc);
-          }}
-          onExportDocx={(doc) => {
-            void handleExportDocx(doc);
-          }}
-          onPrintPdf={handlePrintPdf}
-          onCopyRichText={(doc) => {
-            void handleCopyRichText(doc);
-          }}
-          onReorderDocs={handleReorderDocs}
-          onRequestCloseWindow={() => {
-            void handleRequestCloseWindow();
-          }}
-          mode={mode}
-          onModeChange={handleSwitchMode}
-        />
+            onCheckUpdates={() => {
+              setSettingsOpen(true);
+              void updateController.check(true);
+            }}
+            hasUpdateAvailable={
+              updateController.updateResult?.status === 'update-available'
+            }
+            onSelectDoc={(id) => {
+              if (id !== activeDoc.id) {
+                void handleAutoSaveDoc(activeDoc.id);
+              }
+              setActiveDocId(id);
+            }}
+            onCreateDoc={handleCreateDoc}
+            onCreateWordDoc={handleCreateWordDoc}
+            onCloseDoc={requestCloseDoc}
+            onCloseOtherDocs={handleCloseOtherDocs}
+            onTogglePinDoc={handleTogglePinDoc}
+            onRenameDoc={(id, nextTitle) => {
+              void handleRenameDoc(id, nextTitle);
+            }}
+            onSaveDoc={(id) => {
+              void handleSaveDoc(id, false);
+            }}
+            onCopyDocPath={(doc) => {
+              void handleCopyDocPath(doc);
+            }}
+            onRevealDoc={handleRevealDoc}
+            onExportHtml={(doc) => {
+              void handleExportHtml(doc);
+            }}
+            onExportDocx={(doc) => {
+              void handleExportDocx(doc);
+            }}
+            onConvertWordToMarkdown={handleConvertWordToMarkdown}
+            onPrintPdf={handlePrintPdf}
+            onCopyRichText={(doc) => {
+              void handleCopyRichText(doc);
+            }}
+            onCopyWeChatHtml={(doc) => {
+              void handleCopyWeChatHtml(doc);
+            }}
+            onOpenHistory={(doc) => setHistoryDocId(doc.id)}
+            outlineOpen={Boolean(settings.outlineOpen)}
+            onToggleOutline={() =>
+              handleUpdateSettings({ outlineOpen: !settings.outlineOpen })
+            }
+            zenMode={zenMode}
+            onToggleZenMode={() => setZenMode((p) => !p)}
+            onReorderDocs={handleReorderDocs}
+            onRequestCloseWindow={() => {
+              void handleRequestCloseWindow();
+            }}
+            mode={mode}
+            onModeChange={handleSwitchMode}
+          />
+        )}
+
+        {zenMode && (
+          <button
+            type="button"
+            onClick={() => setZenMode(false)}
+            className="no-print fixed top-3 right-4 z-40 px-2.5 py-1 rounded-lg border border-hairline bg-surface/85 backdrop-blur-sm text-[11px] text-ink-secondary hover:text-ink hover:bg-surface shadow-sm opacity-35 hover:opacity-100 transition-opacity cursor-pointer"
+          >
+            退出禅模式 (Esc / Alt+Z)
+          </button>
+        )}
 
         <div
           className={`print-canvas flex-1 flex min-h-0 relative ${
             isResizingSidebar ? 'select-none' : ''
           }`}
         >
-          {sidebarOpen && (
+          {!zenMode && sidebarOpen && (
             <div
               className="no-print fixed inset-0 z-10 bg-black/25 sm:hidden"
               onClick={() => setSidebarOpen(false)}
@@ -2546,7 +3567,7 @@ export default function App() {
           )}
 
           <Sidebar
-            open={sidebarOpen}
+            open={!zenMode && sidebarOpen}
             width={sidebarWidth}
             documents={documents}
             activeDocId={activeDoc.id}
@@ -2566,6 +3587,9 @@ export default function App() {
             onRenameDoc={(id, nextTitle) => {
               void handleRenameDoc(id, nextTitle);
             }}
+            onRenameFileByPath={(filePath, nextTitle) => {
+              void handleRenameFileByPath(filePath, nextTitle);
+            }}
             onSaveDoc={(id) => {
               void handleSaveDoc(id, false);
             }}
@@ -2576,9 +3600,18 @@ export default function App() {
             onExportHtml={(doc) => {
               void handleExportHtml(doc);
             }}
+            onConvertWordToMarkdown={handleConvertWordToMarkdown}
             onPrintPdf={handlePrintPdf}
             onCopyRichText={(doc) => {
               void handleCopyRichText(doc);
+            }}
+            onCopyWeChatHtml={(doc) => {
+              void handleCopyWeChatHtml(doc);
+            }}
+            onOpenHistory={(doc) => setHistoryDocId(doc.id)}
+            onSearchTag={(tag) => {
+              setGlobalSearchSeedQuery(tag);
+              setGlobalSearchOpen(true);
             }}
             recentFiles={recentFiles}
             onOpenRecentFile={(entry, options) => {
@@ -2592,13 +3625,19 @@ export default function App() {
             onRequestRemoveWorkspaceFolder={(folderId) =>
               setPendingRemoveFolderId(folderId)
             }
+            onRefreshWorkspaceFolder={(folderId) =>
+              handleRefreshWorkspaceFolder(folderId, false)
+            }
             onCreateFileInFolder={handleCreateFileInFolder}
+            onCreateSubfolderInFolder={handleCreateSubfolderInFolder}
+            onTrashWorkspaceFile={handleTrashWorkspaceFile}
+            onMoveWorkspaceFile={handleMoveWorkspaceFile}
             onOpenWorkspaceEntry={(entry, options) => {
               void handleOpenWorkspaceEntry(entry, options);
             }}
           />
 
-          {sidebarOpen && (
+          {!zenMode && sidebarOpen && (
             <div
               role="separator"
               aria-orientation="vertical"
@@ -2666,6 +3705,9 @@ export default function App() {
               query={findQuery}
               replacement={findReplacement}
               caseSensitive={findCaseSensitive}
+              wholeWord={findWholeWord}
+              useRegex={findUseRegex}
+              regexError={findRegexError}
               matchCount={activeMatchCount}
               activeMatchIndex={safeMatchIndex}
               focusTarget={findFocusTarget}
@@ -2673,9 +3715,11 @@ export default function App() {
               onQueryChange={(next) => {
                 setFindQuery(next);
                 setFindMatchIndex(0);
-                if (next && mode !== 'preview') {
+                if (next && mode !== 'preview' && !validateSearchRegex(next, findUseRegex)) {
                   const nextMatches = findTextMatches(activeDoc.content, next, {
                     caseSensitive: findCaseSensitive,
+                    wholeWord: findWholeWord,
+                    useRegex: findUseRegex,
                   });
                   if (nextMatches.length > 0) {
                     focusSourceOnMatch(nextMatches[0]);
@@ -2685,6 +3729,14 @@ export default function App() {
               onReplacementChange={setFindReplacement}
               onToggleCaseSensitive={() => {
                 setFindCaseSensitive((prev) => !prev);
+                setFindMatchIndex(0);
+              }}
+              onToggleWholeWord={() => {
+                setFindWholeWord((prev) => !prev);
+                setFindMatchIndex(0);
+              }}
+              onToggleRegex={() => {
+                setFindUseRegex((prev) => !prev);
                 setFindMatchIndex(0);
               }}
               onFindPrev={handleFindPrev}
@@ -2709,22 +3761,11 @@ export default function App() {
                 <WordEditor
                   ref={wordEditorRef}
                   docId={activeDoc.id}
-                  title={activeDoc.title}
                   html={activeDoc.content}
                   onChange={updateActiveContent}
                   onEditorBlur={() => {
                     void handleAutoSaveDoc(activeDoc.id);
                   }}
-                  onExportDocx={() => {
-                    void handleSaveDoc(activeDoc.id, !hasBoundLocalTarget(activeDoc));
-                  }}
-                  onConvertToMarkdown={() => {
-                    const md = wordHtmlToMarkdown(
-                      wordEditorRef.current?.getHtml() || activeDoc.content
-                    );
-                    handleOpenConvertedMarkdown(md, `${activeDoc.title || 'Word 文档'} (Markdown)`);
-                  }}
-                  onPrintPdf={() => handlePrintPdf(activeDoc.id)}
                   onNotify={showToast}
                 />
               </div>
@@ -2733,10 +3774,30 @@ export default function App() {
             {activeDocKind === 'pdf' && (
               <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
                 <PdfViewer
+                  ref={pdfViewerRef}
                   docId={activeDoc.id}
                   title={activeDoc.title}
+                  filePath={activeDoc.filePath}
                   onConvertToMarkdown={handleOpenConvertedMarkdown}
                   onConvertToWord={handleOpenConvertedWord}
+                  onOutlineChange={setPdfOutlineItems}
+                  onNotify={showToast}
+                />
+              </div>
+            )}
+
+            {activeDocKind === 'image' && (
+              <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
+                <ImageViewer
+                  docId={activeDoc.id}
+                  title={activeDoc.title}
+                  filePath={activeDoc.filePath}
+                  siblingIndex={siblingNavState.index}
+                  siblingCount={siblingNavState.count}
+                  onNavigateSibling={(delta) => {
+                    void handleNavigateSiblingImage(delta);
+                  }}
+                  onRevealDoc={handleRevealDoc}
                   onNotify={showToast}
                 />
               </div>
@@ -2755,12 +3816,14 @@ export default function App() {
                   onOpenRelativeDoc={(href) => {
                     void handleOpenRelativeDoc(href);
                   }}
+                  onScrollLine={setActiveOutlineLine}
                   imageAssets={imageAssets}
                   docFilePath={activeDoc.filePath}
                   interactive={true}
                   proseFontClass={effectiveProseFontClass}
                   canvasWidth={settings.canvasWidth}
                   enableRichDiagrams={settings.enableRichDiagrams !== false}
+                  focusMode={Boolean(settings.focusMode)}
                   searchQuery={findOpen ? findQuery : undefined}
                   searchCaseSensitive={findCaseSensitive}
                   activeSearchBlockId={activeSearchBlockId}
@@ -2783,7 +3846,9 @@ export default function App() {
                     enableMultiCursorSelectWord={true}
                     typewriterScroll={Boolean(settings.typewriterScroll)}
                     showLineNumbers={Boolean(settings.showLineNumbers)}
+                    focusMode={Boolean(settings.focusMode)}
                     canvasWidth={settings.canvasWidth}
+                    onScrollLine={setActiveOutlineLine}
                     searchMatches={sourceSearchMatches}
                     activeSearchMatchIndex={safeMatchIndex}
                   />
@@ -2824,8 +3889,12 @@ export default function App() {
                     enableMultiCursorSelectWord={false}
                     typewriterScroll={Boolean(settings.typewriterScroll)}
                     showLineNumbers={Boolean(settings.showLineNumbers)}
+                    focusMode={Boolean(settings.focusMode)}
                     isSplitPane={true}
-                    onScrollLine={handleSourceScrollLine}
+                    onScrollLine={(line) => {
+                      setActiveOutlineLine(line);
+                      handleSourceScrollLine(line);
+                    }}
                     searchMatches={sourceSearchMatches}
                     activeSearchMatchIndex={safeMatchIndex}
                   />
@@ -2951,6 +4020,19 @@ export default function App() {
               </div>
             )}
           </main>
+
+          <OutlinePanel
+            open={!zenMode && Boolean(settings.outlineOpen)}
+            items={outlineItems}
+            activeId={activeOutlineId}
+            emptyHint={
+              activeDocKind === 'pdf'
+                ? '当前 PDF 未内嵌书签目录'
+                : '当前文档暂无标题大纲'
+            }
+            onSelect={handleSelectOutlineItem}
+            onClose={() => handleUpdateSettings({ outlineOpen: false })}
+          />
         </div>
       </div>
 
@@ -2975,18 +4057,47 @@ export default function App() {
         onClose={() => setShortcutsOpen(false)}
       />
 
-      {/* Cross-Document Global Search Palette */}
+      {/* Cross-Document & Disk Workspace Global Search Palette */}
       <GlobalSearchModal
         open={globalSearchOpen}
+        initialQuery={globalSearchSeedQuery}
         documents={documents}
         activeDocId={activeDoc.id}
-        onClose={() => setGlobalSearchOpen(false)}
+        workspaceRootPaths={workspaceRootPaths}
+        onClose={() => {
+          setGlobalSearchOpen(false);
+          setGlobalSearchSeedQuery(undefined);
+        }}
+        onBatchReplaceOpenDocs={handleBatchReplaceOpenDocs}
         onSelectHit={(hit: GlobalSearchHit) => {
           setGlobalSearchOpen(false);
-          const switchedDoc = hit.docId !== activeDoc.id;
+          setGlobalSearchSeedQuery(undefined);
+          if (hit.source === 'disk' && hit.filePath) {
+            void readLocalFileContent(hit.filePath).then((content) => {
+              if (content === null) {
+                showToast(`无法读取文件：${hit.filePath}`);
+                return;
+              }
+              openDocumentPayload({
+                path: hit.filePath,
+                name: hit.docTitle,
+                content,
+              });
+              window.setTimeout(() => {
+                if (mode === 'preview') {
+                  directPreviewRef.current?.scrollToLineSilent(hit.line);
+                } else {
+                  sourceEditorRef.current?.jumpToLine(hit.line);
+                }
+              }, 60);
+            });
+            return;
+          }
+          const targetDocId = hit.docId || activeDoc.id;
+          const switchedDoc = targetDocId !== activeDoc.id;
           if (switchedDoc) {
             void handleAutoSaveDoc(activeDoc.id);
-            setActiveDocId(hit.docId);
+            setActiveDocId(targetDocId);
           }
           window.setTimeout(
             () => {
@@ -2998,6 +4109,43 @@ export default function App() {
             },
             switchedDoc ? 40 : 0
           );
+        }}
+      />
+
+      {/* Quick Open File & Command Palette (Ctrl+P / Ctrl+Shift+P) */}
+      <CommandPaletteModal
+        open={paletteState.open}
+        initialMode={paletteState.mode}
+        documents={documents}
+        activeDocId={activeDoc.id}
+        workspaceFolders={workspaceFolders}
+        commands={paletteCommands}
+        onClose={() => setPaletteState((p) => ({ ...p, open: false }))}
+        onSelectDoc={(id) => {
+          if (id !== activeDoc.id) {
+            void handleAutoSaveDoc(activeDoc.id);
+            setActiveDocId(id);
+          }
+        }}
+        onOpenWorkspaceEntry={(entry) => {
+          void handleOpenWorkspaceEntry(entry);
+        }}
+      />
+
+      {/* Local History Snapshot Timeline Modal */}
+      <HistoryModal
+        open={Boolean(historyDocId)}
+        doc={documents.find((d) => d.id === historyDocId) || null}
+        onClose={() => setHistoryDocId(null)}
+        onRestoreContent={(docId, content) => {
+          setDocuments((prev) =>
+            prev.map((d) =>
+              d.id === docId
+                ? { ...d, content, isDirty: true, updatedAt: Date.now() }
+                : d
+            )
+          );
+          showToast('已恢复历史快照内容（原版本已自动备份）');
         }}
       />
 

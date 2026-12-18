@@ -18,13 +18,31 @@ export async function getPdfJs(): Promise<PdfJsModule> {
   return mod;
 }
 
+function resolvePdfAssetBaseUrl(subPath: string): string {
+  if (typeof window !== 'undefined' && window.location?.href) {
+    try {
+      const url = new URL(`pdfjs/${subPath}/`, window.location.href).href;
+      return url.endsWith('/') ? url : `${url}/`;
+    } catch {
+      // Fallback below
+    }
+  }
+  return `/pdfjs/${subPath}/`;
+}
+
 /**
  * Opens a PDF document from a Uint8Array copy so caller-owned buffers are never detached.
+ * Configures local WASM decoders (JBIG2 / JPX / QCMS), CJK CMaps, and standard fonts
+ * so scanned Chinese contracts and archival PDFs render faithfully offline.
  */
 export async function openPdfDocument(bytes: Uint8Array): Promise<PdfDocumentProxy> {
   const pdfjs = await getPdfJs();
   const task = pdfjs.getDocument({
     data: bytes.slice(),
+    wasmUrl: resolvePdfAssetBaseUrl('wasm'),
+    cMapUrl: resolvePdfAssetBaseUrl('cmaps'),
+    cMapPacked: true,
+    standardFontDataUrl: resolvePdfAssetBaseUrl('standard_fonts'),
     useWorkerFetch: false,
   });
   return await task.promise;

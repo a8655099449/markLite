@@ -92,12 +92,12 @@ fn scan_workspace_dir(dir: &Path, prefix: &str, depth: usize) -> Vec<WorkspaceTr
                 continue;
             }
             let children = scan_workspace_dir(&path, &rel, depth + 1);
-            if !children.is_empty() {
+            if !children.is_empty() || depth <= 2 {
                 dirs.push(WorkspaceTreeItem {
                     name,
                     relative_path: rel,
                     is_dir: true,
-                    full_path: None,
+                    full_path: Some(clean_display_path(&path)),
                     children: Some(children),
                 });
             }
@@ -129,7 +129,21 @@ fn is_supported_markdown_path(path: &Path) -> bool {
             .and_then(|s| s.to_str())
             .map(|s| s.to_ascii_lowercase())
             .as_deref(),
-        Some("md" | "markdown" | "txt" | "docx" | "pdf")
+        Some(
+            "md" | "markdown"
+                | "txt"
+                | "docx"
+                | "pdf"
+                | "png"
+                | "jpg"
+                | "jpeg"
+                | "webp"
+                | "gif"
+                | "bmp"
+                | "svg"
+                | "ico"
+                | "avif"
+        )
     )
 }
 
@@ -142,6 +156,7 @@ fn infer_doc_kind_from_path(path: &Path) -> &'static str {
     {
         Some("docx") => "docx",
         Some("pdf") => "pdf",
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ico" | "avif") => "image",
         _ => "markdown",
     }
 }
@@ -160,7 +175,7 @@ fn read_markdown_payload(path: &Path) -> Option<LocalFilePayload> {
         .and_then(|s| s.to_str())
         .unwrap_or("无标题")
         .to_string();
-    if doc_kind == "docx" || doc_kind == "pdf" {
+    if doc_kind == "docx" || doc_kind == "pdf" || doc_kind == "image" {
         return Some(LocalFilePayload {
             path: display_path,
             name,
@@ -364,11 +379,21 @@ async fn pick_open_markdown_file(
         let mut builder = app
             .dialog()
             .file()
-            .set_title("打开文档（Markdown / Word / PDF）")
-            .add_filter("全部支持文档", &["md", "markdown", "txt", "docx", "pdf"])
+            .set_title("打开文件（Markdown / Word / PDF / 图片）")
+            .add_filter(
+                "全部支持文件",
+                &[
+                    "md", "markdown", "txt", "docx", "pdf", "png", "jpg", "jpeg", "webp", "gif",
+                    "bmp", "svg", "ico", "avif",
+                ],
+            )
             .add_filter("Markdown 文档", &["md", "markdown", "txt"])
             .add_filter("Word 文档 (.docx)", &["docx"])
-            .add_filter("PDF 文档 (只读)", &["pdf"]);
+            .add_filter("PDF 文档 (只读)", &["pdf"])
+            .add_filter(
+                "图片文件",
+                &["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "ico", "avif"],
+            );
         if let Ok(doc_dir) = app.path().document_dir() {
             if doc_dir.is_dir() {
                 builder = builder.set_directory(doc_dir);
@@ -385,9 +410,9 @@ async fn pick_open_markdown_file(
             .and_then(|s| s.to_str())
             .unwrap_or("无标题")
             .to_string();
-        if doc_kind == "docx" || doc_kind == "pdf" {
+        if doc_kind == "docx" || doc_kind == "pdf" || doc_kind == "image" {
             return Ok(Some(LocalFilePayload {
-                path: path.to_string_lossy().into_owned(),
+                path: clean_display_path(&path),
                 name,
                 content: String::new(),
                 doc_kind: Some(doc_kind.to_string()),
@@ -396,7 +421,7 @@ async fn pick_open_markdown_file(
         }
         let content = strip_utf8_bom(String::from_utf8_lossy(&bytes).into_owned());
         Ok(Some(LocalFilePayload {
-            path: path.to_string_lossy().into_owned(),
+            path: clean_display_path(&path),
             name,
             content,
             doc_kind: Some("markdown".to_string()),
@@ -466,7 +491,7 @@ async fn pick_save_markdown_file(
             .unwrap_or("无标题")
             .to_string();
         Ok(Some(LocalFilePayload {
-            path: path.to_string_lossy().into_owned(),
+            path: clean_display_path(&path),
             name,
             content,
             doc_kind: Some("markdown".to_string()),
@@ -532,7 +557,7 @@ async fn pick_save_docx_file(
             .unwrap_or("无标题")
             .to_string();
         Ok(Some(LocalFilePayload {
-            path: path.to_string_lossy().into_owned(),
+            path: clean_display_path(&path),
             name,
             content: String::new(),
             doc_kind: Some("docx".to_string()),
@@ -648,6 +673,293 @@ fn refresh_workspace_markdown_dir(dir_path: String) -> Result<WorkspaceDirResult
         root_path: clean_display_path(&path),
         entries,
     })
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceSearchHit {
+    file_path: String,
+    file_name: String,
+    relative_path: String,
+    line: usize,
+    col_start: usize,
+    col_end: usize,
+    line_text: String,
+}
+
+fn is_searchable_text_path(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    matches!(
+        path.extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
+        Some("md" | "markdown" | "txt")
+    )
+}
+
+fn collect_workspace_search_hits(
+    root: &Path,
+    dir: &Path,
+    query_cmp: &str,
+    query_char_len: usize,
+    case_sensitive: bool,
+    depth: usize,
+    scanned_files: &mut usize,
+    hits: &mut Vec<WorkspaceSearchHit>,
+) {
+    if depth > 5 || *scanned_files >= 600 || hits.len() >= 120 {
+        return;
+    }
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in read_dir.flatten() {
+        if *scanned_files >= 600 || hits.len() >= 120 {
+            break;
+        }
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            if matches!(
+                name.as_str(),
+                "node_modules" | "dist" | "build" | "target"
+            ) {
+                continue;
+            }
+            collect_workspace_search_hits(
+                root,
+                &path,
+                query_cmp,
+                query_char_len,
+                case_sensitive,
+                depth + 1,
+                scanned_files,
+                hits,
+            );
+        } else if is_searchable_text_path(&path) {
+            if let Ok(meta) = fs::metadata(&path) {
+                if meta.len() > 2 * 1024 * 1024 {
+                    continue;
+                }
+            }
+            *scanned_files += 1;
+            let Ok(bytes) = fs::read(&path) else {
+                continue;
+            };
+            let text = strip_utf8_bom(String::from_utf8_lossy(&bytes).into_owned());
+            let rel = path
+                .strip_prefix(root)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| name.clone());
+            let full = clean_display_path(&path);
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&name)
+                .to_string();
+
+            let mut file_hits = 0usize;
+            for (idx, raw_line) in text.lines().enumerate() {
+                if file_hits >= 15 || hits.len() >= 120 {
+                    break;
+                }
+                let cmp_line = if case_sensitive {
+                    raw_line.to_string()
+                } else {
+                    raw_line.to_lowercase()
+                };
+                if let Some(byte_pos) = cmp_line.find(query_cmp) {
+                    let col_start = cmp_line[..byte_pos].chars().count();
+                    let col_end = col_start + query_char_len;
+                    let preview: String = raw_line.chars().take(240).collect();
+                    hits.push(WorkspaceSearchHit {
+                        file_path: full.clone(),
+                        file_name: stem.clone(),
+                        relative_path: rel.clone(),
+                        line: idx + 1,
+                        col_start,
+                        col_end,
+                        line_text: preview,
+                    });
+                    file_hits += 1;
+                }
+            }
+        }
+    }
+}
+
+#[tauri::command]
+fn search_workspace_files(
+    root_dirs: Vec<String>,
+    query: String,
+    case_sensitive: bool,
+) -> Result<Vec<WorkspaceSearchHit>, String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let query_cmp = if case_sensitive {
+        trimmed.to_string()
+    } else {
+        trimmed.to_lowercase()
+    };
+    let query_char_len = trimmed.chars().count();
+    let mut hits = Vec::new();
+    let mut scanned_files = 0usize;
+
+    for raw_dir in root_dirs {
+        let dir = PathBuf::from(raw_dir.trim());
+        if !dir.is_dir() {
+            continue;
+        }
+        collect_workspace_search_hits(
+            &dir,
+            &dir,
+            &query_cmp,
+            query_char_len,
+            case_sensitive,
+            0,
+            &mut scanned_files,
+            &mut hits,
+        );
+        if hits.len() >= 120 {
+            break;
+        }
+    }
+    Ok(hits)
+}
+
+#[tauri::command]
+fn create_local_directory(dir_path: String, folder_name: String) -> Result<String, String> {
+    let parent = PathBuf::from(dir_path.trim());
+    if !parent.is_dir() {
+        return Err("父目录不存在".to_string());
+    }
+    let safe = sanitize_file_name(&folder_name, "新建文件夹");
+    if safe.is_empty() || safe == "." || safe == ".." {
+        return Err("文件夹名称无效".to_string());
+    }
+    let target = parent.join(&safe);
+    if target.exists() {
+        return Err(format!("目录「{safe}」已存在"));
+    }
+    fs::create_dir(&target).map_err(|e| format!("创建文件夹失败: {e}"))?;
+    Ok(clean_display_path(&target))
+}
+
+#[tauri::command]
+fn trash_local_file(path: String) -> Result<(), String> {
+    let target = PathBuf::from(path.trim());
+    if !target.exists() {
+        return Err("文件或目录不存在".to_string());
+    }
+
+    #[cfg(windows)]
+    {
+        let escaped = target.to_string_lossy().replace('\'', "''");
+        let is_dir = target.is_dir();
+        let method = if is_dir {
+            "DeleteDirectory"
+        } else {
+            "DeleteFile"
+        };
+        let script = format!(
+            "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::{method}('{escaped}', 'OnlyErrorDialogs', 'SendToRecycleBin')"
+        );
+        let status = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map_err(|e| format!("无法调用回收站接口: {e}"))?;
+        if status.success() {
+            return Ok(());
+        }
+        return Err("移入系统回收站失败，请检查文件是否被占用".to_string());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let escaped = target
+            .to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        let script = format!("tell application \"Finder\" to delete POSIX file \"{escaped}\"");
+        let ok = Command::new("osascript")
+            .args(["-e", &script])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            return Ok(());
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            let trash_dir = PathBuf::from(home).join(".Trash");
+            if let Some(name) = target.file_name() {
+                let mut dest = trash_dir.join(name);
+                if dest.exists() {
+                    let ts = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    dest = trash_dir.join(format!("{}-{ts}", name.to_string_lossy()));
+                }
+                if fs::rename(&target, &dest).is_ok() {
+                    return Ok(());
+                }
+            }
+        }
+        return Err("移入废纸篓失败".to_string());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let ok = Command::new("gio")
+            .args(["trash", target.to_string_lossy().as_ref()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            return Ok(());
+        }
+        if target.is_dir() {
+            fs::remove_dir_all(&target).map_err(|e| format!("删除目录失败: {e}"))
+        } else {
+            fs::remove_file(&target).map_err(|e| format!("删除文件失败: {e}"))
+        }
+    }
+}
+
+#[tauri::command]
+fn move_local_file(source_path: String, target_dir: String) -> Result<String, String> {
+    let src = PathBuf::from(source_path.trim());
+    let dst_dir = PathBuf::from(target_dir.trim());
+    if !src.exists() {
+        return Err("源文件不存在".to_string());
+    }
+    if !dst_dir.is_dir() {
+        return Err("目标目录不存在".to_string());
+    }
+    let file_name = src
+        .file_name()
+        .ok_or_else(|| "无法识别源文件名".to_string())?;
+    let dest = dst_dir.join(file_name);
+    if dest == src {
+        return Ok(clean_display_path(&dest));
+    }
+    if dest.exists() {
+        return Err(format!(
+            "目标目录已存在「{}」",
+            file_name.to_string_lossy()
+        ));
+    }
+    fs::rename(&src, &dest).map_err(|e| format!("移动文件失败: {e}"))?;
+    Ok(clean_display_path(&dest))
 }
 
 #[tauri::command]
@@ -1518,6 +1830,15 @@ fn rename_local_file(old_path: String, new_name: String) -> Result<LocalFilePayl
         && !lower.ends_with(".txt")
         && !lower.ends_with(".docx")
         && !lower.ends_with(".pdf")
+        && !lower.ends_with(".png")
+        && !lower.ends_with(".jpg")
+        && !lower.ends_with(".jpeg")
+        && !lower.ends_with(".webp")
+        && !lower.ends_with(".gif")
+        && !lower.ends_with(".bmp")
+        && !lower.ends_with(".svg")
+        && !lower.ends_with(".ico")
+        && !lower.ends_with(".avif")
     {
         clean_name.push('.');
         clean_name.push_str(old_ext);
@@ -1535,7 +1856,7 @@ fn rename_local_file(old_path: String, new_name: String) -> Result<LocalFilePayl
             .to_string();
         let doc_kind = infer_doc_kind_from_path(&old).to_string();
         return Ok(LocalFilePayload {
-            path: old.to_string_lossy().into_owned(),
+            path: clean_display_path(&old),
             name: stem,
             content: String::new(),
             doc_kind: Some(doc_kind),
@@ -1554,7 +1875,7 @@ fn rename_local_file(old_path: String, new_name: String) -> Result<LocalFilePayl
         .to_string();
     let doc_kind = infer_doc_kind_from_path(&target).to_string();
     Ok(LocalFilePayload {
-        path: target.to_string_lossy().into_owned(),
+        path: clean_display_path(&target),
         name: stem,
         content: String::new(),
         doc_kind: Some(doc_kind),
@@ -1570,8 +1891,12 @@ fn reveal_in_explorer(path: String) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
+        let canonical = fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
+        let win_path = clean_display_path(&canonical)
+            .replace('/', "\\")
+            .replace('"', "");
         Command::new("explorer.exe")
-            .arg(format!("/select,{}", target.to_string_lossy()))
+            .raw_arg(format!("/select,\"{}\"", win_path))
             .spawn()
             .map_err(|e| format!("打开文件夹失败: {e}"))?;
     }
@@ -1605,19 +1930,376 @@ fn run_reg_hidden(args: &[&str]) -> Result<bool, String> {
     Ok(status.success())
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LosslessCompressResult {
+    base64_data: String,
+    original_bytes: usize,
+    compressed_bytes: usize,
+    engine: String,
+}
+
+/// Losslessly strips non-essential JPEG metadata segments (APP1 EXIF/XMP, APP12, APP13, COM)
+/// while keeping JFIF (APP0), ICC color profiles (APP2), quantization/Huffman tables, and
+/// entropy-coded image scan bytes bit-for-bit intact.
+fn strip_jpeg_metadata_lossless(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    out.extend_from_slice(&bytes[0..2]);
+    let mut i = 2usize;
+
+    while i < bytes.len() {
+        if bytes[i] != 0xFF {
+            return None;
+        }
+        while i < bytes.len() && bytes[i] == 0xFF {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let marker = bytes[i];
+        i += 1;
+
+        // Start of Scan (SOS): copy marker + rest of file untouched
+        if marker == 0xDA {
+            out.push(0xFF);
+            out.push(marker);
+            out.extend_from_slice(&bytes[i..]);
+            return Some(out);
+        }
+        // End of Image (EOI)
+        if marker == 0xD9 {
+            out.push(0xFF);
+            out.push(marker);
+            return Some(out);
+        }
+        // Standalone markers (RST0..RST7, TEM)
+        if (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
+            out.push(0xFF);
+            out.push(marker);
+            continue;
+        }
+        if i + 2 > bytes.len() {
+            return None;
+        }
+        let seg_len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+        if seg_len < 2 || i + seg_len > bytes.len() {
+            return None;
+        }
+        // Strip APP1 (0xE1 EXIF/XMP), APP12 (0xEC), APP13 (0xED Photoshop), COM (0xFE)
+        let should_strip = matches!(marker, 0xE1 | 0xEC | 0xED | 0xFE);
+        if !should_strip {
+            out.push(0xFF);
+            out.push(marker);
+            out.extend_from_slice(&bytes[i..i + seg_len]);
+        }
+        i += seg_len;
+    }
+    Some(out)
+}
+
+#[tauri::command]
+async fn compress_image_lossless(
+    base64_data: String,
+    mime_type: String,
+) -> Result<LosslessCompressResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = decode_base64(&base64_data)?;
+        let original_bytes = bytes.len();
+        let mime_lower = mime_type.trim().to_ascii_lowercase();
+
+        let (optimized, engine) = if mime_lower.contains("png")
+            || (bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n")
+        {
+            let mut opts = oxipng::Options::from_preset(2);
+            opts.strip = oxipng::StripChunks::Safe;
+            match oxipng::optimize_from_memory(&bytes, &opts) {
+                Ok(out) if out.len() < bytes.len() => (out, "rust-oxipng".to_string()),
+                Ok(_) => (bytes.clone(), "rust-oxipng".to_string()),
+                Err(err) => return Err(format!("PNG 无损压缩失败: {err}")),
+            }
+        } else if mime_lower.contains("jpeg")
+            || mime_lower.contains("jpg")
+            || (bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xD8)
+        {
+            match strip_jpeg_metadata_lossless(&bytes) {
+                Some(out) if out.len() < bytes.len() => (out, "rust-jpeg-lossless".to_string()),
+                _ => (bytes.clone(), "rust-jpeg-lossless".to_string()),
+            }
+        } else {
+            (bytes.clone(), "passthrough".to_string())
+        };
+
+        let compressed_bytes = optimized.len();
+        Ok(LosslessCompressResult {
+            base64_data: encode_base64(&optimized),
+            original_bytes,
+            compressed_bytes,
+            engine,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn pick_save_image_file(
+    app: tauri::AppHandle,
+    default_name: String,
+    default_dir: Option<String>,
+    base64_data: String,
+    ext: String,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let clean_ext = ext
+            .trim()
+            .trim_start_matches('.')
+            .to_ascii_lowercase();
+        let final_ext = if clean_ext.is_empty() {
+            "png".to_string()
+        } else {
+            clean_ext
+        };
+        let mut safe_name = sanitize_file_name(&default_name, &format!("image.{final_ext}"));
+        let suffix = format!(".{final_ext}");
+        if !safe_name.to_ascii_lowercase().ends_with(&suffix) {
+            safe_name.push_str(&suffix);
+        }
+        let bytes = decode_base64(&base64_data)?;
+
+        let mut builder = app
+            .dialog()
+            .file()
+            .set_title("另存图片文件")
+            .set_file_name(&safe_name)
+            .add_filter("图片文件", &[final_ext.as_str(), "png", "jpg", "jpeg", "webp"]);
+
+        let mut dir_applied = false;
+        if let Some(ref dir_str) = default_dir {
+            let trimmed = dir_str.trim();
+            if !trimmed.is_empty() {
+                let p = Path::new(trimmed);
+                let target = if p.is_file() { p.parent().unwrap_or(p) } else { p };
+                if target.is_dir() {
+                    builder = builder.set_directory(target);
+                    dir_applied = true;
+                }
+            }
+        }
+        if !dir_applied {
+            if let Ok(pic_dir) = app.path().picture_dir() {
+                if pic_dir.is_dir() {
+                    builder = builder.set_directory(pic_dir);
+                }
+            }
+        }
+
+        let Some(picked) = builder.blocking_save_file() else {
+            return Ok(None);
+        };
+        let path = picked.into_path().map_err(|e| e.to_string())?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+        }
+        fs::write(&path, &bytes).map_err(|e| format!("保存图片失败: {e}"))?;
+        Ok(Some(clean_display_path(&path)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn list_sibling_images(file_path: String) -> Result<Vec<String>, String> {
+    let target = PathBuf::from(file_path.trim());
+    let parent = target
+        .parent()
+        .ok_or_else(|| "无法识别文件所在目录".to_string())?;
+    if !parent.is_dir() {
+        return Ok(Vec::new());
+    }
+    let Ok(read_dir) = fs::read_dir(parent) else {
+        return Ok(Vec::new());
+    };
+    let mut items: Vec<(String, String)> = Vec::new();
+    for entry in read_dir.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        if infer_doc_kind_from_path(&p) == "image" {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            items.push((name, clean_display_path(&p)));
+        }
+    }
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(items.into_iter().map(|(_, p)| p).collect())
+}
+
 #[tauri::command]
 fn is_markdown_context_menu_registered() -> bool {
     #[cfg(windows)]
     {
-        run_reg_hidden(&[
-            "QUERY",
-            r"HKCU\Software\Classes\SystemFileAssociations\.md\shell\MarkLite",
-        ])
-        .unwrap_or(false)
+        [".md", ".docx", ".pdf"].iter().all(|ext| {
+            let key = format!(r"HKCU\Software\Classes\SystemFileAssociations\{ext}\shell\MarkLite");
+            run_reg_hidden(&["QUERY", &key]).unwrap_or(false)
+        })
     }
     #[cfg(not(windows))]
     {
         false
+    }
+}
+
+#[cfg(windows)]
+const IMAGE_ASSOC_EXTS: [&str; 9] = [
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".ico", ".avif",
+];
+
+#[cfg(windows)]
+fn register_windows_default_app_capabilities(exe: &str) {
+    let icon_val = format!("\"{exe}\",0");
+    let cmd_val = format!("\"{exe}\" \"%1\"");
+    let prog_key = r"HKCU\Software\Classes\MarkLite.Document";
+    let _ = run_reg_hidden(&["ADD", prog_key, "/ve", "/d", "MarkLite 文档", "/f"]);
+    let _ = run_reg_hidden(&["ADD", &format!(r"{prog_key}\DefaultIcon"), "/ve", "/d", &icon_val, "/f"]);
+    let _ = run_reg_hidden(&["ADD", &format!(r"{prog_key}\shell\open\command"), "/ve", "/d", &cmd_val, "/f"]);
+
+    let img_prog_key = r"HKCU\Software\Classes\MarkLite.Image";
+    let _ = run_reg_hidden(&["ADD", img_prog_key, "/ve", "/d", "MarkLite 图片预览", "/f"]);
+    let _ = run_reg_hidden(&["ADD", &format!(r"{img_prog_key}\DefaultIcon"), "/ve", "/d", &icon_val, "/f"]);
+    let _ = run_reg_hidden(&["ADD", &format!(r"{img_prog_key}\shell\open\command"), "/ve", "/d", &cmd_val, "/f"]);
+
+    let cap_key = r"HKCU\Software\MarkLite\Capabilities";
+    let _ = run_reg_hidden(&["ADD", cap_key, "/v", "ApplicationName", "/d", "MarkLite", "/f"]);
+    let _ = run_reg_hidden(&[
+        "ADD",
+        cap_key,
+        "/v",
+        "ApplicationDescription",
+        "/d",
+        "极简轻量文档编辑器与图片查看器（支持 Markdown / Word / PDF / 图片）",
+        "/f",
+    ]);
+    for ext in [".md", ".markdown", ".docx", ".pdf"] {
+        let _ = run_reg_hidden(&[
+            "ADD",
+            &format!(r"{cap_key}\FileAssociations"),
+            "/v",
+            ext,
+            "/d",
+            "MarkLite.Document",
+            "/f",
+        ]);
+        let _ = run_reg_hidden(&[
+            "ADD",
+            &format!(r"HKCU\Software\Classes\{ext}\OpenWithProgids"),
+            "/v",
+            "MarkLite.Document",
+            "/t",
+            "REG_NONE",
+            "/d",
+            "",
+            "/f",
+        ]);
+    }
+    for ext in IMAGE_ASSOC_EXTS {
+        let _ = run_reg_hidden(&[
+            "ADD",
+            &format!(r"{cap_key}\FileAssociations"),
+            "/v",
+            ext,
+            "/d",
+            "MarkLite.Image",
+            "/f",
+        ]);
+        let _ = run_reg_hidden(&[
+            "ADD",
+            &format!(r"HKCU\Software\Classes\{ext}\OpenWithProgids"),
+            "/v",
+            "MarkLite.Image",
+            "/t",
+            "REG_NONE",
+            "/d",
+            "",
+            "/f",
+        ]);
+    }
+    let _ = run_reg_hidden(&[
+        "ADD",
+        r"HKCU\Software\RegisteredApplications",
+        "/v",
+        "MarkLite",
+        "/d",
+        r"Software\MarkLite\Capabilities",
+        "/f",
+    ]);
+}
+
+#[tauri::command]
+fn is_image_context_menu_registered() -> bool {
+    #[cfg(windows)]
+    {
+        [".png", ".jpg", ".jpeg", ".webp"].iter().all(|ext| {
+            let key = format!(r"HKCU\Software\Classes\SystemFileAssociations\{ext}\shell\MarkLite");
+            run_reg_hidden(&["QUERY", &key]).unwrap_or(false)
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+#[tauri::command]
+fn set_image_context_menu(enabled: bool) -> Result<bool, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        return Err("仅 Windows 客户端支持配置图片右键菜单。".to_string());
+    }
+
+    #[cfg(windows)]
+    {
+        let exe = std::env::current_exe()
+            .map(|p| p.to_string_lossy().into_owned())
+            .map_err(|e| format!("无法获取程序路径: {e}"))?;
+        let exe_name = Path::new(&exe)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("marklite.exe");
+
+        if enabled {
+            let icon_val = format!("\"{exe}\",0");
+            let cmd_val = format!("\"{exe}\" \"%1\"");
+            for ext in IMAGE_ASSOC_EXTS {
+                let base_key = format!(r"HKCU\Software\Classes\SystemFileAssociations\{ext}\shell\MarkLite");
+                let cmd_key = format!(r"{base_key}\command");
+                if !run_reg_hidden(&["ADD", &base_key, "/ve", "/d", "使用 MarkLite 查看图片", "/f"])? {
+                    return Err("写入图片右键菜单注册表失败。".to_string());
+                }
+                let _ = run_reg_hidden(&["ADD", &base_key, "/v", "Icon", "/d", &icon_val, "/f"]);
+                if !run_reg_hidden(&["ADD", &cmd_key, "/ve", "/d", &cmd_val, "/f"])? {
+                    return Err("写入图片右键菜单命令失败。".to_string());
+                }
+            }
+            let app_key = format!(r"HKCU\Software\Classes\Applications\{exe_name}");
+            let _ = run_reg_hidden(&["ADD", &app_key, "/v", "FriendlyAppName", "/d", "MarkLite", "/f"]);
+            for ext in IMAGE_ASSOC_EXTS {
+                let _ = run_reg_hidden(&["ADD", &format!(r"{app_key}\SupportedTypes"), "/v", ext, "/d", "", "/f"]);
+            }
+            let _ = run_reg_hidden(&["ADD", &format!(r"{app_key}\shell\open\command"), "/ve", "/d", &cmd_val, "/f"]);
+            register_windows_default_app_capabilities(&exe);
+            Ok(true)
+        } else {
+            for ext in IMAGE_ASSOC_EXTS {
+                let base_key = format!(r"HKCU\Software\Classes\SystemFileAssociations\{ext}\shell\MarkLite");
+                let _ = run_reg_hidden(&["DELETE", &base_key, "/f"]);
+            }
+            Ok(false)
+        }
     }
 }
 
@@ -1639,7 +2321,7 @@ fn set_markdown_context_menu(enabled: bool) -> Result<bool, String> {
             .and_then(|s| s.to_str())
             .unwrap_or("marklite.exe");
 
-        let exts = [".md", ".markdown"];
+        let exts = [".md", ".markdown", ".docx", ".pdf"];
         if enabled {
             let icon_val = format!("\"{exe}\",0");
             let cmd_val = format!("\"{exe}\" \"%1\"");
@@ -1654,11 +2336,15 @@ fn set_markdown_context_menu(enabled: bool) -> Result<bool, String> {
                     return Err("写入右键菜单命令失败。".to_string());
                 }
             }
+
             let app_key = format!(r"HKCU\Software\Classes\Applications\{exe_name}");
             let _ = run_reg_hidden(&["ADD", &app_key, "/v", "FriendlyAppName", "/d", "MarkLite", "/f"]);
-            let _ = run_reg_hidden(&["ADD", &format!(r"{app_key}\SupportedTypes"), "/v", ".md", "/d", "", "/f"]);
-            let _ = run_reg_hidden(&["ADD", &format!(r"{app_key}\SupportedTypes"), "/v", ".markdown", "/d", "", "/f"]);
+            for ext in exts {
+                let _ = run_reg_hidden(&["ADD", &format!(r"{app_key}\SupportedTypes"), "/v", ext, "/d", "", "/f"]);
+            }
             let _ = run_reg_hidden(&["ADD", &format!(r"{app_key}\shell\open\command"), "/ve", "/d", &cmd_val, "/f"]);
+
+            register_windows_default_app_capabilities(&exe);
             Ok(true)
         } else {
             for ext in exts {
@@ -1674,8 +2360,12 @@ fn set_markdown_context_menu(enabled: bool) -> Result<bool, String> {
 fn open_windows_default_apps() -> Result<(), String> {
     #[cfg(windows)]
     {
+        if let Ok(exe_path) = std::env::current_exe() {
+            register_windows_default_app_capabilities(&exe_path.to_string_lossy());
+        }
+
         Command::new("explorer.exe")
-            .arg("ms-settings:defaultapps")
+            .arg("ms-settings:defaultapps?registeredAppUser=MarkLite")
             .spawn()
             .map_err(|e| format!("无法打开系统默认应用设置: {e}"))?;
         Ok(())
@@ -1844,6 +2534,10 @@ fn main() {
             pick_save_docx_file,
             pick_workspace_markdown_dir,
             refresh_workspace_markdown_dir,
+            search_workspace_files,
+            create_local_directory,
+            trash_local_file,
+            move_local_file,
             create_local_markdown_file,
             pick_save_html_file,
             write_local_text_file,
@@ -1864,7 +2558,12 @@ fn main() {
             reveal_in_explorer,
             is_markdown_context_menu_registered,
             set_markdown_context_menu,
+            is_image_context_menu_registered,
+            set_image_context_menu,
             open_windows_default_apps,
+            compress_image_lossless,
+            pick_save_image_file,
+            list_sibling_images,
         ])
         .build(tauri::generate_context!())
         .expect("error while building MarkLite Lite Engine")

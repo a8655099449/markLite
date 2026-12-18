@@ -176,6 +176,27 @@ export function parseInlineTokens(input: string): InlineToken[] {
       }
     }
 
+    // Wiki-style internal link [[Target]] or [[Target|Label]]
+    if (input[i] === '[' && input[i + 1] === '[') {
+      const closeWiki = input.indexOf(']]', i + 2);
+      if (closeWiki !== -1 && closeWiki > i + 2) {
+        const inner = input.slice(i + 2, closeWiki).trim();
+        if (inner && !inner.includes('\n')) {
+          flushPlain();
+          const pipeIdx = inner.indexOf('|');
+          const target = (pipeIdx >= 0 ? inner.slice(0, pipeIdx) : inner).trim();
+          const labelText = (pipeIdx >= 0 ? inner.slice(pipeIdx + 1) : target).trim();
+          tokens.push({
+            type: 'link',
+            label: [{ type: 'text', value: labelText || target }],
+            href: `#wikilink:${encodeURIComponent(target)}`,
+          });
+          i = closeWiki + 2;
+          continue;
+        }
+      }
+    }
+
     // Footnote reference [^id]
     if (input[i] === '[' && input[i + 1] === '^') {
       const fnMatch = input.slice(i).match(/^\[\^([A-Za-z0-9_-]+)\](?!:)/);
@@ -967,13 +988,60 @@ export interface TextMatch {
   end: number;
 }
 
+export interface FindTextOptions {
+  caseSensitive?: boolean;
+  wholeWord?: boolean;
+  useRegex?: boolean;
+}
+
+function escapeRegExpLiteral(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function validateSearchRegex(query: string, useRegex?: boolean): string | null {
+  if (!useRegex || !query) return null;
+  try {
+    new RegExp(query, 'g');
+    return null;
+  } catch (err) {
+    return err instanceof Error ? err.message : '无效的正则表达式';
+  }
+}
+
 export function findTextMatches(
   text: string,
   query: string,
-  options?: { caseSensitive?: boolean }
+  options?: FindTextOptions
 ): TextMatch[] {
   if (!query) return [];
   const caseSensitive = Boolean(options?.caseSensitive);
+  const wholeWord = Boolean(options?.wholeWord);
+  const useRegex = Boolean(options?.useRegex);
+
+  if (useRegex || wholeWord) {
+    const core = useRegex ? query : escapeRegExpLiteral(query);
+    const pattern = wholeWord ? `(?<![A-Za-z0-9_])(?:${core})(?![A-Za-z0-9_])` : core;
+    let regex: RegExp;
+    try {
+      regex = new RegExp(pattern, caseSensitive ? 'gu' : 'giu');
+    } catch {
+      return [];
+    }
+
+    const matches: TextMatch[] = [];
+    let m: RegExpExecArray | null;
+    const MAX_MATCHES = 10000;
+    while ((m = regex.exec(text)) !== null) {
+      if (m[0].length > 0) {
+        matches.push({ start: m.index, end: m.index + m[0].length });
+        if (matches.length >= MAX_MATCHES) break;
+      } else {
+        regex.lastIndex += 1;
+      }
+    }
+    return matches;
+  }
+
   const haystack = caseSensitive ? text : text.toLowerCase();
   const needle = caseSensitive ? query : query.toLowerCase();
   if (!needle) return [];
@@ -1009,7 +1077,7 @@ export function replaceAllTextMatches(
   text: string,
   query: string,
   replacement: string,
-  options?: { caseSensitive?: boolean }
+  options?: FindTextOptions
 ): { value: string; count: number } {
   const matches = findTextMatches(text, query, options);
   if (matches.length === 0) {
@@ -1023,6 +1091,40 @@ export function replaceAllTextMatches(
   }
   out += text.slice(last);
   return { value: out, count: matches.length };
+}
+
+export function extractMarkdownTags(markdown: string): string[] {
+  const tags = new Set<string>();
+  const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
+  let inFence = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^(`{3,}|~{3,})/.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    // Strip inline code spans before scanning tags
+    const cleaned = line.replace(/`[^`]*`/g, '');
+    const regex = /(?:^|\s)#([\u4e00-\u9fa5A-Za-z][A-Za-z0-9_\u4e00-\u9fa5/-]{0,31})(?=$|\s|[,.;:!?，。；：！？])/g;
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(cleaned)) !== null) {
+      if (m[1]) tags.add(m[1]);
+    }
+  }
+  return Array.from(tags);
+}
+
+export function extractWikiLinks(markdown: string): string[] {
+  const targets = new Set<string>();
+  const cleaned = markdown.replace(/```[\s\S]*?```/g, '').replace(/`[^`]*`/g, '');
+  const regex = /\[\[([^\]|\n]+)(?:\|[^\]\n]*)?\]\]/g;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(cleaned)) !== null) {
+    const t = m[1]?.trim();
+    if (t) targets.add(t);
+  }
+  return Array.from(targets);
 }
 
 export function indentLines(
@@ -1211,6 +1313,12 @@ export function applyFormatAction(
         selectionEnd: selStart + tpl.length,
       };
     }
+    default:
+      return {
+        value: text,
+        selectionStart: selStart,
+        selectionEnd: selEnd,
+      };
   }
 }
 

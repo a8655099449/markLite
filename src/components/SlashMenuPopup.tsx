@@ -5,11 +5,13 @@ import {
   Heading1,
   Heading2,
   Heading3,
+  Image as ImageIcon,
   Link2,
   List,
   ListOrdered,
   Minus,
   Quote,
+  SeparatorHorizontal,
   Table,
 } from 'lucide-react';
 import type { FormatActionType } from '../types/editor';
@@ -35,6 +37,8 @@ const SLASH_ICONS: Partial<Record<FormatActionType, React.ComponentType<{ classN
   quote: Quote,
   hr: Minus,
   link: Link2,
+  image: ImageIcon,
+  pagebreak: SeparatorHorizontal,
 };
 
 export const SlashMenuPopup: React.FC<SlashMenuPopupProps> = ({

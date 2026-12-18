@@ -503,17 +503,42 @@ Section Install
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
 
-  ; Register Explorer right-click context menu ("使用 MarkLite 打开") for .md and .markdown
+  ; Register Explorer right-click context menu ("使用 MarkLite 打开") & Default Apps capabilities for .md, .markdown, .docx, .pdf
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.md\shell\MarkLite" "" "使用 MarkLite 打开"
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.md\shell\MarkLite" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.md\shell\MarkLite\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.markdown\shell\MarkLite" "" "使用 MarkLite 打开"
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.markdown\shell\MarkLite" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.markdown\shell\MarkLite\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.docx\shell\MarkLite" "" "使用 MarkLite 打开"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.docx\shell\MarkLite" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.docx\shell\MarkLite\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.pdf\shell\MarkLite" "" "使用 MarkLite 打开"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.pdf\shell\MarkLite" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.pdf\shell\MarkLite\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+
   WriteRegStr HKCU "Software\Classes\Applications\${MAINBINARYNAME}.exe" "FriendlyAppName" "${PRODUCTNAME}"
   WriteRegStr HKCU "Software\Classes\Applications\${MAINBINARYNAME}.exe\SupportedTypes" ".md" ""
   WriteRegStr HKCU "Software\Classes\Applications\${MAINBINARYNAME}.exe\SupportedTypes" ".markdown" ""
+  WriteRegStr HKCU "Software\Classes\Applications\${MAINBINARYNAME}.exe\SupportedTypes" ".docx" ""
+  WriteRegStr HKCU "Software\Classes\Applications\${MAINBINARYNAME}.exe\SupportedTypes" ".pdf" ""
   WriteRegStr HKCU "Software\Classes\Applications\${MAINBINARYNAME}.exe\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+
+  WriteRegStr HKCU "Software\Classes\MarkLite.Document" "" "MarkLite 文档"
+  WriteRegStr HKCU "Software\Classes\MarkLite.Document\DefaultIcon" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr HKCU "Software\Classes\MarkLite.Document\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+  WriteRegStr HKCU "Software\Classes\.md\OpenWithProgids" "MarkLite.Document" ""
+  WriteRegStr HKCU "Software\Classes\.markdown\OpenWithProgids" "MarkLite.Document" ""
+  WriteRegStr HKCU "Software\Classes\.docx\OpenWithProgids" "MarkLite.Document" ""
+  WriteRegStr HKCU "Software\Classes\.pdf\OpenWithProgids" "MarkLite.Document" ""
+
+  WriteRegStr HKCU "Software\${PRODUCTNAME}\Capabilities" "ApplicationName" "${PRODUCTNAME}"
+  WriteRegStr HKCU "Software\${PRODUCTNAME}\Capabilities" "ApplicationDescription" "极简轻量文档编辑器（支持 Markdown / Word / PDF）"
+  WriteRegStr HKCU "Software\${PRODUCTNAME}\Capabilities\FileAssociations" ".md" "MarkLite.Document"
+  WriteRegStr HKCU "Software\${PRODUCTNAME}\Capabilities\FileAssociations" ".markdown" "MarkLite.Document"
+  WriteRegStr HKCU "Software\${PRODUCTNAME}\Capabilities\FileAssociations" ".docx" "MarkLite.Document"
+  WriteRegStr HKCU "Software\${PRODUCTNAME}\Capabilities\FileAssociations" ".pdf" "MarkLite.Document"
+  WriteRegStr HKCU "Software\RegisteredApplications" "${PRODUCTNAME}" "Software\${PRODUCTNAME}\Capabilities"
 
   ; Auto close this page for passive mode
   ${If} $PassiveMode = 1
@@ -649,7 +674,16 @@ Section Uninstall
 
     DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.md\shell\MarkLite"
     DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.markdown\shell\MarkLite"
+    DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.docx\shell\MarkLite"
+    DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.pdf\shell\MarkLite"
     DeleteRegKey HKCU "Software\Classes\Applications\${MAINBINARYNAME}.exe"
+    DeleteRegKey HKCU "Software\Classes\MarkLite.Document"
+    DeleteRegValue HKCU "Software\Classes\.md\OpenWithProgids" "MarkLite.Document"
+    DeleteRegValue HKCU "Software\Classes\.markdown\OpenWithProgids" "MarkLite.Document"
+    DeleteRegValue HKCU "Software\Classes\.docx\OpenWithProgids" "MarkLite.Document"
+    DeleteRegValue HKCU "Software\Classes\.pdf\OpenWithProgids" "MarkLite.Document"
+    DeleteRegKey HKCU "Software\${PRODUCTNAME}\Capabilities"
+    DeleteRegValue HKCU "Software\RegisteredApplications" "${PRODUCTNAME}"
   ${EndIf}
 
   ; Remove registry information for add/remove programs

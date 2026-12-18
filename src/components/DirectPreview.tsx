@@ -9,18 +9,23 @@ import React, {
 import {
   AlertCircle,
   AlertTriangle,
+  Bold,
   Check,
   ChevronDown,
   ChevronRight,
   Code2,
   Copy,
+  Highlighter,
   ImageOff,
   Info,
+  Italic,
   Lightbulb,
+  Link2,
   Maximize2,
   OctagonAlert,
   Pencil,
   Plus,
+  Strikethrough,
 } from 'lucide-react';
 import { ImageLightbox, type LightboxImageTarget } from './ImageLightbox';
 import type {
@@ -81,6 +86,7 @@ interface DirectPreviewProps {
   proseFontClass: string;
   canvasWidth?: CanvasWidthMode;
   enableRichDiagrams?: boolean;
+  focusMode?: boolean;
   isSplitPane?: boolean;
   scrollRatio?: number;
   searchQuery?: string;
@@ -341,16 +347,32 @@ const InlineTokensView: React.FC<{
               </mark>
             );
           case 'link': {
-            const isAnchor = tok.href.startsWith('#');
+            const isWikiLink = tok.href.startsWith('#wikilink:');
+            const isAnchor = !isWikiLink && tok.href.startsWith('#');
             const isLocalMd = isRelativeMarkdownHref(tok.href);
             return (
               <a
                 key={idx}
                 href={tok.href}
-                target={isAnchor || isLocalMd ? undefined : '_blank'}
-                rel={isAnchor || isLocalMd ? undefined : 'noopener noreferrer'}
+                target={isWikiLink || isAnchor || isLocalMd ? undefined : '_blank'}
+                rel={isWikiLink || isAnchor || isLocalMd ? undefined : 'noopener noreferrer'}
+                className={
+                  isWikiLink
+                    ? 'text-accent underline decoration-dashed underline-offset-4 hover:decoration-solid'
+                    : undefined
+                }
+                title={
+                  isWikiLink
+                    ? `双链文档：${decodeURIComponent(tok.href.slice('#wikilink:'.length))}`
+                    : undefined
+                }
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (isWikiLink && onOpenRelativeDoc) {
+                    e.preventDefault();
+                    onOpenRelativeDoc(tok.href);
+                    return;
+                  }
                   if (isAnchor) {
                     e.preventDefault();
                     const rawId = decodeURIComponent(tok.href.slice(1));
@@ -1090,6 +1112,7 @@ interface MemoPreviewBlockProps {
   searchQuery?: string;
   searchCaseSensitive?: boolean;
   isActiveSearchBlock: boolean;
+  dimmedByFocus?: boolean;
   editingLineIndex: number | null;
   onToggleTask: (lineIndex: number) => void;
   onStartEditLine: (lineIndex: number) => void;
@@ -1111,6 +1134,7 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
     searchQuery,
     searchCaseSensitive,
     isActiveSearchBlock,
+    dimmedByFocus = false,
     editingLineIndex,
     onToggleTask,
     onStartEditLine,
@@ -1484,7 +1508,9 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
             onStartEditBlock(block);
           }
         }}
-        className="rounded-md -mx-2 px-2 transition-colors hover:bg-subtle/40 cursor-text focus-visible:outline-1 focus-visible:outline-hairline"
+        className={`rounded-md -mx-2 px-2 transition-all hover:bg-subtle/40 cursor-text focus-visible:outline-1 focus-visible:outline-hairline ${
+          dimmedByFocus ? 'opacity-35 hover:opacity-80' : ''
+        }`}
       >
         {renderBody()}
       </div>
@@ -1509,7 +1535,8 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
       prev.imageAssets === next.imageAssets &&
       prev.searchQuery === next.searchQuery &&
       prev.searchCaseSensitive === next.searchCaseSensitive &&
-      prev.isActiveSearchBlock === next.isActiveSearchBlock
+      prev.isActiveSearchBlock === next.isActiveSearchBlock &&
+      prev.dimmedByFocus === next.dimmedByFocus
     );
   }
 );
@@ -1531,6 +1558,7 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
       proseFontClass,
       canvasWidth = 'standard',
       enableRichDiagrams = true,
+      focusMode = false,
       isSplitPane = false,
       scrollRatio,
       searchQuery,
@@ -1549,6 +1577,64 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
     const [slashActiveIdx, setSlashActiveIdx] = useState<number>(0);
     const [slashDismissed, setSlashDismissed] = useState<boolean>(false);
     const [lightboxImage, setLightboxImage] = useState<LightboxImageTarget | null>(null);
+    const [blockHasSelection, setBlockHasSelection] = useState(false);
+    const [visibleBlockLimit, setVisibleBlockLimit] = useState<number>(120);
+    const lazySentinelRef = useRef<HTMLDivElement>(null);
+
+    // Progressive lazy reveal for very long documents (> 120 blocks)
+    useEffect(() => {
+      if (blocks.length <= 120) {
+        setVisibleBlockLimit(120);
+        return;
+      }
+      if (searchQuery || activeSearchBlockId) {
+        setVisibleBlockLimit(blocks.length);
+      }
+    }, [activeSearchBlockId, blocks.length, searchQuery]);
+
+    useEffect(() => {
+      if (blocks.length <= visibleBlockLimit) return;
+      const sentinel = lazySentinelRef.current;
+      if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+      const observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((e) => e.isIntersecting)) {
+            setVisibleBlockLimit((prev) => Math.min(blocks.length, prev + 80));
+          }
+        },
+        { root: scrollContainerRef.current, rootMargin: '600px 0px' }
+      );
+      observer.observe(sentinel);
+      return () => observer.disconnect();
+    }, [blocks.length, visibleBlockLimit]);
+
+    const applyBlockInlineFormat = (
+      action: 'bold' | 'italic' | 'code' | 'highlight' | 'strike' | 'link'
+    ) => {
+      const ta = blockTextareaRef.current;
+      if (!ta) return;
+      if (action === 'highlight') {
+        const s = ta.selectionStart;
+        const e = ta.selectionEnd;
+        const selected = draftRaw.slice(s, e) || '高亮文本';
+        const wrapped = `==${selected}==`;
+        const nextVal = draftRaw.slice(0, s) + wrapped + draftRaw.slice(e);
+        setDraftRaw(nextVal);
+        requestAnimationFrame(() => {
+          ta.focus();
+          ta.setSelectionRange(s + 2, s + 2 + selected.length);
+          setBlockHasSelection(true);
+        });
+        return;
+      }
+      const res = applyFormatAction(draftRaw, ta.selectionStart, ta.selectionEnd, action);
+      setDraftRaw(res.value);
+      requestAnimationFrame(() => {
+        ta.focus();
+        ta.setSelectionRange(res.selectionStart, res.selectionEnd);
+        setBlockHasSelection(res.selectionStart !== res.selectionEnd);
+      });
+    };
 
     const scrollContainerRef = useRef<HTMLDivElement>(null);
     const blockTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -1562,31 +1648,43 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
 
     useImperativeHandle(ref, () => ({
       scrollToLineSilent: (lineOneBased: number) => {
-        const container = scrollContainerRef.current;
-        if (!container) return;
-        const blockEls = Array.from(
-          container.querySelectorAll<HTMLElement>('[data-start-line]')
-        );
-        if (blockEls.length === 0) return;
+        const doScroll = () => {
+          const container = scrollContainerRef.current;
+          if (!container) return;
+          const blockEls = Array.from(
+            container.querySelectorAll<HTMLElement>('[data-start-line]')
+          );
+          if (blockEls.length === 0) return;
 
-        let targetEl = blockEls[0];
-        for (const el of blockEls) {
-          const s = Number(el.dataset.startLine || '1');
-          const e = Number(el.dataset.endLine || String(s));
-          if (lineOneBased >= s && lineOneBased <= e) {
-            targetEl = el;
-            break;
+          let targetEl = blockEls[0];
+          for (const el of blockEls) {
+            const s = Number(el.dataset.startLine || '1');
+            const e = Number(el.dataset.endLine || String(s));
+            if (lineOneBased >= s && lineOneBased <= e) {
+              targetEl = el;
+              break;
+            }
+            if (s <= lineOneBased) {
+              targetEl = el;
+            }
           }
-          if (s <= lineOneBased) {
-            targetEl = el;
-          }
-        }
-        const containerRect = container.getBoundingClientRect();
-        const elRect = targetEl.getBoundingClientRect();
-        container.scrollTop = Math.max(
-          0,
-          elRect.top - containerRect.top + container.scrollTop - 24
+          const containerRect = container.getBoundingClientRect();
+          const elRect = targetEl.getBoundingClientRect();
+          container.scrollTop = Math.max(
+            0,
+            elRect.top - containerRect.top + container.scrollTop - 24
+          );
+        };
+
+        const targetIdx = blocks.findIndex(
+          (b) => lineOneBased >= b.startLine + 1 && lineOneBased <= b.endLine + 1
         );
+        if (targetIdx >= visibleBlockLimit) {
+          setVisibleBlockLimit(Math.min(blocks.length, targetIdx + 40));
+          requestAnimationFrame(() => requestAnimationFrame(doScroll));
+        } else {
+          doScroll();
+        }
       },
       getTopVisibleLine: () => {
         const container = scrollContainerRef.current;
@@ -2032,8 +2130,11 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
           <article
             className={`w-full ${maxWidthClass} px-6 sm:px-10 md:px-12 pt-10 md:pt-12 pb-[38vh] md-prose ${proseFontClass}`}
           >
-            {blocks.map((block, blockIdx) => {
+            {blocks.slice(0, visibleBlockLimit).map((block, blockIdx) => {
               const isEditing = interactive && editingBlockId === block.id;
+              const isEditingAnything = Boolean(
+                editingBlockId !== null || editingLineIndex !== null || appendingNew
+              );
 
               if (isEditing) {
                 const rowCount = Math.max(1, draftRaw.split('\n').length);
@@ -2045,6 +2146,63 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
                     data-end-line={block.endLine + 1}
                     className="relative my-2 -mx-3 px-3 py-2 rounded-lg bg-subtle/70 border border-hairline"
                   >
+                    {blockHasSelection && (
+                      <div
+                        role="toolbar"
+                        aria-label="选中文字快捷格式"
+                        onMouseDown={(e) => e.preventDefault()}
+                        className="no-print absolute -top-9 left-3 z-20 inline-flex items-center gap-0.5 rounded-lg border border-hairline bg-surface px-1 py-0.5 shadow-md text-ink-secondary"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => applyBlockInlineFormat('bold')}
+                          title="加粗 (Ctrl+B)"
+                          className="w-6 h-6 rounded flex items-center justify-center hover:bg-subtle hover:text-ink cursor-pointer"
+                        >
+                          <Bold className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => applyBlockInlineFormat('italic')}
+                          title="斜体 (Ctrl+I)"
+                          className="w-6 h-6 rounded flex items-center justify-center hover:bg-subtle hover:text-ink cursor-pointer"
+                        >
+                          <Italic className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => applyBlockInlineFormat('strike')}
+                          title="删除线"
+                          className="w-6 h-6 rounded flex items-center justify-center hover:bg-subtle hover:text-ink cursor-pointer"
+                        >
+                          <Strikethrough className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => applyBlockInlineFormat('code')}
+                          title="行内代码 (Ctrl+E)"
+                          className="w-6 h-6 rounded flex items-center justify-center hover:bg-subtle hover:text-ink cursor-pointer"
+                        >
+                          <Code2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => applyBlockInlineFormat('highlight')}
+                          title="高亮标注"
+                          className="w-6 h-6 rounded flex items-center justify-center hover:bg-subtle hover:text-ink cursor-pointer"
+                        >
+                          <Highlighter className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => applyBlockInlineFormat('link')}
+                          title="插入链接 (Ctrl+K)"
+                          className="w-6 h-6 rounded flex items-center justify-center hover:bg-subtle hover:text-ink cursor-pointer"
+                        >
+                          <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    )}
                     <textarea
                       ref={blockTextareaRef}
                       data-md-image-paste="true"
@@ -2056,11 +2214,22 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
                         setSlashDismissed(false);
                         setSlashActiveIdx(0);
                         setSlashCursor(e.currentTarget.selectionStart);
+                        setBlockHasSelection(
+                          e.currentTarget.selectionStart !== e.currentTarget.selectionEnd
+                        );
                         setDraftRaw(e.target.value);
                       }}
-                      onSelect={(e) => setSlashCursor(e.currentTarget.selectionStart)}
+                      onSelect={(e) => {
+                        setSlashCursor(e.currentTarget.selectionStart);
+                        setBlockHasSelection(
+                          e.currentTarget.selectionStart !== e.currentTarget.selectionEnd
+                        );
+                      }}
                       onPaste={(e) => void handleTextareaImagePaste(e, 'block')}
-                      onBlur={() => commitBlockEdit(block)}
+                      onBlur={() => {
+                        setBlockHasSelection(false);
+                        commitBlockEdit(block);
+                      }}
                       onKeyDown={(e) => {
                         if (e.nativeEvent.isComposing) return;
                         if (activeSlashTrigger && activeSlashItems.length > 0) {
@@ -2137,21 +2306,41 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
 
                         if (
                           e.key === 'Backspace' &&
-                          draftRaw === '' &&
+                          ta.selectionStart === 0 &&
+                          ta.selectionEnd === 0 &&
                           blockIdx > 0
                         ) {
-                          e.preventDefault();
                           const prevBlock = blocks[blockIdx - 1];
-                          skipNextBlurRef.current = true;
-                          const nextDoc = replaceBlockLines(
-                            markdown,
-                            block.startLine,
-                            block.endLine,
-                            ''
-                          );
-                          onChange(nextDoc);
-                          startEditBlock(prevBlock, 'end');
-                          return;
+                          const canMergeText =
+                            draftRaw.trim() !== '' &&
+                            (prevBlock.type === 'paragraph' ||
+                              prevBlock.type === 'heading' ||
+                              prevBlock.type === 'blockquote') &&
+                            (block.type === 'paragraph' || block.type === 'heading');
+                          if (draftRaw === '' || canMergeText) {
+                            e.preventDefault();
+                            skipNextBlurRef.current = true;
+                            const mergedRaw = canMergeText
+                              ? `${prevBlock.raw}${draftRaw.replace(/^#{1,6}\s+/, '')}`
+                              : prevBlock.raw;
+                            const nextDoc = replaceBlockLines(
+                              markdown,
+                              prevBlock.startLine,
+                              block.endLine,
+                              mergedRaw
+                            );
+                            onChange(nextDoc);
+                            startEditBlock(
+                              {
+                                ...prevBlock,
+                                raw: mergedRaw,
+                                endLine:
+                                  prevBlock.startLine + mergedRaw.split('\n').length - 1,
+                              },
+                              'end'
+                            );
+                            return;
+                          }
                         }
 
                         if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
@@ -2197,6 +2386,16 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
                   isActiveSearchBlock={Boolean(
                     activeSearchBlockId && activeSearchBlockId === block.id
                   )}
+                  dimmedByFocus={Boolean(
+                    focusMode &&
+                      interactive &&
+                      isEditingAnything &&
+                      !(
+                        editingLineIndex !== null &&
+                        editingLineIndex >= block.startLine &&
+                        editingLineIndex <= block.endLine
+                      )
+                  )}
                   editingLineIndex={editingLineIndex}
                   onToggleTask={handleTaskToggle}
                   onStartEditLine={startEditLine}
@@ -2209,6 +2408,15 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
                 />
               );
             })}
+
+            {blocks.length > visibleBlockLimit && (
+              <div
+                ref={lazySentinelRef}
+                className="no-print py-4 text-center text-xs text-ink-muted"
+              >
+                正在按屏加载后续内容（已渲染 {visibleBlockLimit} / {blocks.length} 块）...
+              </div>
+            )}
 
             {/* Quiet Click-to-Append Area at Bottom of Direct Preview */}
             {interactive && (
