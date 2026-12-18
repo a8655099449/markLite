@@ -37,7 +37,13 @@ import { PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
 import { ImageViewer } from './components/ImageViewer';
 import { EpubViewer, type EpubViewerHandle } from './components/EpubViewer';
 import { SpreadsheetViewer } from './components/SpreadsheetViewer';
-import { INITIAL_DOCUMENTS, MINIMALIST_THEMES } from './constants/themes';
+import {
+  ensureThemeStylesheet,
+  INITIAL_DOCUMENTS,
+  MINIMALIST_THEMES,
+  setActiveThemeId,
+} from './constants/themes';
+import { syncThemeFavicon } from './utils/styleIcons';
 import {
   DEFAULT_GITHUB_REPO,
   detectRuntimeCarrier,
@@ -414,6 +420,7 @@ export default function App() {
   });
 
   const [theme, setTheme] = useState<ThemeId>(() => {
+    ensureThemeStylesheet();
     const saved = safeLocalStorage.getItem(STORAGE_KEYS.theme);
     if (MINIMALIST_THEMES.some((t) => t.id === saved)) {
       return saved as ThemeId;
@@ -637,15 +644,21 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    ensureThemeStylesheet();
     const root = document.documentElement;
-    root.setAttribute('data-theme', theme);
-    const themeMeta = MINIMALIST_THEMES.find((t) => t.id === theme);
-    if (themeMeta?.isDark) {
+    const themeMeta =
+      MINIMALIST_THEMES.find((t) => t.id === theme) || MINIMALIST_THEMES[0];
+    root.setAttribute('data-theme', themeMeta.id);
+    root.setAttribute('data-archetype', themeMeta.style.archetype);
+    root.setAttribute('data-corners', themeMeta.style.radiusScale);
+    setActiveThemeId(themeMeta.id);
+    syncThemeFavicon(themeMeta.id);
+    if (themeMeta.isDark) {
       root.classList.add('dark');
     } else {
       root.classList.remove('dark');
     }
-    safeLocalStorage.setItem(STORAGE_KEYS.theme, theme);
+    safeLocalStorage.setItem(STORAGE_KEYS.theme, themeMeta.id);
   }, [theme]);
 
   useEffect(() => {
@@ -1127,6 +1140,7 @@ export default function App() {
     if (settings.proseFont === 'serif') return 'font-prose-serif';
     if (settings.proseFont === 'sans') return 'font-prose-sans';
     const currentTheme = MINIMALIST_THEMES.find((t) => t.id === theme);
+    if (currentTheme?.defaultFont === 'mono') return 'font-prose-mono';
     return currentTheme?.defaultFont === 'serif' ? 'font-prose-serif' : 'font-prose-sans';
   }, [theme, settings.proseFont]);
 
@@ -4007,6 +4021,25 @@ export default function App() {
         keywords: ['shortcuts', 'keys'],
         run: () => setShortcutsOpen(true),
       },
+      ...MINIMALIST_THEMES.map((t) => ({
+        id: `theme-${t.id}`,
+        label: `切换风格：${t.name}`,
+        description: `${t.style.styleBadge} · ${t.subtitle}${theme === t.id ? ' · 当前使用' : ''}`,
+        keywords: [
+          'theme',
+          'style',
+          '主题',
+          '风格',
+          t.id,
+          t.name,
+          t.style.styleBadge,
+          t.isDark ? 'dark 暗色' : 'light 亮色',
+        ],
+        run: () => {
+          setTheme(t.id);
+          showToast(`已切换风格：${t.name}（${t.style.styleBadge}）`);
+        },
+      })),
     ],
     [
       activeDoc,
@@ -4030,6 +4063,7 @@ export default function App() {
       settings.focusMode,
       settings.outlineOpen,
       showToast,
+      theme,
       zenMode,
     ]
   );

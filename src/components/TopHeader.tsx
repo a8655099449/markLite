@@ -217,7 +217,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
     <>
       <header
         onContextMenu={(e) => e.preventDefault()}
-        className="no-print h-11 pl-2 pr-0 border-b border-hairline bg-canvas flex items-center justify-between gap-2 select-none shrink-0"
+        className="no-print relative z-30 h-11 pl-2 pr-0 border-b border-hairline bg-canvas flex items-center justify-between gap-2 select-none shrink-0"
       >
         {/* Leftmost AGY-Style Nav Controls: Logo Dropdown + Sidebar Toggle + Search */}
         <div className="flex items-center gap-0.5 shrink-0">
@@ -249,7 +249,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               <div
                 role="menu"
                 aria-label="MarkLite 主菜单"
-                className="absolute left-0 top-full mt-1.5 w-52 rounded-xl border border-hairline bg-surface p-1 shadow-lg text-xs text-ink z-50"
+                className="absolute left-0 top-full mt-1.5 w-52 max-h-[calc(100vh-3.5rem)] overflow-y-auto rounded-xl border border-hairline bg-surface p-1 shadow-lg text-xs text-ink z-50"
               >
                 <button
                   type="button"

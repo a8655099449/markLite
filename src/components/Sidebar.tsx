@@ -8,6 +8,7 @@ import {
   FolderOpen,
   FolderPlus,
   Hash,
+  History,
   PinOff,
   RefreshCw,
   Trash2,
@@ -1022,28 +1023,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
 
-        {/* Bottom Docked Section: 最近使用 (with Time Icon) */}
+        {/* Bottom Docked Section: 最近使用 (Single Two-State Time Icon) */}
         <div className="shrink-0 border-t border-hairline bg-surface px-2 py-1.5">
           <div className="group flex items-center justify-between gap-1 px-1.5 py-1 rounded-md hover:bg-hover/60 transition-colors">
             <button
               type="button"
               aria-expanded={recentExpanded}
               onClick={() => setRecentExpanded((prev) => !prev)}
-              className="flex-1 min-w-0 flex items-center gap-1 text-left text-xs font-medium text-ink-secondary hover:text-ink cursor-pointer"
+              className={`flex-1 min-w-0 flex items-center gap-1.5 text-left text-xs transition-colors cursor-pointer ${
+                recentExpanded
+                  ? 'font-semibold text-ink'
+                  : 'font-medium text-ink-secondary hover:text-ink'
+              }`}
             >
-              <ChevronRight
-                className={`w-3 h-3 shrink-0 text-ink-muted/75 transition-transform duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-                  recentExpanded ? 'rotate-90' : ''
-                }`}
-                aria-hidden="true"
-              />
-              <Clock
-                className="w-3.5 h-3.5 shrink-0 text-ink-muted"
-                aria-hidden="true"
-              />
-              <span className="truncate ml-0.5">最近使用</span>
+              {recentExpanded ? (
+                <History
+                  className="w-3.5 h-3.5 shrink-0 text-accent transition-transform duration-150"
+                  aria-hidden="true"
+                />
+              ) : (
+                <Clock
+                  className="w-3.5 h-3.5 shrink-0 text-ink-muted group-hover:text-ink-secondary transition-colors duration-150"
+                  aria-hidden="true"
+                />
+              )}
+              <span className="truncate">最近使用</span>
               {recentFiles.length > 0 && (
-                <span className="text-[11px] font-normal text-ink-muted tabular-nums ml-1">
+                <span className="text-[11px] font-normal text-ink-muted tabular-nums ml-0.5">
                   {recentFiles.length}
                 </span>
               )}
@@ -1080,7 +1086,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 : {})}
             >
               {recentFiles.length === 0 ? (
-                <p className="pl-7 pr-2 py-1.5 text-[11px] text-ink-muted">
+                <p className="pl-6 pr-2 py-1.5 text-[11px] text-ink-muted">
                   暂无最近打开的文档
                 </p>
               ) : (
@@ -1096,10 +1102,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     return (
                       <li key={entry.filePath}>
                         {isRenamingThis ? (
-                          <div
-                            style={{ paddingLeft: '20px' }}
-                            className="w-full pr-2 py-1 rounded-md bg-subtle flex items-center gap-1.5"
-                          >
+                          <div className="w-full pl-5 pr-2 py-1 rounded-md bg-subtle flex items-center gap-1.5">
                             <FileTypeIcon
                               fileName={entry.filePath}
                               className="w-3.5 h-3.5 shrink-0"
@@ -1141,8 +1144,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               });
                             }}
                             title={entry.filePath}
-                            style={{ paddingLeft: '20px' }}
-                            className={`w-full pr-2 py-1 rounded-md text-left text-xs flex items-center gap-1.5 cursor-pointer transition-colors duration-100 ${
+                            className={`w-full pl-5 pr-2 py-1 rounded-md text-left text-xs flex items-center gap-1.5 cursor-pointer transition-colors duration-100 ${
                               isCurrent
                                 ? 'bg-subtle text-ink font-medium'
                                 : 'text-ink-secondary hover:text-ink hover:bg-hover/70'

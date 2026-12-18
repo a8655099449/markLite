@@ -9,7 +9,54 @@ export type TextFileEncoding =
   | 'UTF-16LE'
   | 'UTF-16BE';
 
-export type ThemeId = 'pure' | 'paper' | 'mist' | 'obsidian' | 'pine';
+export type ThemeCategory =
+  | 'core'
+  | 'playful'
+  | 'scifi'
+  | 'retro'
+  | 'paperart';
+
+export type ThemeArchetype =
+  | 'minimal'
+  | 'pixel'
+  | 'cartoon'
+  | 'toy'
+  | 'clay'
+  | 'candy'
+  | 'cyber'
+  | 'synthwave'
+  | 'win98'
+  | 'terminal'
+  | 'notebook'
+  | 'blueprint'
+  | 'editorial'
+  | 'glass';
+
+export type CoreThemeId = 'pure' | 'paper' | 'mist' | 'obsidian';
+
+export type ExtendedThemeId =
+  | 'pixel'
+  | 'cartoon'
+  | 'toy'
+  | 'clay'
+  | 'candy'
+  | 'cyberpunk'
+  | 'synthwave'
+  | 'mecha'
+  | 'matrix'
+  | 'hologram'
+  | 'win98'
+  | 'gameboy'
+  | 'crt'
+  | 'brutalist'
+  | 'typewriter'
+  | 'notebook'
+  | 'blueprint'
+  | 'manga'
+  | 'newspaper'
+  | 'scroll';
+
+export type ThemeId = CoreThemeId | ExtendedThemeId;
 
 export type ProseFontMode = 'auto' | 'sans' | 'serif';
 
@@ -52,12 +99,48 @@ export interface RecentFileEntry {
   openedAt: number;
 }
 
+export interface ThemePalette {
+  canvas: string;
+  surface: string;
+  subtle: string;
+  hover: string;
+  ink: string;
+  inkSecondary: string;
+  inkMuted: string;
+  hairline: string;
+  strong: string;
+  accent: string;
+  accentFg: string;
+  codeBg: string;
+  codeBorder: string;
+  kw: string;
+  prop: string;
+  str: string;
+  num: string;
+}
+
+export interface ThemeStyleSpec {
+  archetype: ThemeArchetype;
+  styleBadge: string;
+  radiusScale: 'none' | 'crisp' | 'standard' | 'bubbly' | 'pill';
+  chamfer?: boolean;
+  borderWidth: string;
+  borderStyle?: 'solid' | 'dashed' | 'dotted' | 'double';
+  controlShadow: string;
+  cardShadow: string;
+  canvasPattern?: string;
+  canvasPatternSize?: string;
+}
+
 export interface ThemeConfig {
   id: ThemeId;
   name: string;
   subtitle: string;
+  category: ThemeCategory;
   isDark: boolean;
-  defaultFont: 'sans' | 'serif';
+  defaultFont: 'sans' | 'serif' | 'mono';
+  palette: ThemePalette;
+  style: ThemeStyleSpec;
 }
 
 export interface MarkdownDocument {

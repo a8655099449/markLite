@@ -16,7 +16,11 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import { MINIMALIST_THEMES } from '../constants/themes';
+import {
+  CORE_THEMES,
+  EXTENDED_THEME_FILTERS,
+  EXTENDED_THEMES,
+} from '../constants/themes';
 import {
   APP_VERSION,
   DEFAULT_GITHUB_REPO,
@@ -30,6 +34,7 @@ import type {
   EditorSettings,
   ProseFontMode,
   SaveMode,
+  ThemeCategory,
   ThemeId,
 } from '../types/editor';
 import {
@@ -52,6 +57,7 @@ import {
 } from '../utils/syncBridge';
 import { detectClientOs, parseGitHubRepo } from '../utils/updater';
 import { BrandMark } from './BrandMark';
+import { FileTypeIcon } from './FileTypeIcon';
 import { ReleaseNotes } from './ReleaseNotes';
 import { UpdateControls } from './UpdateControls';
 
@@ -92,41 +98,6 @@ const SETTINGS_CATEGORIES: ReadonlyArray<{
   { id: 'about', label: '系统与关于', Icon: Info },
 ];
 
-const THEME_PREVIEW_STYLES: Record<
-  ThemeId,
-  { surface: string; bar: string; line: string; accent: string }
-> = {
-  pure: {
-    surface: 'bg-[#fafafa] border-[#d4d4d8]',
-    bar: 'bg-[#ffffff]',
-    line: 'bg-[#a1a1aa]',
-    accent: 'bg-[#2563eb]',
-  },
-  paper: {
-    surface: 'bg-[#f6f4ef] border-[#d0c9bc]',
-    bar: 'bg-[#fbfaf7]',
-    line: 'bg-[#a8a29e]',
-    accent: 'bg-[#9a3412]',
-  },
-  mist: {
-    surface: 'bg-[#e6ebef] border-[#c2ced7]',
-    bar: 'bg-[#f8fafb]',
-    line: 'bg-[#94a3b8]',
-    accent: 'bg-[#0f766e]',
-  },
-  obsidian: {
-    surface: 'bg-[#111215] border-[#363b45]',
-    bar: 'bg-[#1f2228]',
-    line: 'bg-[#64748b]',
-    accent: 'bg-[#3b82f6]',
-  },
-  pine: {
-    surface: 'bg-[#121716] border-[#33423e]',
-    bar: 'bg-[#1e2725]',
-    line: 'bg-[#64748b]',
-    accent: 'bg-[#10b981]',
-  },
-};
 
 interface SettingToggleRowProps {
   title: string;
@@ -202,6 +173,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const [activeCategory, setActiveCategory] =
     useState<SettingsCategoryId>('appearance');
+  const [extThemeFilter, setExtThemeFilter] = useState<
+    'all' | Exclude<ThemeCategory, 'core'>
+  >('all');
   const [contextMenuEnabled, setContextMenuEnabled] = useState(false);
   const [contextMenuBusy, setContextMenuBusy] = useState(false);
   const [imageMenuEnabled, setImageMenuEnabled] = useState(false);
@@ -364,23 +338,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="flex-1 min-w-0 min-h-0 overflow-y-auto px-6 py-5">
             {/* 1. 外观与排版 */}
             {activeCategory === 'appearance' && (
-              <div className="space-y-6">
+              <div className="space-y-5">
+                {/* 4 Core Featured Themes */}
                 <div className="space-y-2.5">
-                  <div>
-                    <h3 className="text-xs font-semibold text-ink">主题配色</h3>
-                    <p className="text-[11px] text-ink-muted mt-0.5">
-                      选择适合日间阅读或夜间沉浸写作的纸张色调
-                    </p>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-semibold text-ink">
+                        主推经典配色
+                      </h3>
+                      <p className="text-[11px] text-ink-muted mt-0.5">
+                        四款高频写作基准色调，兼顾日间清爽阅读与暗夜沉浸专注
+                      </p>
+                    </div>
+                    <span className="text-[11px] text-ink-muted tabular-nums shrink-0">
+                      4 款主推
+                    </span>
                   </div>
 
                   <div
                     role="group"
-                    aria-label="主题风格"
-                    className="grid grid-cols-5 gap-2"
+                    aria-label="主推经典主题"
+                    className="grid grid-cols-2 sm:grid-cols-4 gap-2.5"
                   >
-                    {MINIMALIST_THEMES.map((item) => {
+                    {CORE_THEMES.map((item) => {
                       const active = theme === item.id;
-                      const preview = THEME_PREVIEW_STYLES[item.id];
+                      const briefTag = item.subtitle.split(' · ')[0];
                       return (
                         <button
                           key={item.id}
@@ -388,29 +370,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           onClick={() => onThemeChange(item.id)}
                           aria-pressed={active}
                           title={item.subtitle}
-                          className={`group flex flex-col items-stretch gap-2 p-2 rounded-xl border text-left transition-colors cursor-pointer ${
+                          className={`group flex flex-col items-stretch gap-2 p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
                             active
                               ? 'border-accent bg-accent-soft/70'
                               : 'border-hairline bg-canvas hover:bg-subtle/70'
                           }`}
                         >
                           <div
+                            data-theme={item.id}
                             aria-hidden="true"
-                            className={`h-10 w-full rounded-lg border p-1.5 flex flex-col justify-between ${preview.surface}`}
+                            className="h-12 w-full rounded-lg border border-strong bg-canvas p-1.5 flex flex-col justify-between"
                           >
-                            <div className="flex items-center gap-1">
-                              <span
-                                className={`h-1.5 w-3.5 rounded-full ${preview.accent}`}
-                              />
-                              <span
-                                className={`h-1.5 w-6 rounded-full opacity-50 ${preview.line}`}
+                            <div className="flex items-center justify-between gap-1">
+                              <div className="flex items-center gap-1">
+                                <BrandMark
+                                  themeId={item.id}
+                                  className="w-3.5 h-3.5 shrink-0"
+                                />
+                                <span className="h-1.5 w-4 rounded-full bg-accent" />
+                              </div>
+                              <FileTypeIcon
+                                kind="markdown"
+                                themeId={item.id}
+                                className="w-3.5 h-3.5 shrink-0"
                               />
                             </div>
-                            <div
-                              className={`h-3 w-full rounded ${preview.bar} opacity-90`}
-                            />
+                            <div className="h-3 w-full rounded bg-surface border border-hairline" />
                           </div>
-                          <div className="flex items-center justify-between gap-1 px-0.5">
+                          <div className="flex items-baseline justify-between gap-1 px-0.5 min-w-0">
                             <span
                               className={`text-xs whitespace-nowrap ${
                                 active
@@ -419,6 +406,112 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               }`}
                             >
                               {item.name}
+                            </span>
+                            <span className="text-[10px] text-ink-muted truncate">
+                              {briefTag}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 20 Creative Structural Visual Styles */}
+                <div className="space-y-2.5 border-t border-hairline/70 pt-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs font-semibold text-ink">
+                        创意视觉风格
+                      </h4>
+                      <p className="text-[11px] text-ink-muted mt-0.5">
+                        20 款像素、赛博朋克、卡通漫画、立体玩具等结构化界面风格
+                      </p>
+                    </div>
+
+                    <div
+                      role="group"
+                      aria-label="创意风格分类筛选"
+                      className="flex items-center gap-0.5 p-0.5 rounded-lg bg-subtle border border-hairline self-start sm:self-center shrink-0"
+                    >
+                      {EXTENDED_THEME_FILTERS.map((f) => {
+                        const isSelected = extThemeFilter === f.id;
+                        return (
+                          <button
+                            key={f.id}
+                            type="button"
+                            aria-pressed={isSelected}
+                            onClick={() => setExtThemeFilter(f.id)}
+                            className={`px-2 py-1 rounded-md text-[11px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              isSelected
+                                ? 'bg-surface text-ink font-semibold'
+                                : 'text-ink-muted hover:text-ink'
+                            }`}
+                          >
+                            {f.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div
+                    role="group"
+                    aria-label="创意视觉风格列表"
+                    className="grid grid-cols-2 sm:grid-cols-4 gap-2.5"
+                  >
+                    {EXTENDED_THEMES.filter(
+                      (t) =>
+                        extThemeFilter === 'all' ||
+                        t.category === extThemeFilter
+                    ).map((item) => {
+                      const active = theme === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => onThemeChange(item.id)}
+                          aria-pressed={active}
+                          title={`${item.name} — ${item.subtitle}`}
+                          className={`group flex flex-col items-stretch gap-2 p-2 rounded-xl border text-left transition-colors cursor-pointer min-w-0 ${
+                            active
+                              ? 'border-accent bg-accent-soft/70'
+                              : 'border-hairline bg-canvas hover:bg-subtle/70'
+                          }`}
+                        >
+                          <div
+                            data-theme={item.id}
+                            aria-hidden="true"
+                            className="style-specimen-canvas h-12 w-full rounded-lg border border-strong p-1.5 flex flex-col justify-between overflow-hidden"
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <div className="flex items-center gap-1">
+                                <BrandMark
+                                  themeId={item.id}
+                                  className="w-3.5 h-3.5 shrink-0"
+                                />
+                                <span className="style-specimen-chip h-2.5 w-4 rounded-sm border-strong bg-accent shrink-0" />
+                              </div>
+                              <FileTypeIcon
+                                kind="markdown"
+                                themeId={item.id}
+                                className="w-3.5 h-3.5 shrink-0"
+                              />
+                            </div>
+                            <div className="style-specimen-card h-3 w-full rounded-sm border-strong bg-surface" />
+                          </div>
+                          <div className="flex items-baseline justify-between gap-1 px-0.5 min-w-0">
+                            <span
+                              className={`text-xs whitespace-nowrap ${
+                                active
+                                  ? 'font-semibold text-ink'
+                                  : 'text-ink-secondary group-hover:text-ink'
+                              }`}
+                            >
+                              {item.name}
+                            </span>
+                            <span className="text-[10px] text-ink-muted truncate">
+                              {item.style.styleBadge}
                             </span>
                           </div>
                         </button>
@@ -1095,6 +1188,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {syncHint}
                   </p>
                 )}
+
+                <div className="pt-3 border-t border-hairline/70 text-[11px] text-ink-muted leading-relaxed">
+                  提示：除 WebDAV 与 Git 同步外，桌面端也可直接将工作区文件夹建在 iCloud Drive、OneDrive 或坚果云同步盘目录中，保存时即自动跨设备实时增量同步。
+                </div>
               </div>
             )}
 
