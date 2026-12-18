@@ -19,6 +19,7 @@ import {
 import {
   buildAllThemesStylesheet,
   CORE_THEMES,
+  EXTENDED_THEME_FILTERS,
   EXTENDED_THEMES,
   getActiveThemeId,
   getThemeById,
@@ -134,32 +135,77 @@ function contrastRatio(hexA: string, hexB: string): number {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
-test('theme system provides 4 core themes + 20 creative structural UI styles with WCAG AA contrast and compact CSS output', () => {
+test('theme system provides 4 core themes + 100 creative structural UI styles with WCAG AA contrast and compact CSS output', () => {
   assert.equal(CORE_THEMES.length, 4);
-  assert.equal(EXTENDED_THEMES.length, 20);
-  assert.equal(MINIMALIST_THEMES.length, 24);
+  assert.equal(EXTENDED_THEMES.length, 100);
+  assert.equal(MINIMALIST_THEMES.length, 104);
 
   const ids = new Set(MINIMALIST_THEMES.map((t) => t.id));
-  assert.equal(ids.size, 24);
+  assert.equal(ids.size, 104);
   for (const requiredId of [
     'pure',
     'paper',
     'mist',
     'obsidian',
     'pixel',
+    'gameboy',
+    'famicom',
+    'dos_blue',
+    'casio_watch',
     'cartoon',
     'toy',
     'clay',
+    'candy',
+    'american_comic',
+    'plush_cloud',
     'cyberpunk',
+    'vaporwave_95',
+    'starship_bridge',
+    'radar_sonar',
     'win98',
+    'macos_platinum',
+    'mini_disc',
     'notebook',
     'blueprint',
+    'kraft_notebook',
+    'darkroom_silver',
+    'scroll',
+    'blue_porcelain',
+    'huizhou_ink',
+    'nordic_pine',
+    'moonlit_lake',
+    'bauhaus_primary',
+    'velvet_opera',
   ] as const) {
     assert.ok(ids.has(requiredId), `missing required style ${requiredId}`);
   }
 
-  const archetypes = new Set(EXTENDED_THEMES.map((t) => t.style.archetype));
-  assert.ok(archetypes.size >= 10, `expected diverse structural archetypes, got ${archetypes.size}`);
+  const expectedCreativeCategories = [
+    'pixel',
+    'playful',
+    'scifi',
+    'retro',
+    'paperart',
+    'oriental',
+    'nature',
+    'avant',
+  ] as const;
+  assert.equal(EXTENDED_THEME_FILTERS.length, 9);
+  for (const cat of expectedCreativeCategories) {
+    assert.ok(
+      EXTENDED_THEME_FILTERS.some((f) => f.id === cat),
+      `missing filter category ${cat}`
+    );
+    const catCount = EXTENDED_THEMES.filter((t) => t.category === cat).length;
+    assert.ok(catCount >= 10, `expected at least 10 themes in ${cat}, got ${catCount}`);
+  }
+
+  const darkCount = EXTENDED_THEMES.filter((t) => t.isDark).length;
+  const lightCount = EXTENDED_THEMES.length - darkCount;
+  assert.ok(darkCount >= 30 && lightCount >= 30, `expected balanced light/dark mix, got ${lightCount} light / ${darkCount} dark`);
+
+  const archetypes = new Set(MINIMALIST_THEMES.map((t) => t.style.archetype));
+  assert.equal(archetypes.size, 14, `expected all 14 structural archetypes, got ${archetypes.size}`);
 
   for (const theme of MINIMALIST_THEMES) {
     for (const [key, val] of Object.entries(theme.palette)) {
@@ -181,11 +227,13 @@ test('theme system provides 4 core themes + 20 creative structural UI styles wit
   assert.ok(css.startsWith('@media screen{'));
   assert.ok(css.includes('[data-theme="pixel"]'));
   assert.ok(css.includes('[data-theme="cyberpunk"]'));
-  assert.ok(css.includes('[data-theme="cartoon"]'));
-  assert.ok(css.includes('[data-theme="toy"]'));
+  assert.ok(css.includes('[data-theme="blue_porcelain"]'));
+  assert.ok(css.includes('[data-theme="bauhaus_primary"]'));
+  assert.ok(css.includes('[data-theme="dos_blue"]'));
+  assert.ok(css.includes('[data-theme="nordic_pine"]'));
   assert.ok(css.includes('--style-ctrl-shadow:'));
   assert.ok(css.includes('--style-clip:polygon('));
-  assert.ok(css.length < 24000, `stylesheet unexpectedly large: ${css.length} chars`);
+  assert.ok(css.length < 95000, `stylesheet unexpectedly large: ${css.length} chars`);
 });
 
 test('style-adaptive icons produce distinct valid SVGs and harmonized file palettes across styles', () => {

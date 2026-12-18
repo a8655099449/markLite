@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   ChevronDown,
@@ -9,7 +9,9 @@ import {
   GitBranch,
   RefreshCw,
   RotateCcw,
+  Search,
   SlidersHorizontal,
+  Sparkles,
   X,
 } from './ThemedIcons';
 import {
@@ -31,6 +33,7 @@ import type {
   ProseFontMode,
   SaveMode,
   ThemeCategory,
+  ThemeConfig,
   ThemeId,
 } from '../types/editor';
 import {
@@ -143,6 +146,62 @@ const SettingToggleRow: React.FC<SettingToggleRowProps> = ({
   );
 };
 
+interface ThemeSpecimenCardProps {
+  item: ThemeConfig;
+  active: boolean;
+  onSelect: (id: ThemeId) => void;
+}
+
+const ThemeSpecimenCard: React.FC<ThemeSpecimenCardProps> = React.memo(
+  ({ item, active, onSelect }) => (
+    <button
+      type="button"
+      onClick={() => onSelect(item.id)}
+      aria-pressed={active}
+      title={`${item.name}（${item.id}）— ${item.subtitle}`}
+      className={`group flex flex-col items-stretch gap-2 p-2 rounded-xl border text-left transition-colors cursor-pointer min-w-0 ${
+        active
+          ? 'border-accent bg-accent-soft/70 ring-1 ring-accent/40'
+          : 'border-hairline bg-canvas hover:bg-subtle/70'
+      }`}
+    >
+      <div
+        data-theme={item.id}
+        aria-hidden="true"
+        className="style-specimen-canvas h-12 w-full rounded-lg border border-strong p-1.5 flex flex-col justify-between overflow-hidden"
+      >
+        <div className="flex items-center justify-between gap-1">
+          <div className="flex items-center gap-1">
+            <BrandMark themeId={item.id} className="w-3.5 h-3.5 shrink-0" />
+            <span className="style-specimen-chip h-2.5 w-4 rounded-sm border-strong bg-accent shrink-0" />
+          </div>
+          <FileTypeIcon
+            kind="markdown"
+            themeId={item.id}
+            className="w-3.5 h-3.5 shrink-0"
+          />
+        </div>
+        <div className="style-specimen-card h-3 w-full rounded-sm border-strong bg-surface" />
+      </div>
+      <div className="flex items-baseline justify-between gap-1 px-0.5 min-w-0">
+        <span
+          className={`text-xs whitespace-nowrap truncate ${
+            active
+              ? 'font-semibold text-ink'
+              : 'text-ink-secondary group-hover:text-ink'
+          }`}
+        >
+          {item.name}
+        </span>
+        <span className="text-[10px] text-ink-muted truncate shrink-0 max-w-[46%]">
+          {item.style.styleBadge}
+        </span>
+      </div>
+    </button>
+  )
+);
+ThemeSpecimenCard.displayName = 'ThemeSpecimenCard';
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   onClose,
@@ -173,6 +232,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [extThemeFilter, setExtThemeFilter] = useState<
     'all' | Exclude<ThemeCategory, 'core'>
   >('all');
+  const [extToneFilter, setExtToneFilter] = useState<'all' | 'light' | 'dark'>(
+    'all'
+  );
+  const [extSearchQuery, setExtSearchQuery] = useState('');
   const [contextMenuEnabled, setContextMenuEnabled] = useState(false);
   const [contextMenuBusy, setContextMenuBusy] = useState(false);
   const [imageMenuEnabled, setImageMenuEnabled] = useState(false);
@@ -230,6 +293,53 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       });
     }
   }, [open, updateResult]);
+
+  const categoryCounts = useMemo(() => {
+    const counts: Record<string, number> = { all: EXTENDED_THEMES.length };
+    for (const item of EXTENDED_THEMES) {
+      counts[item.category] = (counts[item.category] || 0) + 1;
+    }
+    return counts;
+  }, []);
+
+  const filteredExtendedThemes = useMemo(() => {
+    const q = extSearchQuery.trim().toLowerCase();
+    return EXTENDED_THEMES.filter((item) => {
+      if (extThemeFilter !== 'all' && item.category !== extThemeFilter) {
+        return false;
+      }
+      if (extToneFilter === 'light' && item.isDark) return false;
+      if (extToneFilter === 'dark' && !item.isDark) return false;
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.id.toLowerCase().includes(q) ||
+        item.style.styleBadge.toLowerCase().includes(q) ||
+        item.subtitle.toLowerCase().includes(q)
+      );
+    });
+  }, [extSearchQuery, extThemeFilter, extToneFilter]);
+
+  const isGalleryFiltered =
+    extThemeFilter !== 'all' ||
+    extToneFilter !== 'all' ||
+    extSearchQuery.trim().length > 0;
+
+  const handlePickRandomExtendedTheme = () => {
+    const pool =
+      filteredExtendedThemes.length > 1
+        ? filteredExtendedThemes.filter((t) => t.id !== theme)
+        : EXTENDED_THEMES.filter((t) => t.id !== theme);
+    if (pool.length === 0) return;
+    const picked = pool[Math.floor(Math.random() * pool.length)];
+    onThemeChange(picked.id);
+  };
+
+  const handleResetGalleryFilters = () => {
+    setExtSearchQuery('');
+    setExtToneFilter('all');
+    setExtThemeFilter('all');
+  };
 
   if (!open) return null;
 
@@ -414,107 +524,155 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                {/* 20 Creative Structural Visual Styles */}
-                <div className="space-y-2.5 border-t border-hairline/70 pt-4">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div>
-                      <h4 className="text-xs font-semibold text-ink">
-                        创意视觉风格
-                      </h4>
-                      <p className="text-[11px] text-ink-muted mt-0.5">
-                        20 款像素、赛博朋克、卡通漫画、立体玩具等结构化界面风格
+                {/* 100 Creative Structural Visual Styles Gallery */}
+                <div className="space-y-3 border-t border-hairline/70 pt-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <h4 className="text-xs font-semibold text-ink">
+                          创意视觉风格
+                        </h4>
+                        <span className="text-[11px] text-ink-muted tabular-nums">
+                          {isGalleryFiltered
+                            ? `筛选命中 ${filteredExtendedThemes.length} 款`
+                            : `共 ${EXTENDED_THEMES.length} 款`}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-ink-muted mt-0.5 leading-relaxed">
+                        覆盖像素电玩、玩具次元、科幻未来、复古数码、纸本手账、东方风雅、自然秘境与先锋艺术
                       </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handlePickRandomExtendedTheme}
+                      title="随机体验一款创意视觉风格"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-[11px] font-medium text-ink-secondary hover:text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>随机换一套</span>
+                    </button>
+                  </div>
+
+                  {/* Search Input + Light/Dark Segmented Filter */}
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                    <div className="relative flex-1 min-w-0">
+                      <Search
+                        className="w-3.5 h-3.5 text-ink-muted pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="text"
+                        aria-label="搜索视觉风格"
+                        value={extSearchQuery}
+                        onChange={(e) => setExtSearchQuery(e.target.value)}
+                        placeholder="搜索风格名、英文 ID 或标签（如 青花瓷 / 包豪斯 / 蒸汽波 / dos）..."
+                        className="w-full pl-8 pr-7 py-1.5 text-xs rounded-lg bg-canvas border border-hairline text-ink placeholder:text-ink-muted/70 focus:outline-none focus:border-accent"
+                      />
+                      {extSearchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setExtSearchQuery('')}
+                          aria-label="清空风格搜索"
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 rounded text-ink-muted hover:text-ink hover:bg-subtle cursor-pointer"
+                        >
+                          <X className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      )}
                     </div>
 
                     <div
                       role="group"
-                      aria-label="创意风格分类筛选"
-                      className="flex items-center gap-0.5 p-0.5 rounded-lg bg-subtle border border-hairline self-start sm:self-center shrink-0"
+                      aria-label="明暗色调筛选"
+                      className="flex items-center gap-0.5 p-0.5 rounded-lg bg-subtle border border-hairline self-start sm:self-auto shrink-0"
                     >
-                      {EXTENDED_THEME_FILTERS.map((f) => {
-                        const isSelected = extThemeFilter === f.id;
+                      {(
+                        [
+                          { id: 'all', label: '全部' },
+                          { id: 'light', label: '亮色' },
+                          { id: 'dark', label: '暗色' },
+                        ] as const
+                      ).map((opt) => {
+                        const selected = extToneFilter === opt.id;
                         return (
                           <button
-                            key={f.id}
+                            key={opt.id}
                             type="button"
-                            aria-pressed={isSelected}
-                            onClick={() => setExtThemeFilter(f.id)}
-                            className={`px-2 py-1 rounded-md text-[11px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                              isSelected
+                            aria-pressed={selected}
+                            onClick={() => setExtToneFilter(opt.id)}
+                            className={`px-2.5 py-1 rounded-md text-[11px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              selected
                                 ? 'bg-surface text-ink font-semibold'
                                 : 'text-ink-muted hover:text-ink'
                             }`}
                           >
-                            {f.label}
+                            {opt.label}
                           </button>
                         );
                       })}
                     </div>
                   </div>
 
+                  {/* 9 Category Filter Chips (全部 + 8 Creative Style Families) */}
                   <div
                     role="group"
-                    aria-label="创意视觉风格列表"
-                    className="grid grid-cols-2 sm:grid-cols-4 gap-2.5"
+                    aria-label="创意风格分类筛选"
+                    className="flex flex-wrap items-center gap-1"
                   >
-                    {EXTENDED_THEMES.filter(
-                      (t) =>
-                        extThemeFilter === 'all' ||
-                        t.category === extThemeFilter
-                    ).map((item) => {
-                      const active = theme === item.id;
+                    {EXTENDED_THEME_FILTERS.map((f) => {
+                      const isSelected = extThemeFilter === f.id;
+                      const count = categoryCounts[f.id] ?? 0;
                       return (
                         <button
-                          key={item.id}
+                          key={f.id}
                           type="button"
-                          onClick={() => onThemeChange(item.id)}
-                          aria-pressed={active}
-                          title={`${item.name} — ${item.subtitle}`}
-                          className={`group flex flex-col items-stretch gap-2 p-2 rounded-xl border text-left transition-colors cursor-pointer min-w-0 ${
-                            active
-                              ? 'border-accent bg-accent-soft/70'
-                              : 'border-hairline bg-canvas hover:bg-subtle/70'
+                          aria-pressed={isSelected}
+                          onClick={() => setExtThemeFilter(f.id)}
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                            isSelected
+                              ? 'bg-accent-soft/80 border-accent text-ink font-semibold'
+                              : 'bg-subtle/60 border-hairline/80 text-ink-muted hover:text-ink hover:bg-subtle'
                           }`}
                         >
-                          <div
-                            data-theme={item.id}
-                            aria-hidden="true"
-                            className="style-specimen-canvas h-12 w-full rounded-lg border border-strong p-1.5 flex flex-col justify-between overflow-hidden"
-                          >
-                            <div className="flex items-center justify-between gap-1">
-                              <div className="flex items-center gap-1">
-                                <BrandMark
-                                  themeId={item.id}
-                                  className="w-3.5 h-3.5 shrink-0"
-                                />
-                                <span className="style-specimen-chip h-2.5 w-4 rounded-sm border-strong bg-accent shrink-0" />
-                              </div>
-                              <FileTypeIcon
-                                kind="markdown"
-                                themeId={item.id}
-                                className="w-3.5 h-3.5 shrink-0"
-                              />
-                            </div>
-                            <div className="style-specimen-card h-3 w-full rounded-sm border-strong bg-surface" />
-                          </div>
-                          <div className="flex items-baseline justify-between gap-1 px-0.5 min-w-0">
-                            <span
-                              className={`text-xs whitespace-nowrap ${
-                                active
-                                  ? 'font-semibold text-ink'
-                                  : 'text-ink-secondary group-hover:text-ink'
-                              }`}
-                            >
-                              {item.name}
-                            </span>
-                            <span className="text-[10px] text-ink-muted truncate">
-                              {item.style.styleBadge}
-                            </span>
-                          </div>
+                          <span>{f.label}</span>
+                          <span className="text-[10px] opacity-70 tabular-nums">
+                            {count}
+                          </span>
                         </button>
                       );
                     })}
                   </div>
+
+                  {filteredExtendedThemes.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-hairline bg-canvas/60 py-8 px-4 text-center space-y-2.5">
+                      <p className="text-xs text-ink-muted">
+                        未找到符合当前筛选条件的视觉风格
+                      </p>
+                      <button
+                        type="button"
+                        onClick={handleResetGalleryFilters}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border border-hairline bg-surface hover:bg-subtle text-xs font-medium text-ink transition-colors cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>重置筛选</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div
+                      role="group"
+                      aria-label="创意视觉风格列表"
+                      className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 max-h-[340px] overflow-y-auto pr-1"
+                    >
+                      {filteredExtendedThemes.map((item) => (
+                        <ThemeSpecimenCard
+                          key={item.id}
+                          item={item}
+                          active={theme === item.id}
+                          onSelect={onThemeChange}
+                        />
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="border-t border-hairline/70 pt-2">

@@ -11,10 +11,14 @@ export type TextFileEncoding =
 
 export type ThemeCategory =
   | 'core'
+  | 'pixel'
   | 'playful'
   | 'scifi'
   | 'retro'
-  | 'paperart';
+  | 'paperart'
+  | 'oriental'
+  | 'nature'
+  | 'avant';
 
 export type ThemeArchetype =
   | 'minimal'
@@ -34,7 +38,7 @@ export type ThemeArchetype =
 
 export type CoreThemeId = 'pure' | 'paper' | 'mist' | 'obsidian';
 
-export type ExtendedThemeId =
+export type BuiltinExtendedThemeId =
   | 'pixel'
   | 'cartoon'
   | 'toy'
@@ -55,6 +59,8 @@ export type ExtendedThemeId =
   | 'manga'
   | 'newspaper'
   | 'scroll';
+
+export type ExtendedThemeId = BuiltinExtendedThemeId | (string & {});
 
 export type ThemeId = CoreThemeId | ExtendedThemeId;
 
