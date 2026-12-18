@@ -16,6 +16,7 @@ import {
   Lock,
   Maximize2,
   Printer,
+  Quote,
   RotateCw,
   Search,
   StretchHorizontal,
@@ -23,7 +24,13 @@ import {
   ZoomIn,
   ZoomOut,
 } from './ThemedIcons';
-import { loadPdfBytesForDoc, savePdfBytesForDoc } from '../utils/docBinaryStore';
+import {
+  loadPdfBytesForDoc,
+  loadReadingProgress,
+  savePdfBytesForDoc,
+  saveReadingProgress,
+} from '../utils/docBinaryStore';
+import { setDocumentSearchTextCache } from '../utils/multiFormatUtils';
 import { readLocalBinaryFile } from '../utils/localFileBridge';
 import {
   extractPdfContent,
@@ -46,6 +53,7 @@ interface PdfViewerProps {
   filePath?: string;
   onConvertToMarkdown: (markdown: string, title: string) => void;
   onConvertToWord: (wordHtml: string, title: string) => void;
+  onInsertExcerptToNote?: (markdownExcerpt: string) => void;
   onOutlineChange?: (items: OutlineNodeItem[]) => void;
   onNotify: (msg: string) => void;
 }
@@ -53,6 +61,7 @@ interface PdfViewerProps {
 interface PdfPageCanvasProps {
   pdf: PdfDocumentProxy;
   pageNumber: number;
+  currentPage: number;
   scale: number;
   rotation: number;
   searchQuery?: string;
@@ -86,9 +95,12 @@ function applyTextLayerHighlights(
   }
 }
 
+const PDF_CANVAS_WINDOW_RADIUS = 4;
+
 const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   pdf,
   pageNumber,
+  currentPage,
   scale,
   rotation,
   searchQuery = '',
@@ -104,6 +116,10 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
     width: Math.round(595 * scale),
     height: Math.round(842 * scale),
   });
+
+  // Recycle off-screen canvases beyond ±4 pages to keep large PDFs lean in RAM
+  const withinMemoryWindow = Math.abs(pageNumber - currentPage) <= PDF_CANVAS_WINDOW_RADIUS;
+  const shouldRender = inView && withinMemoryWindow;
 
   useEffect(() => {
     const el = hostRef.current;
@@ -126,7 +142,18 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   }, [onVisible, pageNumber]);
 
   useEffect(() => {
-    if (!inView) return;
+    if (!shouldRender) {
+      // Release GPU/bitmap backing store when scrolled far away
+      const canvas = canvasRef.current;
+      if (canvas && (canvas.width > 0 || canvas.height > 0)) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      if (textLayerRef.current && textLayerRef.current.childElementCount > 0) {
+        textLayerRef.current.innerHTML = '';
+      }
+      return;
+    }
     let cancelled = false;
     let renderTask: { cancel: () => void; promise: Promise<void> } | null = null;
     let textLayerInstance: { cancel: () => void } | null = null;
@@ -208,7 +235,7 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         // Ignore
       }
     };
-  }, [inView, pageNumber, pdf, rotation, scale]);
+  }, [pageNumber, pdf, rotation, scale, shouldRender]);
 
   useEffect(() => {
     const textHost = textLayerRef.current;
@@ -304,6 +331,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       filePath,
       onConvertToMarkdown,
       onConvertToWord,
+      onInsertExcerptToNote,
       onOutlineChange,
       onNotify,
     },
@@ -390,6 +418,33 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
           if (!disposed) {
             onOutlineChange?.(outlineItems);
           }
+
+          // Restore saved reading progress (page / zoom / rotation)
+          const progressKey = `pdf:${filePath || docId}`;
+          const savedProgress = await loadReadingProgress(progressKey);
+          if (!disposed && savedProgress) {
+            if (typeof savedProgress.scale === 'number') {
+              setScale(Math.max(0.5, Math.min(2.6, savedProgress.scale)));
+            }
+            if (typeof savedProgress.rotation === 'number') {
+              setRotation(savedProgress.rotation % 360);
+            }
+            if (
+              typeof savedProgress.page === 'number' &&
+              savedProgress.page > 1 &&
+              savedProgress.page <= doc.numPages
+            ) {
+              const targetPage = savedProgress.page;
+              setCurrentPage(targetPage);
+              window.setTimeout(() => {
+                const container = scrollContainerRef.current;
+                const el = container?.querySelector(
+                  `[data-pdf-page="${targetPage}"]`
+                ) as HTMLElement | null;
+                el?.scrollIntoView({ behavior: 'auto', block: 'start' });
+              }, 120);
+            }
+          }
         } catch (err) {
           if (!disposed) {
             setErrorMsg(
@@ -411,35 +466,68 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       };
     }, [docId, reloadSeed]);
 
-    // Lazily index PDF page text only when user opens in-PDF search
+    // Persist reading progress debounced when page / zoom / rotation changes
     useEffect(() => {
-      if (!searchOpen || !pdfDoc || pageTexts.length > 0 || indexingText) return;
+      if (!pdfDoc || numPages === 0) return;
+      const progressKey = `pdf:${filePath || docId}`;
+      const timer = window.setTimeout(() => {
+        void saveReadingProgress(progressKey, {
+          page: currentPage,
+          scale,
+          rotation,
+        });
+      }, 450);
+      return () => window.clearTimeout(timer);
+    }, [currentPage, docId, filePath, numPages, pdfDoc, rotation, scale]);
+
+    // Index PDF page texts in the background (or immediately when searching) so both in-PDF & Global Search work
+    useEffect(() => {
+      if (!pdfDoc || pageTexts.length > 0 || indexingText) return;
       let cancelled = false;
-      setIndexingText(true);
-      const run = async () => {
-        const texts: string[] = [];
-        try {
-          for (let p = 1; p <= pdfDoc.numPages; p++) {
-            if (cancelled) return;
-            const page = await pdfDoc.getPage(p);
-            const tc = await page.getTextContent();
-            const joined = tc.items
-              .map((item) => ('str' in item ? (item as { str: string }).str : ''))
-              .join(' ');
-            texts.push(joined);
+      const startIndex = () => {
+        setIndexingText(true);
+        const run = async () => {
+          const texts: string[] = [];
+          try {
+            const maxPagesToAutoIndex = searchOpen ? pdfDoc.numPages : Math.min(pdfDoc.numPages, 60);
+            for (let p = 1; p <= maxPagesToAutoIndex; p++) {
+              if (cancelled) return;
+              const page = await pdfDoc.getPage(p);
+              const tc = await page.getTextContent();
+              const joined = tc.items
+                .map((item) => ('str' in item ? (item as { str: string }).str : ''))
+                .join(' ');
+              texts.push(joined);
+            }
+            if (!cancelled) {
+              setPageTexts(texts);
+              setDocumentSearchTextCache(
+                docId,
+                texts.map((text, idx) => ({
+                  label: `第 ${idx + 1} 页`,
+                  text,
+                  pageNumber: idx + 1,
+                }))
+              );
+            }
+          } finally {
+            if (!cancelled) setIndexingText(false);
           }
-          if (!cancelled) {
-            setPageTexts(texts);
-          }
-        } finally {
-          if (!cancelled) setIndexingText(false);
-        }
+        };
+        void run();
       };
-      void run();
+      if (searchOpen) {
+        startIndex();
+        return () => {
+          cancelled = true;
+        };
+      }
+      const timer = window.setTimeout(startIndex, 600);
       return () => {
         cancelled = true;
+        window.clearTimeout(timer);
       };
-    }, [indexingText, pageTexts.length, pdfDoc, searchOpen]);
+    }, [docId, indexingText, pageTexts.length, pdfDoc, searchOpen]);
 
     const searchHits = useMemo<PdfSearchHit[]>(() => {
       const needle = searchQuery.trim().toLowerCase();
@@ -708,6 +796,25 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {onInsertExcerptToNote && (
+              <button
+                type="button"
+                disabled={!pdfDoc}
+                onClick={() => {
+                  const selected = window.getSelection()?.toString().trim() || '';
+                  const docName = (title || 'PDF 文档').replace(/\.pdf$/i, '');
+                  const snippet = selected
+                    ? `> ${selected.replace(/\n+/g, '\n> ')}\n>\n> — 摘录自 [[${docName}.pdf#page=${currentPage}]]（第 ${currentPage} 页）\n`
+                    : `> 引用出处：[[${docName}.pdf#page=${currentPage}]]（第 ${currentPage} 页）\n`;
+                  onInsertExcerptToNote(snippet);
+                }}
+                title="将选中的 PDF 文本（或当前页引用）一键摘录到 Markdown 笔记"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-hairline bg-canvas text-ink-secondary hover:text-ink hover:bg-subtle disabled:opacity-40 cursor-pointer"
+              >
+                <Quote className="w-3 h-3" aria-hidden="true" />
+                <span>摘录到笔记</span>
+              </button>
+            )}
             <button
               type="button"
               disabled={extracting || !pdfDoc}
@@ -829,6 +936,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
                 key={`${docId}-p${pageNum}`}
                 pdf={pdfDoc}
                 pageNumber={pageNum}
+                currentPage={currentPage}
                 scale={scale}
                 rotation={rotation}
                 searchQuery={searchOpen ? searchQuery : ''}
@@ -843,3 +951,4 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
 );
 
 PdfViewer.displayName = 'PdfViewer';
+export default PdfViewer;

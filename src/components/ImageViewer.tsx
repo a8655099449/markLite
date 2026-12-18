@@ -8,6 +8,7 @@ import {
   Download,
   Eraser,
   Eye,
+  FileOutput,
   FlipHorizontal2,
   FolderOpen,
   Maximize2,
@@ -50,6 +51,7 @@ interface ImageViewerProps {
   siblingCount?: number;
   onNavigateSibling?: (delta: -1 | 1) => void;
   onRevealDoc?: (filePath: string) => void;
+  onInsertIntoDocument?: (file: File) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -95,6 +97,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
   siblingCount = 0,
   onNavigateSibling,
   onRevealDoc,
+  onInsertIntoDocument,
   onNotify,
 }) => {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -925,8 +928,28 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
           )}
         </div>
 
-        {/* Right Actions: Save / Copy / Reveal */}
+        {/* Right Actions: Insert / Save / Copy / Reveal */}
         <div className="flex items-center gap-1.5 shrink-0">
+          {onInsertIntoDocument && (
+            <button
+              type="button"
+              disabled={!fileBytes}
+              onClick={() => {
+                if (!fileBytes) return;
+                const ext = extFromMime(mimeType, filePath);
+                const safeName = `${(title || 'image').replace(/\.[^.]+$/, '')}.${ext}`;
+                const file = new File([fileBytes.slice().buffer], safeName, {
+                  type: mimeType || 'image/png',
+                });
+                onInsertIntoDocument(file);
+              }}
+              title="将当前图片（含裁剪/压缩/去水印结果）一键插入最近编辑的 Markdown 文稿"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-hairline bg-canvas text-ink-secondary hover:text-ink hover:bg-subtle disabled:opacity-40 cursor-pointer"
+            >
+              <FileOutput className="w-3 h-3" aria-hidden="true" />
+              <span>插入文稿</span>
+            </button>
+          )}
           {hasUnsavedEdit && isNative && filePath && (
             <button
               type="button"
@@ -1574,3 +1597,5 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
     </div>
   );
 };
+
+export default ImageViewer;

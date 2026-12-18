@@ -3,7 +3,15 @@
  * SPDX-License-Identifier: MIT
  */
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   CommandPaletteModal,
   type PaletteCommandItem,
@@ -14,29 +22,42 @@ import {
   type PastedImageMarkdownItem,
 } from './components/DirectPreview';
 import { FindReplaceBar } from './components/FindReplaceBar';
-import {
-  GlobalSearchModal,
-  type GlobalSearchHit,
-} from './components/GlobalSearchModal';
-import { HistoryModal } from './components/HistoryModal';
+import type { GlobalSearchHit } from './components/GlobalSearchModal';
 import {
   OutlinePanel,
   type OutlineNodeItem,
 } from './components/OutlinePanel';
-import { SettingsModal } from './components/SettingsModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import {
   Sidebar,
   type WorkspaceFolderState,
 } from './components/Sidebar';
 import { SourceEditor, type SourceEditorHandle } from './components/SourceEditor';
+import { StructuredFileBar } from './components/StructuredFileBar';
 import { TopHeader } from './components/TopHeader';
 import { UpdateDialog } from './components/UpdateDialog';
-import { WordEditor, type WordEditorHandle } from './components/WordEditor';
-import { PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
-import { ImageViewer } from './components/ImageViewer';
-import { EpubViewer, type EpubViewerHandle } from './components/EpubViewer';
-import { SpreadsheetViewer } from './components/SpreadsheetViewer';
+import type { WordEditorHandle } from './components/WordEditor';
+import type { PdfViewerHandle } from './components/PdfViewer';
+import type { EpubViewerHandle } from './components/EpubViewer';
+import type { SpreadsheetViewerHandle } from './components/SpreadsheetViewer';
+
+const WordEditor = lazy(() => import('./components/WordEditor'));
+const PdfViewer = lazy(() => import('./components/PdfViewer'));
+const ImageViewer = lazy(() => import('./components/ImageViewer'));
+const EpubViewer = lazy(() => import('./components/EpubViewer'));
+const SpreadsheetViewer = lazy(() => import('./components/SpreadsheetViewer'));
+const SecondarySplitPane = lazy(() => import('./components/SecondarySplitPane'));
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
+const HistoryModal = lazy(() =>
+  import('./components/HistoryModal').then((m) => ({ default: m.HistoryModal }))
+);
+const GlobalSearchModal = lazy(() =>
+  import('./components/GlobalSearchModal').then((m) => ({
+    default: m.GlobalSearchModal,
+  }))
+);
 import {
   ensureThemeStylesheet,
   INITIAL_DOCUMENTS,
@@ -58,19 +79,21 @@ import type {
   ThemeId,
 } from './types/editor';
 import {
+  loadDocumentsSnapshotFromIdb,
   loadDocxPreservedContext,
   removeBinaryAssetsForDoc,
+  saveDocumentsSnapshotToIdb,
   saveDocxPreservedContext,
   saveEpubBytesForDoc,
   saveImageBytesForDoc,
   savePdfBytesForDoc,
 } from './utils/docBinaryStore';
+import { clearDocumentSearchTextCache } from './utils/multiFormatUtils';
 import {
   detectDocKindFromName,
   getDocumentKind,
   getMimeTypeFromImageName,
   getStructuredLanguageLabel,
-  isJsonFileName,
   isStructuredTextFileName,
   isZipBundleFileName,
   stripDocExtension,
@@ -504,6 +527,7 @@ export default function App() {
   const [activeEpubOutlineId, setActiveEpubOutlineId] = useState<string | null>(null);
   const [virtualNotesCache, setVirtualNotesCache] = useState<ScannableNoteSource[]>([]);
   const [statsPopoverOpen, setStatsPopoverOpen] = useState<boolean>(false);
+  const [secondaryDocId, setSecondaryDocId] = useState<string | null>(null);
 
   useEffect(() => {
     setPdfRuntimeRepoHint(settings.githubRepo);
@@ -514,6 +538,7 @@ export default function App() {
   const wordEditorRef = useRef<WordEditorHandle>(null);
   const pdfViewerRef = useRef<PdfViewerHandle>(null);
   const epubViewerRef = useRef<EpubViewerHandle>(null);
+  const spreadsheetViewerRef = useRef<SpreadsheetViewerHandle>(null);
   const dirFingerprintRef = useRef<Map<string, string>>(new Map());
   const browserFileInputRef = useRef<HTMLInputElement>(null);
   const browserDirInputRef = useRef<HTMLInputElement | null>(null);
@@ -661,18 +686,49 @@ export default function App() {
     safeLocalStorage.setItem(STORAGE_KEYS.theme, themeMeta.id);
   }, [theme]);
 
+  // Hydrate richer/larger document snapshots from IndexedDB on initial mount
   useEffect(() => {
+    let cancelled = false;
+    void loadDocumentsSnapshotFromIdb().then((idbDocs) => {
+      if (cancelled || !idbDocs || idbDocs.length === 0) return;
+      setDocuments((current) => {
+        const currentLatest = Math.max(...current.map((d) => d.updatedAt || 0), 0);
+        const idbLatest = Math.max(...idbDocs.map((d) => d.updatedAt || 0), 0);
+        const hasTruncatedLocal = current.some(
+          (d) => (d.content?.length || 0) === 0 && idbDocs.some((x) => x.id === d.id && x.content.length > 0)
+        );
+        if (idbLatest > currentLatest || hasTruncatedLocal) {
+          return idbDocs;
+        }
+        return current;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const idbTimer = window.setTimeout(() => {
+      void saveDocumentsSnapshotToIdb(documents);
+    }, 350);
     try {
       const compactDocs = documents.map((d) => {
-        if (getDocumentKind(d) === 'pdf' && d.content.length > 24000) {
+        const kind = getDocumentKind(d);
+        if (kind === 'pdf' && d.content.length > 24000) {
           return { ...d, content: d.content.slice(0, 24000) };
+        }
+        // Keep localStorage under 5MB quota; full content is persisted safely in IndexedDB
+        if ((kind === 'sheet' || kind === 'docx') && d.content.length > 220000) {
+          return { ...d, content: '' };
         }
         return d;
       });
       safeLocalStorage.setItem(STORAGE_KEYS.docs, JSON.stringify(compactDocs));
     } catch {
-      // Ignore storage quota errors for large rich docs
+      // IndexedDB holds the complete snapshot even if localStorage quota is full
     }
+    return () => window.clearTimeout(idbTimer);
   }, [documents]);
 
   useEffect(() => {
@@ -3370,6 +3426,8 @@ export default function App() {
     (id: string) => {
       releaseBrowserFileHandle(id);
       void removeBinaryAssetsForDoc(id);
+      clearDocumentSearchTextCache(id);
+      setSecondaryDocId((cur) => (cur === id ? null : cur));
       setDocuments((prev) => {
         const idx = prev.findIndex((d) => d.id === id);
         if (idx === -1) return prev;
@@ -3508,6 +3566,8 @@ export default function App() {
           e.preventDefault();
           if (activeDocKind === 'pdf') {
             pdfViewerRef.current?.openSearch();
+          } else if (activeDocKind === 'epub') {
+            epubViewerRef.current?.openSearch();
           } else {
             setFindOpen(true);
             setFindFocusTarget('find');
@@ -4284,6 +4344,19 @@ export default function App() {
             onToggleOutline={() =>
               handleUpdateSettings({ outlineOpen: !settings.outlineOpen })
             }
+            secondarySplitOpen={Boolean(
+              secondaryDocId && documents.some((d) => d.id === secondaryDocId)
+            )}
+            onToggleSecondarySplit={() => {
+              setSecondaryDocId((cur) => {
+                if (cur && documents.some((d) => d.id === cur)) return null;
+                const preferredNote = documents.find(
+                  (d) => d.id !== activeDoc.id && getDocumentKind(d) === 'markdown'
+                );
+                const fallbackOther = documents.find((d) => d.id !== activeDoc.id);
+                return preferredNote?.id || fallbackOther?.id || null;
+              });
+            }}
             zenMode={zenMode}
             onToggleZenMode={() => setZenMode((p) => !p)}
             onReorderDocs={handleReorderDocs}
@@ -4510,89 +4583,232 @@ export default function App() {
 
             {activeDocKind === 'docx' && (
               <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
-                <WordEditor
-                  ref={wordEditorRef}
-                  docId={activeDoc.id}
-                  html={activeDoc.content}
-                  onChange={updateActiveContent}
-                  onEditorBlur={() => {
-                    void handleAutoSaveDoc(activeDoc.id);
-                  }}
-                  onNotify={showToast}
-                />
+                <Suspense
+                  fallback={
+                    <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
+                      正在加载 Word 编辑器...
+                    </div>
+                  }
+                >
+                  <WordEditor
+                    ref={wordEditorRef}
+                    docId={activeDoc.id}
+                    html={activeDoc.content}
+                    onChange={updateActiveContent}
+                    onEditorBlur={() => {
+                      void handleAutoSaveDoc(activeDoc.id);
+                    }}
+                    onNotify={showToast}
+                  />
+                </Suspense>
               </div>
             )}
 
             {activeDocKind === 'pdf' && (
               <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
-                <PdfViewer
-                  ref={pdfViewerRef}
-                  docId={activeDoc.id}
-                  title={activeDoc.title}
-                  filePath={activeDoc.filePath}
-                  onConvertToMarkdown={handleOpenConvertedMarkdown}
-                  onConvertToWord={handleOpenConvertedWord}
-                  onOutlineChange={setPdfOutlineItems}
-                  onNotify={showToast}
-                />
+                <Suspense
+                  fallback={
+                    <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
+                      正在加载 PDF 阅读器...
+                    </div>
+                  }
+                >
+                  <PdfViewer
+                    ref={pdfViewerRef}
+                    docId={activeDoc.id}
+                    title={activeDoc.title}
+                    filePath={activeDoc.filePath}
+                    onConvertToMarkdown={handleOpenConvertedMarkdown}
+                    onConvertToWord={handleOpenConvertedWord}
+                    onInsertExcerptToNote={(snippet) => {
+                      const targetNote =
+                        (secondaryDocId
+                          ? documents.find(
+                              (d) =>
+                                d.id === secondaryDocId &&
+                                getDocumentKind(d) === 'markdown'
+                            )
+                          : null) ||
+                        documents.find((d) => getDocumentKind(d) === 'markdown');
+                      if (targetNote) {
+                        const sep = targetNote.content.endsWith('\n') ? '\n' : '\n\n';
+                        setDocuments((prev) =>
+                          prev.map((d) =>
+                            d.id === targetNote.id
+                              ? {
+                                  ...d,
+                                  content: `${d.content}${sep}${snippet}`,
+                                  updatedAt: Date.now(),
+                                  isDirty: true,
+                                }
+                              : d
+                          )
+                        );
+                        setSecondaryDocId(targetNote.id);
+                        showToast(`已摘录到笔记「${targetNote.title || '无标题'}」`);
+                      } else {
+                        handleOpenConvertedMarkdown(
+                          `# ${activeDoc.title || 'PDF'} 摘录笔记\n\n${snippet}`,
+                          `${activeDoc.title || 'PDF'} 摘录`
+                        );
+                      }
+                    }}
+                    onOutlineChange={setPdfOutlineItems}
+                    onNotify={showToast}
+                  />
+                </Suspense>
               </div>
             )}
 
             {activeDocKind === 'image' && (
               <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
-                <ImageViewer
-                  docId={activeDoc.id}
-                  title={activeDoc.title}
-                  filePath={activeDoc.filePath}
-                  siblingIndex={siblingNavState.index}
-                  siblingCount={siblingNavState.count}
-                  onNavigateSibling={(delta) => {
-                    void handleNavigateSiblingImage(delta);
-                  }}
-                  onRevealDoc={handleRevealDoc}
-                  onNotify={showToast}
-                />
+                <Suspense
+                  fallback={
+                    <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
+                      正在加载图片工作台...
+                    </div>
+                  }
+                >
+                  <ImageViewer
+                    docId={activeDoc.id}
+                    title={activeDoc.title}
+                    filePath={activeDoc.filePath}
+                    siblingIndex={siblingNavState.index}
+                    siblingCount={siblingNavState.count}
+                    onNavigateSibling={(delta) => {
+                      void handleNavigateSiblingImage(delta);
+                    }}
+                    onRevealDoc={handleRevealDoc}
+                    onInsertIntoDocument={(file) => {
+                      const targetNote =
+                        (secondaryDocId
+                          ? documents.find(
+                              (d) =>
+                                d.id === secondaryDocId &&
+                                getDocumentKind(d) === 'markdown'
+                            )
+                          : null) ||
+                        documents.find((d) => getDocumentKind(d) === 'markdown');
+                      if (!targetNote) {
+                        showToast('请先新建或打开一篇 Markdown 文稿后再插入图片');
+                        return;
+                      }
+                      void persistImagesForActiveDoc([file]).then((items) => {
+                        if (!items || items.length === 0) return;
+                        const mdImg = `![${items[0].altText}](${items[0].markdownSrc})\n`;
+                        const sep = targetNote.content.endsWith('\n') ? '\n' : '\n\n';
+                        setDocuments((prev) =>
+                          prev.map((d) =>
+                            d.id === targetNote.id
+                              ? {
+                                  ...d,
+                                  content: `${d.content}${sep}${mdImg}`,
+                                  updatedAt: Date.now(),
+                                  isDirty: true,
+                                }
+                              : d
+                          )
+                        );
+                        setSecondaryDocId(targetNote.id);
+                        showToast(`已将图片插入「${targetNote.title || '无标题'}」`);
+                      });
+                    }}
+                    onNotify={showToast}
+                  />
+                </Suspense>
               </div>
             )}
 
             {activeDocKind === 'sheet' && (
-              <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
-                <SpreadsheetViewer
-                  docId={activeDoc.id}
-                  title={activeDoc.title}
-                  serializedContent={activeDoc.content}
-                  onChange={updateActiveContent}
-                  onSaveSheet={() => {
-                    void handleSaveDoc(activeDoc.id, false);
-                  }}
-                  onExportCsv={(csvText, sheetName) => {
-                    const safeSheet = sheetName.replace(/[\\/:*?"<>|]/g, '_') || 'Sheet1';
-                    const bomBytes = encodeTextWithEncoding(csvText, 'UTF-8 BOM');
-                    triggerBinaryDownload(
-                      `${activeDoc.title || '表格'}_${safeSheet}.csv`,
-                      'text/csv;charset=utf-8',
-                      bomBytes
-                    );
-                    showToast(`已导出 CSV：${activeDoc.title || '表格'}_${safeSheet}.csv`);
-                  }}
-                  onConvertToMarkdown={handleOpenConvertedMarkdown}
-                />
+              <div className="print-canvas flex-1 min-w-0 min-h-0 flex overflow-hidden">
+                <Suspense
+                  fallback={
+                    <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
+                      正在加载表格编辑器...
+                    </div>
+                  }
+                >
+                  <SpreadsheetViewer
+                    ref={spreadsheetViewerRef}
+                    docId={activeDoc.id}
+                    title={activeDoc.title}
+                    serializedContent={activeDoc.content}
+                    onChange={updateActiveContent}
+                    onSaveSheet={() => {
+                      void handleSaveDoc(activeDoc.id, false);
+                    }}
+                    onExportCsv={(csvText, sheetName) => {
+                      const safeSheet =
+                        sheetName.replace(/[\\/:*?"<>|]/g, '_') || 'Sheet1';
+                      const bomBytes = encodeTextWithEncoding(csvText, 'UTF-8 BOM');
+                      triggerBinaryDownload(
+                        `${activeDoc.title || '表格'}_${safeSheet}.csv`,
+                        'text/csv;charset=utf-8',
+                        bomBytes
+                      );
+                      showToast(`已导出 CSV：${activeDoc.title || '表格'}_${safeSheet}.csv`);
+                    }}
+                    onConvertToMarkdown={handleOpenConvertedMarkdown}
+                    onNotify={showToast}
+                  />
+                </Suspense>
               </div>
             )}
 
             {activeDocKind === 'epub' && (
               <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
-                <EpubViewer
-                  ref={epubViewerRef}
-                  docId={activeDoc.id}
-                  title={activeDoc.title}
-                  filePath={activeDoc.filePath}
-                  proseFontClass={effectiveProseFontClass}
-                  onConvertToMarkdown={handleOpenConvertedMarkdown}
-                  onOutlineChange={setEpubOutlineItems}
-                  onActiveChapterChange={setActiveEpubOutlineId}
-                  onNotify={showToast}
-                />
+                <Suspense
+                  fallback={
+                    <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
+                      正在加载 EPUB 阅读器...
+                    </div>
+                  }
+                >
+                  <EpubViewer
+                    ref={epubViewerRef}
+                    docId={activeDoc.id}
+                    title={activeDoc.title}
+                    filePath={activeDoc.filePath}
+                    proseFontClass={effectiveProseFontClass}
+                    onConvertToMarkdown={handleOpenConvertedMarkdown}
+                    onInsertExcerptToNote={(snippet) => {
+                      const targetNote =
+                        (secondaryDocId
+                          ? documents.find(
+                              (d) =>
+                                d.id === secondaryDocId &&
+                                getDocumentKind(d) === 'markdown'
+                            )
+                          : null) ||
+                        documents.find((d) => getDocumentKind(d) === 'markdown');
+                      if (targetNote) {
+                        const sep = targetNote.content.endsWith('\n') ? '\n' : '\n\n';
+                        setDocuments((prev) =>
+                          prev.map((d) =>
+                            d.id === targetNote.id
+                              ? {
+                                  ...d,
+                                  content: `${d.content}${sep}${snippet}`,
+                                  updatedAt: Date.now(),
+                                  isDirty: true,
+                                }
+                              : d
+                          )
+                        );
+                        setSecondaryDocId(targetNote.id);
+                        showToast(`已摘录到笔记「${targetNote.title || '无标题'}」`);
+                      } else {
+                        handleOpenConvertedMarkdown(
+                          `# ${activeDoc.title || '电子书'} 读书摘录\n\n${snippet}`,
+                          `${activeDoc.title || '电子书'} 摘录`
+                        );
+                      }
+                    }}
+                    onOutlineChange={setEpubOutlineItems}
+                    onActiveChapterChange={setActiveEpubOutlineId}
+                    onNotify={showToast}
+                  />
+                </Suspense>
               </div>
             )}
 
@@ -4600,39 +4816,29 @@ export default function App() {
               <div className="print-canvas flex-1 min-w-0 min-h-0 flex flex-col">
                 {(isStructuredTextFileName(activeDoc.filePath || activeDoc.title) ||
                   Boolean(activeDoc.truncatedBytes)) && (
-                  <div className="no-print h-8 px-4 border-b border-hairline bg-surface/80 flex items-center justify-between gap-3 shrink-0 text-[11px] text-ink-secondary">
-                    <div className="flex items-center gap-2 min-w-0 truncate">
-                      {getStructuredLanguageLabel(activeDoc.filePath || activeDoc.title) && (
-                        <span className="font-medium text-ink">
-                          {getStructuredLanguageLabel(activeDoc.filePath || activeDoc.title)} 结构化文件
-                        </span>
-                      )}
-                      {activeDoc.truncatedBytes && (
-                        <span className="text-amber-700 dark:text-amber-400 truncate tabular-nums">
-                          大文件流畅保护：已截取前 1.5 MB 预览（原文件{' '}
-                          {(activeDoc.truncatedBytes / (1024 * 1024)).toFixed(2)} MB）
-                        </span>
-                      )}
-                    </div>
-                    {isJsonFileName(activeDoc.filePath || activeDoc.title) && (
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handleFormatActiveJson(false)}
-                          className="px-2 py-0.5 rounded-md border border-hairline bg-canvas hover:bg-subtle text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          格式化 JSON
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleFormatActiveJson(true)}
-                          className="px-2 py-0.5 rounded-md border border-hairline bg-canvas hover:bg-subtle text-ink-secondary hover:text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          压缩 JSON
-                        </button>
-                      </div>
-                    )}
-                  </div>
+                  <StructuredFileBar
+                    fileNameOrPath={activeDoc.filePath || activeDoc.title}
+                    content={activeDoc.content}
+                    truncatedBytes={activeDoc.truncatedBytes}
+                    onFormatJson={handleFormatActiveJson}
+                    onOpenConvertedYaml={(yamlText, suggestedTitle) => {
+                      const newDoc: MarkdownDocument = {
+                        id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                        title: suggestedTitle,
+                        content: yamlText,
+                        docKind: 'markdown',
+                        updatedAt: Date.now(),
+                        isDirty: true,
+                      };
+                      setDocuments((prev) => [...prev, newDoc]);
+                      setActiveDocId(newDoc.id);
+                      showToast(`已转换为 YAML：${suggestedTitle}`);
+                    }}
+                    onJumpToLine={(lineNum) => {
+                      sourceEditorRef.current?.jumpToLine(lineNum);
+                    }}
+                    onNotify={showToast}
+                  />
                 )}
 
                 <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
@@ -4908,6 +5114,85 @@ export default function App() {
             )}
           </main>
 
+          {(() => {
+            const secondaryDoc =
+              !zenMode && secondaryDocId
+                ? documents.find((d) => d.id === secondaryDocId) || null
+                : null;
+            if (!secondaryDoc) return null;
+            return (
+              <Suspense
+                fallback={
+                  <div className="no-print flex-1 min-w-[280px] border-l border-hairline bg-canvas flex items-center justify-center text-xs text-ink-muted">
+                    正在加载对照分栏...
+                  </div>
+                }
+              >
+                <SecondarySplitPane
+                  documents={documents}
+                  primaryDocId={activeDoc.id}
+                  secondaryDoc={secondaryDoc}
+                  proseFontClass={effectiveProseFontClass}
+                  onSelectSecondaryDoc={(nextId) => setSecondaryDocId(nextId)}
+                  onSwapWithPrimary={() => {
+                    const prevPrimary = activeDoc.id;
+                    setActiveDocId(secondaryDoc.id);
+                    setSecondaryDocId(prevPrimary);
+                  }}
+                  onClose={() => setSecondaryDocId(null)}
+                  onUpdateSecondaryContent={(docId, nextContent) => {
+                    setDocuments((prev) =>
+                      prev.map((d) =>
+                        d.id === docId
+                          ? { ...d, content: nextContent, updatedAt: Date.now(), isDirty: true }
+                          : d
+                      )
+                    );
+                  }}
+                  onSaveDoc={(docId) => {
+                    void handleSaveDoc(docId, false);
+                  }}
+                  onExportCsv={(doc, csvText, sheetName) => {
+                    const safeSheet =
+                      sheetName.replace(/[\\/:*?"<>|]/g, '_') || 'Sheet1';
+                    const bomBytes = encodeTextWithEncoding(csvText, 'UTF-8 BOM');
+                    triggerBinaryDownload(
+                      `${doc.title || '表格'}_${safeSheet}.csv`,
+                      'text/csv;charset=utf-8',
+                      bomBytes
+                    );
+                    showToast(`已导出 CSV：${doc.title || '表格'}_${safeSheet}.csv`);
+                  }}
+                  onConvertToMarkdown={handleOpenConvertedMarkdown}
+                  onConvertToWord={handleOpenConvertedWord}
+                  onInsertExcerptToNote={(snippet) => {
+                    const targetNote =
+                      getDocumentKind(activeDoc) === 'markdown'
+                        ? activeDoc
+                        : documents.find((d) => getDocumentKind(d) === 'markdown');
+                    if (targetNote) {
+                      const sep = targetNote.content.endsWith('\n') ? '\n' : '\n\n';
+                      setDocuments((prev) =>
+                        prev.map((d) =>
+                          d.id === targetNote.id
+                            ? {
+                                ...d,
+                                content: `${d.content}${sep}${snippet}`,
+                                updatedAt: Date.now(),
+                                isDirty: true,
+                              }
+                            : d
+                        )
+                      );
+                      showToast(`已摘录到笔记「${targetNote.title || '无标题'}」`);
+                    }
+                  }}
+                  onNotify={showToast}
+                />
+              </Suspense>
+            );
+          })()}
+
           <OutlinePanel
             open={!zenMode && Boolean(settings.outlineOpen)}
             items={outlineItems}
@@ -4930,26 +5215,30 @@ export default function App() {
         </div>
       </div>
 
-      {/* Minimalist Preferences & GitHub Release Update Modal */}
-      <SettingsModal
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        theme={theme}
-        onThemeChange={setTheme}
-        settings={settings}
-        onUpdateSettings={handleUpdateSettings}
-        onPickCustomImageDir={handlePickCustomImageDir}
-        onResetCustomImageDir={handleResetCustomImageDir}
-        onPickDefaultDocDir={handlePickDefaultDocDir}
-        onResetDefaultDocDir={handleResetDefaultDocDir}
-        workspaceRootPaths={workspaceRootPaths}
-        onExportWorkspaceZip={() => {
-          void handleExportZipBundle();
-        }}
-        onWebDavPush={handleWebDavPush}
-        onWebDavPull={handleWebDavPull}
-        updateController={updateController}
-      />
+      {/* Minimalist Preferences & GitHub Release Update Modal (Lazy-loaded) */}
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsModal
+            open={settingsOpen}
+            onClose={() => setSettingsOpen(false)}
+            theme={theme}
+            onThemeChange={setTheme}
+            settings={settings}
+            onUpdateSettings={handleUpdateSettings}
+            onPickCustomImageDir={handlePickCustomImageDir}
+            onResetCustomImageDir={handleResetCustomImageDir}
+            onPickDefaultDocDir={handlePickDefaultDocDir}
+            onResetDefaultDocDir={handleResetDefaultDocDir}
+            workspaceRootPaths={workspaceRootPaths}
+            onExportWorkspaceZip={() => {
+              void handleExportZipBundle();
+            }}
+            onWebDavPush={handleWebDavPush}
+            onWebDavPull={handleWebDavPull}
+            updateController={updateController}
+          />
+        </Suspense>
+      )}
 
       {/* Keyboard Shortcuts Cheat-Sheet Modal */}
       <ShortcutsModal
@@ -4957,60 +5246,87 @@ export default function App() {
         onClose={() => setShortcutsOpen(false)}
       />
 
-      {/* Cross-Document & Disk Workspace Global Search Palette */}
-      <GlobalSearchModal
-        open={globalSearchOpen}
-        initialQuery={globalSearchSeedQuery}
-        documents={documents}
-        activeDocId={activeDoc.id}
-        workspaceRootPaths={workspaceRootPaths}
-        onClose={() => {
-          setGlobalSearchOpen(false);
-          setGlobalSearchSeedQuery(undefined);
-        }}
-        onBatchReplaceOpenDocs={handleBatchReplaceOpenDocs}
-        onSelectHit={(hit: GlobalSearchHit) => {
-          setGlobalSearchOpen(false);
-          setGlobalSearchSeedQuery(undefined);
-          if (hit.source === 'disk' && hit.filePath) {
-            void readLocalFileContent(hit.filePath).then((content) => {
-              if (content === null) {
-                showToast(`无法读取文件：${hit.filePath}`);
+      {/* Cross-Document & Disk Workspace Global Search Palette (Lazy-loaded) */}
+      {globalSearchOpen && (
+        <Suspense fallback={null}>
+          <GlobalSearchModal
+            open={globalSearchOpen}
+            initialQuery={globalSearchSeedQuery}
+            documents={documents}
+            activeDocId={activeDoc.id}
+            workspaceRootPaths={workspaceRootPaths}
+            onClose={() => {
+              setGlobalSearchOpen(false);
+              setGlobalSearchSeedQuery(undefined);
+            }}
+            onBatchReplaceOpenDocs={handleBatchReplaceOpenDocs}
+            onSelectHit={(hit: GlobalSearchHit) => {
+              setGlobalSearchOpen(false);
+              setGlobalSearchSeedQuery(undefined);
+              if (hit.source === 'disk' && hit.filePath) {
+                void readLocalFileContent(hit.filePath).then((content) => {
+                  if (content === null) {
+                    showToast(`无法读取文件：${hit.filePath}`);
+                    return;
+                  }
+                  openDocumentPayload({
+                    path: hit.filePath,
+                    name: hit.docTitle,
+                    content,
+                  });
+                  window.setTimeout(() => {
+                    if (mode === 'preview') {
+                      directPreviewRef.current?.scrollToLineSilent(hit.line);
+                    } else {
+                      sourceEditorRef.current?.jumpToLine(hit.line);
+                    }
+                  }, 60);
+                });
                 return;
               }
-              openDocumentPayload({
-                path: hit.filePath,
-                name: hit.docTitle,
-                content,
-              });
-              window.setTimeout(() => {
-                if (mode === 'preview') {
-                  directPreviewRef.current?.scrollToLineSilent(hit.line);
-                } else {
-                  sourceEditorRef.current?.jumpToLine(hit.line);
-                }
-              }, 60);
-            });
-            return;
-          }
-          const targetDocId = hit.docId || activeDoc.id;
-          const switchedDoc = targetDocId !== activeDoc.id;
-          if (switchedDoc) {
-            void handleAutoSaveDoc(activeDoc.id);
-            setActiveDocId(targetDocId);
-          }
-          window.setTimeout(
-            () => {
-              if (mode === 'preview') {
-                directPreviewRef.current?.scrollToLineSilent(hit.line);
-              } else {
-                sourceEditorRef.current?.selectRange(hit.start, hit.end, true);
+              const targetDocId = hit.docId || activeDoc.id;
+              const switchedDoc = targetDocId !== activeDoc.id;
+              if (switchedDoc) {
+                void handleAutoSaveDoc(activeDoc.id);
+                setActiveDocId(targetDocId);
               }
-            },
-            switchedDoc ? 40 : 0
-          );
-        }}
-      />
+              window.setTimeout(
+                () => {
+                  if (
+                    hit.docKind === 'sheet' &&
+                    typeof hit.sheetIndex === 'number' &&
+                    typeof hit.sheetRow === 'number' &&
+                    typeof hit.sheetCol === 'number'
+                  ) {
+                    spreadsheetViewerRef.current?.jumpToCell(
+                      hit.sheetIndex,
+                      hit.sheetRow,
+                      hit.sheetCol
+                    );
+                  } else if (
+                    hit.docKind === 'pdf' &&
+                    typeof hit.pageNumber === 'number'
+                  ) {
+                    pdfViewerRef.current?.jumpToPage(hit.pageNumber);
+                  } else if (
+                    hit.docKind === 'epub' &&
+                    typeof hit.chapterIndex === 'number'
+                  ) {
+                    epubViewerRef.current?.jumpToChapter(hit.chapterIndex);
+                  } else if (hit.docKind === 'docx') {
+                    wordEditorRef.current?.focus();
+                  } else if (mode === 'preview') {
+                    directPreviewRef.current?.scrollToLineSilent(hit.line);
+                  } else {
+                    sourceEditorRef.current?.selectRange(hit.start, hit.end, true);
+                  }
+                },
+                switchedDoc ? 90 : 0
+              );
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Quick Open File & Command Palette (Ctrl+P / Ctrl+Shift+P) */}
       <CommandPaletteModal
@@ -5032,22 +5348,26 @@ export default function App() {
         }}
       />
 
-      {/* Local History Snapshot Timeline Modal */}
-      <HistoryModal
-        open={Boolean(historyDocId)}
-        doc={documents.find((d) => d.id === historyDocId) || null}
-        onClose={() => setHistoryDocId(null)}
-        onRestoreContent={(docId, content) => {
-          setDocuments((prev) =>
-            prev.map((d) =>
-              d.id === docId
-                ? { ...d, content, isDirty: true, updatedAt: Date.now() }
-                : d
-            )
-          );
-          showToast('已恢复历史快照内容（原版本已自动备份）');
-        }}
-      />
+      {/* Local History Snapshot Timeline Modal (Lazy-loaded) */}
+      {Boolean(historyDocId) && (
+        <Suspense fallback={null}>
+          <HistoryModal
+            open={Boolean(historyDocId)}
+            doc={documents.find((d) => d.id === historyDocId) || null}
+            onClose={() => setHistoryDocId(null)}
+            onRestoreContent={(docId, content) => {
+              setDocuments((prev) =>
+                prev.map((d) =>
+                  d.id === docId
+                    ? { ...d, content, isDirty: true, updatedAt: Date.now() }
+                    : d
+                )
+              );
+              showToast('已恢复历史快照内容（原版本已自动备份）');
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Automatic Update Available Dialog */}
       <UpdateDialog controller={updateController} />

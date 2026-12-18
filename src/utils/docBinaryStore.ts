@@ -1,3 +1,5 @@
+import type { MarkdownDocument } from '../types/editor';
+
 export interface DocxPreservedContext {
   /** Non-body XML/binary entries preserved from original .docx for high-fidelity round-trip */
   preservedEntries: Record<string, Uint8Array>;
@@ -8,22 +10,91 @@ export interface StoredImageBinary {
   mimeType: string;
 }
 
+export interface ReadingProgressRecord {
+  page?: number;
+  scale?: number;
+  rotation?: number;
+  chapterIndex?: number;
+  scrollRatio?: number;
+  fontSize?: number;
+  twoColumn?: boolean;
+  updatedAt: number;
+}
+
 const DB_NAME = 'marklite_doc_binary_db';
 const STORE_NAME = 'doc_binaries';
 const DB_VERSION = 1;
 
-const memoryPdfBytes = new Map<string, Uint8Array>();
-const memoryEpubBytes = new Map<string, Uint8Array>();
-const memoryImageBytes = new Map<string, StoredImageBinary>();
-const memoryDocxPreserved = new Map<string, DocxPreservedContext>();
+const DOCS_SNAPSHOT_KEY = '__marklite_docs_snapshot_v1__';
+const PROGRESS_KEY_PREFIX = '__reading_progress__:';
+
+/**
+ * Bounded LRU in-memory cache so opening multiple large PDFs/EPUBs/images
+ * never causes unbounded RAM growth; evicted binaries reload seamlessly from IndexedDB.
+ */
+class LruBinaryCache<T> {
+  private readonly maxEntries: number;
+  private readonly map = new Map<string, T>();
+
+  constructor(maxEntries: number) {
+    this.maxEntries = Math.max(1, maxEntries);
+  }
+
+  get(key: string): T | undefined {
+    const val = this.map.get(key);
+    if (val === undefined) return undefined;
+    // Refresh recency
+    this.map.delete(key);
+    this.map.set(key, val);
+    return val;
+  }
+
+  set(key: string, value: T): void {
+    if (this.map.has(key)) {
+      this.map.delete(key);
+    }
+    this.map.set(key, value);
+    while (this.map.size > this.maxEntries) {
+      const oldestKey = this.map.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.map.delete(oldestKey);
+    }
+  }
+
+  delete(key: string): void {
+    this.map.delete(key);
+  }
+
+  clear(): void {
+    this.map.clear();
+  }
+
+  get size(): number {
+    return this.map.size;
+  }
+
+  has(key: string): boolean {
+    return this.map.has(key);
+  }
+}
+
+export const MAX_IN_MEMORY_BINARIES_PER_KIND = 4;
+
+const memoryPdfBytes = new LruBinaryCache<Uint8Array>(MAX_IN_MEMORY_BINARIES_PER_KIND);
+const memoryEpubBytes = new LruBinaryCache<Uint8Array>(MAX_IN_MEMORY_BINARIES_PER_KIND);
+const memoryImageBytes = new LruBinaryCache<StoredImageBinary>(MAX_IN_MEMORY_BINARIES_PER_KIND);
+const memoryDocxPreserved = new LruBinaryCache<DocxPreservedContext>(MAX_IN_MEMORY_BINARIES_PER_KIND);
+const memoryProgressCache = new Map<string, ReadingProgressRecord>();
 
 interface StoredRecord {
-  kind: 'pdf' | 'epub' | 'docx-preserved' | 'image';
+  kind: 'pdf' | 'epub' | 'docx-preserved' | 'image' | 'docs-snapshot' | 'reading-progress';
   pdfBytes?: Uint8Array;
   epubBytes?: Uint8Array;
   imageBytes?: Uint8Array;
   mimeType?: string;
   preservedEntries?: Record<string, Uint8Array>;
+  documents?: MarkdownDocument[];
+  progress?: ReadingProgressRecord;
 }
 
 function openBinaryDb(): Promise<IDBDatabase> {
@@ -65,7 +136,7 @@ async function putRecord(docId: string, record: StoredRecord): Promise<void> {
     });
     db.close();
   } catch {
-    // Fallback to in-memory map when IndexedDB is unavailable (e.g. Node tests / private mode)
+    // Fallback to in-memory cache when IndexedDB is unavailable (e.g. Node tests / private mode)
   }
 }
 
@@ -189,5 +260,79 @@ export async function removeBinaryAssetsForDoc(docId: string): Promise<void> {
   memoryEpubBytes.delete(docId);
   memoryImageBytes.delete(docId);
   memoryDocxPreserved.delete(docId);
+  memoryProgressCache.delete(docId);
   await deleteRecord(docId);
+  await deleteRecord(`${PROGRESS_KEY_PREFIX}${docId}`);
+}
+
+/**
+ * Persists full open documents (including large spreadsheets/Word HTML/logs) into IndexedDB
+ * so MarkLite is no longer constrained by localStorage's ~5MB quota.
+ */
+export async function saveDocumentsSnapshotToIdb(docs: MarkdownDocument[]): Promise<void> {
+  await putRecord(DOCS_SNAPSHOT_KEY, {
+    kind: 'docs-snapshot',
+    documents: docs,
+  });
+}
+
+export async function loadDocumentsSnapshotFromIdb(): Promise<MarkdownDocument[] | null> {
+  const rec = await getRecord(DOCS_SNAPSHOT_KEY);
+  if (rec?.kind === 'docs-snapshot' && Array.isArray(rec.documents) && rec.documents.length > 0) {
+    return rec.documents;
+  }
+  return null;
+}
+
+/**
+ * Persists and restores per-document reading progress (PDF page/zoom, EPUB chapter/scroll/typography).
+ */
+export async function saveReadingProgress(
+  docKey: string,
+  progress: Omit<ReadingProgressRecord, 'updatedAt'>
+): Promise<void> {
+  const full: ReadingProgressRecord = { ...progress, updatedAt: Date.now() };
+  memoryProgressCache.set(docKey, full);
+  await putRecord(`${PROGRESS_KEY_PREFIX}${docKey}`, {
+    kind: 'reading-progress',
+    progress: full,
+  });
+}
+
+export async function loadReadingProgress(
+  docKey: string
+): Promise<ReadingProgressRecord | null> {
+  const mem = memoryProgressCache.get(docKey);
+  if (mem) return mem;
+  const rec = await getRecord(`${PROGRESS_KEY_PREFIX}${docKey}`);
+  if (rec?.kind === 'reading-progress' && rec.progress) {
+    memoryProgressCache.set(docKey, rec.progress);
+    return rec.progress;
+  }
+  return null;
+}
+
+/**
+ * Diagnostic / test helper reporting current bounded in-memory binary cache sizes.
+ */
+export function getInMemoryBinaryCacheStats(): {
+  pdf: number;
+  epub: number;
+  image: number;
+  docx: number;
+} {
+  return {
+    pdf: memoryPdfBytes.size,
+    epub: memoryEpubBytes.size,
+    image: memoryImageBytes.size,
+    docx: memoryDocxPreserved.size,
+  };
+}
+
+export function clearInMemoryBinaryCache(): void {
+  memoryPdfBytes.clear();
+  memoryEpubBytes.clear();
+  memoryImageBytes.clear();
+  memoryDocxPreserved.clear();
+  memoryProgressCache.clear();
 }

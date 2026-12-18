@@ -84,6 +84,16 @@ function filterWordSlashCommands(query: string): SlashCommandItem[] {
   );
 }
 
+const WORD_HISTORY_CACHE = new Map<
+  string,
+  {
+    docId: string;
+    stack: string[];
+    index: number;
+    lastPushAt: number;
+  }
+>();
+
 /**
  * Pure distraction-free A4 Word editor with slash-command insertion,
  * floating selection formatting bubble, image lightbox, and table controls.
@@ -118,18 +128,22 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
     const [linkUrlDraft, setLinkUrlDraft] = useState<string>('https://');
     const linkInputRef = useRef<HTMLInputElement>(null);
 
-    // Controlled independent Undo/Redo stack so rich edits (image insert, resize, table, color) never break undo
+    const [showPageGuides, setShowPageGuides] = useState<boolean>(false);
+
+    // Controlled independent Undo/Redo stack persisted per docId across tab switches
     const historyRef = useRef<{
       docId: string;
       stack: string[];
       index: number;
       lastPushAt: number;
-    }>({
-      docId,
-      stack: [sanitizeRichWordHtml(html)],
-      index: 0,
-      lastPushAt: 0,
-    });
+    }>(
+      WORD_HISTORY_CACHE.get(docId) ?? {
+        docId,
+        stack: [sanitizeRichWordHtml(html)],
+        index: 0,
+        lastPushAt: 0,
+      }
+    );
 
     const slashItems = useMemo(
       () => (slashMatch ? filterWordSlashCommands(slashMatch.query) : []),
@@ -153,6 +167,7 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
       h.stack = nextStack;
       h.index = nextStack.length - 1;
       h.lastPushAt = now;
+      WORD_HISTORY_CACHE.set(h.docId, h);
     }, []);
 
     const emitChange = useCallback(
@@ -392,12 +407,19 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
         el.innerHTML = safe;
         lastEmittedHtmlRef.current = safe;
         if (isDocSwitched) {
-          historyRef.current = {
-            docId,
-            stack: [safe],
-            index: 0,
-            lastPushAt: 0,
-          };
+          const cached = WORD_HISTORY_CACHE.get(docId);
+          if (cached && cached.stack[cached.index] === safe) {
+            historyRef.current = cached;
+          } else {
+            const fresh = {
+              docId,
+              stack: [safe],
+              index: 0,
+              lastPushAt: 0,
+            };
+            WORD_HISTORY_CACHE.set(docId, fresh);
+            historyRef.current = fresh;
+          }
         } else {
           pushHistorySnapshot(safe, false);
         }
@@ -908,8 +930,29 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
             }}
             onPaste={handlePaste}
             onBlur={() => onEditorBlur?.()}
+            style={
+              showPageGuides
+                ? {
+                    backgroundImage:
+                      'repeating-linear-gradient(to bottom, transparent 0, transparent 1039px, color-mix(in srgb, var(--accent) 45%, transparent) 1039px, color-mix(in srgb, var(--accent) 45%, transparent) 1041px)',
+                  }
+                : undefined
+            }
             className="word-a4-sheet mx-auto w-full max-w-[794px] min-h-[1040px] bg-surface border border-hairline shadow-sm rounded-sm px-10 py-10 sm:px-16 sm:py-14 text-ink focus:outline-none print:border-0 print:shadow-none print:p-0"
           />
+          <button
+            type="button"
+            onClick={() => setShowPageGuides((v) => !v)}
+            aria-pressed={showPageGuides}
+            title="显示或隐藏 A4 打印分页参考线"
+            className={`no-print fixed bottom-10 right-6 z-20 px-2.5 py-1 rounded-lg border text-[11px] backdrop-blur-xs transition-colors cursor-pointer ${
+              showPageGuides
+                ? 'border-accent/45 bg-accent/12 text-accent font-medium'
+                : 'border-hairline bg-surface/85 text-ink-muted hover:text-ink hover:bg-subtle'
+            }`}
+          >
+            {showPageGuides ? 'A4 分页线：开' : 'A4 分页线'}
+          </button>
         </div>
 
         {/* Contextual Image Resize Pill (When an image is selected) */}
@@ -1317,3 +1360,4 @@ export const WordEditor = React.forwardRef<WordEditorHandle, WordEditorProps>(
 );
 
 WordEditor.displayName = 'WordEditor';
+export default WordEditor;

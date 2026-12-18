@@ -69,6 +69,8 @@ interface TopHeaderProps {
   onOpenHistory?: (doc: MarkdownDocument) => void;
   outlineOpen?: boolean;
   onToggleOutline?: () => void;
+  secondarySplitOpen?: boolean;
+  onToggleSecondarySplit?: () => void;
   zenMode?: boolean;
   onToggleZenMode?: () => void;
   onReorderDocs: (fromId: string, toId: string) => void;
@@ -120,6 +122,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onOpenHistory,
   outlineOpen = false,
   onToggleOutline,
+  secondarySplitOpen = false,
+  onToggleSecondarySplit,
   zenMode = false,
   onToggleZenMode,
   onReorderDocs,
@@ -1033,6 +1037,30 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                     className="w-7 h-7 flex items-center justify-center rounded-md text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
                   >
                     <StyleIcon name="history" className="w-4 h-4 shrink-0" />
+                  </button>
+                )}
+                {onToggleSecondarySplit && documents.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={onToggleSecondarySplit}
+                    aria-pressed={secondarySplitOpen}
+                    aria-label="对照分栏"
+                    title={
+                      secondarySplitOpen
+                        ? '关闭双文档对照分栏'
+                        : '双文档对照分栏（左看资料 · 右记笔记）'
+                    }
+                    className={`w-7 h-7 flex items-center justify-center rounded-md transition-colors cursor-pointer ${
+                      secondarySplitOpen
+                        ? 'bg-subtle text-accent'
+                        : 'text-ink-muted hover:text-ink hover:bg-subtle'
+                    }`}
+                  >
+                    <StyleIcon
+                      name="split"
+                      active={secondarySplitOpen}
+                      className="w-4 h-4 shrink-0"
+                    />
                   </button>
                 )}
                 {onToggleOutline && (

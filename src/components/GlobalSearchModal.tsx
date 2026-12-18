@@ -1,21 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CaseSensitive, FolderOpen, Replace, Search, X } from './ThemedIcons';
-import type { MarkdownDocument } from '../types/editor';
+import type { DocKind, MarkdownDocument } from '../types/editor';
 import { getDocumentKind } from '../utils/docType';
 import {
   searchWorkspaceDiskFiles,
   type DiskWorkspaceSearchHit,
 } from '../utils/localFileBridge';
 import {
-  findTextMatches,
   validateSearchRegex,
   type FindTextOptions,
 } from '../utils/markdown';
+import { searchOpenDocumentClean } from '../utils/multiFormatUtils';
 import { FileTypeIcon } from './FileTypeIcon';
 
 export interface GlobalSearchHit {
   source: 'open' | 'disk';
   docId?: string;
+  docKind?: DocKind;
   filePath?: string;
   docTitle: string;
   relativePath?: string;
@@ -25,6 +26,12 @@ export interface GlobalSearchHit {
   lineText: string;
   colStart: number;
   colEnd: number;
+  locationLabel?: string;
+  pageNumber?: number;
+  chapterIndex?: number;
+  sheetIndex?: number;
+  sheetRow?: number;
+  sheetCol?: number;
 }
 
 interface GlobalSearchModalProps {
@@ -131,31 +138,40 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
       if (doc.filePath) {
         openPathSet.add(doc.filePath.replace(/\\/g, '/').toLowerCase());
       }
-      const matches = findTextMatches(doc.content, query, {
-        caseSensitive,
-        wholeWord,
-        useRegex,
-      });
-      if (matches.length === 0) continue;
-      total += matches.length;
+      const remaining = Math.max(0, MAX_TOTAL - flat.length);
+      if (remaining === 0) break;
+      const { totalMatches, hits: cleanHits } = searchOpenDocumentClean(
+        doc,
+        query,
+        {
+          caseSensitive,
+          wholeWord,
+          useRegex,
+        },
+        Math.min(MAX_PER_DOC, remaining)
+      );
+      if (totalMatches === 0 || cleanHits.length === 0) continue;
+      total += totalMatches;
       const docHits: GlobalSearchHit[] = [];
-      for (const m of matches.slice(0, MAX_PER_DOC)) {
-        if (flat.length >= MAX_TOTAL) break;
-        const lineStart = doc.content.lastIndexOf('\n', Math.max(0, m.start - 1)) + 1;
-        const nextNl = doc.content.indexOf('\n', m.start);
-        const lineEnd = nextNl === -1 ? doc.content.length : nextNl;
-        const lineNum = doc.content.slice(0, lineStart).split('\n').length;
+      for (const ch of cleanHits) {
         const hit: GlobalSearchHit = {
           source: 'open',
-          docId: doc.id,
-          filePath: doc.filePath,
-          docTitle: doc.title || '无标题',
-          line: lineNum,
-          start: m.start,
-          end: m.end,
-          lineText: doc.content.slice(lineStart, lineEnd),
-          colStart: m.start - lineStart,
-          colEnd: Math.min(lineEnd - lineStart, m.end - lineStart),
+          docId: ch.docId,
+          docKind: ch.docKind,
+          filePath: ch.filePath,
+          docTitle: ch.docTitle,
+          line: ch.line,
+          start: ch.start,
+          end: ch.end,
+          lineText: ch.lineText,
+          colStart: ch.colStart,
+          colEnd: ch.colEnd,
+          locationLabel: ch.locationLabel,
+          pageNumber: ch.pageNumber,
+          chapterIndex: ch.chapterIndex,
+          sheetIndex: ch.sheetIndex,
+          sheetRow: ch.sheetRow,
+          sheetCol: ch.sheetCol,
         };
         docHits.push(hit);
         flat.push(hit);
@@ -425,8 +441,11 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                             active ? 'bg-subtle text-ink' : 'text-ink-secondary hover:bg-hover/60'
                           }`}
                         >
-                          <span className="font-code text-[10px] text-ink-muted tabular-nums shrink-0 w-9">
-                            L{hit.line}
+                          <span
+                            title={hit.locationLabel || `L${hit.line}`}
+                            className="font-code text-[10px] text-ink-muted tabular-nums shrink-0 min-w-[44px] max-w-[110px] truncate"
+                          >
+                            {hit.locationLabel || `L${hit.line}`}
                           </span>
                           <span className="font-code text-xs truncate">
                             {clippedBefore}
