@@ -1,9 +1,10 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   Check,
   ChevronDown,
   Download,
+  ExternalLink,
   FolderOpen,
   RefreshCw,
   RotateCcw,
@@ -27,9 +28,12 @@ import type {
 } from '../types/editor';
 import {
   hasBrowserDirectoryPicker,
+  isMarkdownContextMenuRegistered,
   isTauriNativeClient,
+  openWindowsDefaultApps,
+  setMarkdownContextMenu,
 } from '../utils/localFileBridge';
-import { parseGitHubRepo } from '../utils/updater';
+import { detectClientOs, parseGitHubRepo } from '../utils/updater';
 import { BrandMark } from './BrandMark';
 import { ReleaseNotes } from './ReleaseNotes';
 import { UpdateControls } from './UpdateControls';
@@ -62,6 +66,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     void check(true, true);
   };
   const updateResultRef = useRef<HTMLDivElement>(null);
+  const isWindowsNative =
+    isTauriNativeClient() && detectClientOs() === 'windows';
+  const [contextMenuEnabled, setContextMenuEnabled] = useState(false);
+  const [contextMenuBusy, setContextMenuBusy] = useState(false);
+  const [integrationHint, setIntegrationHint] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open || !isWindowsNative) return;
+    isMarkdownContextMenuRegistered().then(setContextMenuEnabled);
+  }, [open, isWindowsNative]);
 
   useEffect(() => {
     if (!open) return;
@@ -335,6 +349,77 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 : '浏览器模式下默认保存在本地 IndexedDB；在支持的浏览器中选择本地目录后，插入图片也会同步写入你指定的文件夹。'}
             </p>
           </section>
+
+          {/* Section 1.8: Windows System Integration (Context Menu & Default App) */}
+          {isWindowsNative && (
+            <section
+              aria-labelledby="settings-win-integration-heading"
+              className="pt-4 border-t border-hairline space-y-2.5"
+            >
+              <div className="flex items-baseline justify-between gap-2">
+                <h3
+                  id="settings-win-integration-heading"
+                  className="text-xs font-semibold text-ink-secondary"
+                >
+                  系统文件关联与右键菜单
+                </h3>
+                <span className="text-[11px] text-ink-muted">
+                  无需管理员权限（.md / .markdown）
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={contextMenuEnabled}
+                    disabled={contextMenuBusy}
+                    onChange={async (e) => {
+                      const next = e.target.checked;
+                      setContextMenuBusy(true);
+                      setIntegrationHint(null);
+                      try {
+                        const res = await setMarkdownContextMenu(next);
+                        setContextMenuEnabled(res);
+                        setIntegrationHint(
+                          res
+                            ? '已注册右键菜单「使用 MarkLite 打开」'
+                            : '已移除右键菜单项'
+                        );
+                      } catch (err) {
+                        setIntegrationHint(
+                          err instanceof Error ? err.message : '修改注册表失败'
+                        );
+                      } finally {
+                        setContextMenuBusy(false);
+                      }
+                    }}
+                    className="w-3.5 h-3.5 rounded accent-accent cursor-pointer"
+                  />
+                  <span>在 .md 文件右键菜单显示「使用 MarkLite 打开」</span>
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void openWindowsDefaultApps().catch(() => {});
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>设为 .md 默认打开应用</span>
+                </button>
+              </div>
+
+              {integrationHint && (
+                <p className="text-[11px] text-accent">{integrationHint}</p>
+              )}
+              <p className="text-[11px] text-ink-muted leading-relaxed">
+                点击「设为 .md 默认打开应用」可直达 Windows 默认应用设置，搜索
+                <code className="px-1 mx-0.5 rounded bg-subtle">.md</code> 并选择 MarkLite 即可双击直接打开（Windows 11 右键若未在首层显示，点击「显示更多选项」即可看到）。
+              </p>
+            </section>
+          )}
 
           {/* Section 2: Dual-Engine Packaging Channel */}
           <section

@@ -17,13 +17,76 @@ use tauri_plugin_dialog::DialogExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 const UPDATE_STATE_EVENT: &str = "marklite-update:state";
+const OPEN_FILES_EVENT: &str = "marklite-open-files";
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LocalFilePayload {
     path: String,
     name: String,
     content: String,
+}
+
+struct PendingOpenFiles(Mutex<Vec<LocalFilePayload>>);
+
+fn is_supported_markdown_path(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    matches!(
+        path.extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
+        Some("md" | "markdown" | "txt")
+    )
+}
+
+fn read_markdown_payload(path: &Path) -> Option<LocalFilePayload> {
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // Strip Windows UNC verbatim prefix `\\?\` for clean display paths
+    let display_path = {
+        let raw = canonical.to_string_lossy().into_owned();
+        raw.strip_prefix(r"\\?\").map(|s| s.to_string()).unwrap_or(raw)
+    };
+    let bytes = fs::read(&canonical).ok()?;
+    let content = strip_utf8_bom(String::from_utf8_lossy(&bytes).into_owned());
+    let name = canonical
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("无标题")
+        .to_string();
+    Some(LocalFilePayload {
+        path: display_path,
+        name,
+        content,
+    })
+}
+
+fn collect_markdown_files_from_args(args: &[String], cwd: Option<&str>) -> Vec<LocalFilePayload> {
+    let mut out = Vec::new();
+    for raw in args.iter().skip(1) {
+        let trimmed = raw.trim().trim_matches('"');
+        if trimmed.is_empty() || trimmed.starts_with('-') {
+            continue;
+        }
+        let candidate = {
+            let p = Path::new(trimmed);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else if let Some(base) = cwd {
+                Path::new(base).join(p)
+            } else {
+                p.to_path_buf()
+            }
+        };
+        if is_supported_markdown_path(&candidate) {
+            if let Some(payload) = read_markdown_payload(&candidate) {
+                out.push(payload);
+            }
+        }
+    }
+    out
 }
 
 #[derive(Serialize)]
@@ -1075,8 +1138,212 @@ Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
     }
 }
 
+#[tauri::command]
+fn take_pending_open_files(pending: tauri::State<'_, PendingOpenFiles>) -> Vec<LocalFilePayload> {
+    if let Ok(mut guard) = pending.0.lock() {
+        std::mem::take(&mut *guard)
+    } else {
+        Vec::new()
+    }
+}
+
+#[tauri::command]
+fn rename_local_file(old_path: String, new_name: String) -> Result<LocalFilePayload, String> {
+    let old = PathBuf::from(old_path.trim());
+    if !old.is_file() {
+        return Err("原本地文件不存在，无法重命名。".to_string());
+    }
+    let parent = old
+        .parent()
+        .ok_or_else(|| "无法识别文件所在目录。".to_string())?;
+    let old_ext = old.extension().and_then(|s| s.to_str()).unwrap_or("md");
+
+    let mut clean_name = sanitize_file_name(new_name.trim(), "");
+    if clean_name.is_empty() {
+        return Err("文件名不能为空。".to_string());
+    }
+    let lower = clean_name.to_ascii_lowercase();
+    if !lower.ends_with(".md") && !lower.ends_with(".markdown") && !lower.ends_with(".txt") {
+        clean_name.push('.');
+        clean_name.push_str(old_ext);
+    }
+
+    let target = parent.join(&clean_name);
+    let same_ci = old
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&target.to_string_lossy());
+    if target == old {
+        let stem = old
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("无标题")
+            .to_string();
+        return Ok(LocalFilePayload {
+            path: old.to_string_lossy().into_owned(),
+            name: stem,
+            content: String::new(),
+        });
+    }
+    if target.exists() && !same_ci {
+        return Err(format!("同目录下已存在文件「{clean_name}」。"));
+    }
+
+    fs::rename(&old, &target).map_err(|e| format!("重命名文件失败: {e}"))?;
+    let stem = target
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("无标题")
+        .to_string();
+    Ok(LocalFilePayload {
+        path: target.to_string_lossy().into_owned(),
+        name: stem,
+        content: String::new(),
+    })
+}
+
+#[tauri::command]
+fn reveal_in_explorer(path: String) -> Result<(), String> {
+    let target = PathBuf::from(path.trim());
+    if !target.exists() {
+        return Err("文件不存在。".to_string());
+    }
+    #[cfg(windows)]
+    {
+        Command::new("explorer.exe")
+            .arg(format!("/select,{}", target.to_string_lossy()))
+            .spawn()
+            .map_err(|e| format!("打开文件夹失败: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .args(["-R", &target.to_string_lossy()])
+            .spawn()
+            .map_err(|e| format!("打开文件夹失败: {e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(parent) = target.parent() {
+            Command::new("xdg-open")
+                .arg(parent)
+                .spawn()
+                .map_err(|e| format!("打开文件夹失败: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn run_reg_hidden(args: &[&str]) -> Result<bool, String> {
+    let mut cmd = Command::new("reg.exe");
+    cmd.args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    let status = cmd.status().map_err(|e| format!("调用 reg.exe 失败: {e}"))?;
+    Ok(status.success())
+}
+
+#[tauri::command]
+fn is_markdown_context_menu_registered() -> bool {
+    #[cfg(windows)]
+    {
+        run_reg_hidden(&[
+            "QUERY",
+            r"HKCU\Software\Classes\SystemFileAssociations\.md\shell\MarkLite",
+        ])
+        .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+#[tauri::command]
+fn set_markdown_context_menu(enabled: bool) -> Result<bool, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        return Err("仅 Windows 客户端支持配置资源管理器右键菜单。".to_string());
+    }
+
+    #[cfg(windows)]
+    {
+        let exe = std::env::current_exe()
+            .map(|p| p.to_string_lossy().into_owned())
+            .map_err(|e| format!("无法获取程序路径: {e}"))?;
+        let exe_name = Path::new(&exe)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("marklite.exe");
+
+        let exts = [".md", ".markdown"];
+        if enabled {
+            let icon_val = format!("\"{exe}\",0");
+            let cmd_val = format!("\"{exe}\" \"%1\"");
+            for ext in exts {
+                let base_key = format!(r"HKCU\Software\Classes\SystemFileAssociations\{ext}\shell\MarkLite");
+                let cmd_key = format!(r"{base_key}\command");
+                if !run_reg_hidden(&["ADD", &base_key, "/ve", "/d", "使用 MarkLite 打开", "/f"])? {
+                    return Err("写入右键菜单注册表失败。".to_string());
+                }
+                let _ = run_reg_hidden(&["ADD", &base_key, "/v", "Icon", "/d", &icon_val, "/f"]);
+                if !run_reg_hidden(&["ADD", &cmd_key, "/ve", "/d", &cmd_val, "/f"])? {
+                    return Err("写入右键菜单命令失败。".to_string());
+                }
+            }
+            let app_key = format!(r"HKCU\Software\Classes\Applications\{exe_name}");
+            let _ = run_reg_hidden(&["ADD", &app_key, "/v", "FriendlyAppName", "/d", "MarkLite", "/f"]);
+            let _ = run_reg_hidden(&["ADD", &format!(r"{app_key}\SupportedTypes"), "/v", ".md", "/d", "", "/f"]);
+            let _ = run_reg_hidden(&["ADD", &format!(r"{app_key}\SupportedTypes"), "/v", ".markdown", "/d", "", "/f"]);
+            let _ = run_reg_hidden(&["ADD", &format!(r"{app_key}\shell\open\command"), "/ve", "/d", &cmd_val, "/f"]);
+            Ok(true)
+        } else {
+            for ext in exts {
+                let base_key = format!(r"HKCU\Software\Classes\SystemFileAssociations\{ext}\shell\MarkLite");
+                let _ = run_reg_hidden(&["DELETE", &base_key, "/f"]);
+            }
+            Ok(false)
+        }
+    }
+}
+
+#[tauri::command]
+fn open_windows_default_apps() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        Command::new("explorer.exe")
+            .arg("ms-settings:defaultapps")
+            .spawn()
+            .map_err(|e| format!("无法打开系统默认应用设置: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Err("仅 Windows 支持跳转系统默认应用设置。".to_string())
+    }
+}
+
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.show();
+            if let Ok(true) = window.is_minimized() {
+                let _ = window.unminimize();
+            }
+            let _ = window.set_focus();
+        }
+        let files = collect_markdown_files_from_args(&args, Some(cwd.as_str()));
+        if !files.is_empty() {
+            let _ = app.emit(OPEN_FILES_EVENT, files);
+        }
+    }));
+
+    builder
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app
@@ -1084,6 +1351,14 @@ fn main() {
                 .app_local_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("MarkLite"));
             app.manage(DesktopUpdaterState::new(data_dir));
+
+            let startup_args: Vec<String> = std::env::args().collect();
+            let startup_cwd = std::env::current_dir()
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned());
+            let initial_files =
+                collect_markdown_files_from_args(&startup_args, startup_cwd.as_deref());
+            app.manage(PendingOpenFiles(Mutex::new(initial_files)));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1100,6 +1375,12 @@ fn main() {
             start_update_download,
             cancel_update_download,
             install_downloaded_update,
+            take_pending_open_files,
+            rename_local_file,
+            reveal_in_explorer,
+            is_markdown_context_menu_registered,
+            set_markdown_context_menu,
+            open_windows_default_apps,
         ])
         .run(tauri::generate_context!())
         .expect("error while running MarkLite Lite Engine");

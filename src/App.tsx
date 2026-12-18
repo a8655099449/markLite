@@ -39,7 +39,12 @@ import {
   readLocalFileContent,
   readLocalImageForDocument,
   releaseBrowserFileHandle,
+  renameLocalMarkdownFile,
+  revealLocalFileInFolder,
   saveMarkdownDocumentToLocal,
+  subscribeOpenFilesEvent,
+  takePendingOpenFiles,
+  type OpenedLocalFile,
 } from './utils/localFileBridge';
 import {
   calculateStats,
@@ -54,6 +59,7 @@ const STORAGE_KEYS = {
   mode: 'marklite_mode_v2',
   theme: 'marklite_theme_v2',
   settings: 'marklite_settings_v2',
+  splitPercent: 'marklite_split_ratio_v1',
 };
 
 function getDefaultSettings(): EditorSettings {
@@ -171,6 +177,18 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [settings, setSettings] = useState<EditorSettings>(loadInitialSettings);
   const [scrollRatio, setScrollRatio] = useState<number>(0);
+  const [splitPercent, setSplitPercent] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(STORAGE_KEYS.splitPercent));
+      if (Number.isFinite(saved) && saved >= 20 && saved <= 80) {
+        return saved;
+      }
+    } catch {
+      // Fallback to 50%
+    }
+    return 50;
+  });
+  const [isDraggingSplit, setIsDraggingSplit] = useState<boolean>(false);
   const [imageAssets, setImageAssets] = useState<Record<string, string>>({});
   const [isDraggingOver, setIsDraggingOver] = useState<boolean>(false);
   const [pendingCloseDocId, setPendingCloseDocId] = useState<string | null>(null);
@@ -178,6 +196,7 @@ export default function App() {
 
   const sourceEditorRef = useRef<SourceEditorHandle>(null);
   const browserFileInputRef = useRef<HTMLInputElement>(null);
+  const splitContainerRef = useRef<HTMLDivElement>(null);
   const attemptedLocalImagesRef = useRef<Set<string>>(new Set());
   const statusTimerRef = useRef<number | null>(null);
 
@@ -256,6 +275,32 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(settings));
   }, [settings]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.splitPercent, String(splitPercent));
+  }, [splitPercent]);
+
+  useEffect(() => {
+    if (!isDraggingSplit) return;
+    const onMouseMove = (e: MouseEvent) => {
+      const container = splitContainerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const rawPct = ((e.clientX - rect.left) / rect.width) * 100;
+      const clamped = Math.min(80, Math.max(20, Math.round(rawPct * 10) / 10));
+      setSplitPercent(clamped);
+    };
+    const onMouseUp = () => {
+      setIsDraggingSplit(false);
+    };
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }, [isDraggingSplit]);
 
   const handleUpdateSettings = useCallback((patch: Partial<EditorSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
@@ -353,20 +398,97 @@ export default function App() {
     [activeDoc.id]
   );
 
-  const updateDocTitle = useCallback((docId: string, nextTitle: string) => {
-    setDocuments((prev) =>
-      prev.map((doc) =>
-        doc.id === docId
-          ? {
-              ...doc,
-              title: nextTitle,
-              isDirty: doc.filePath ? doc.isDirty : true,
-              updatedAt: Date.now(),
-            }
-          : doc
-      )
-    );
-  }, []);
+  const handleRenameDoc = useCallback(
+    async (docId: string, nextTitle: string) => {
+      const target = documents.find((d) => d.id === docId);
+      if (!target) return;
+      const trimmed = nextTitle.trim();
+      if (!trimmed) return;
+
+      if (target.filePath && isTauriNativeClient()) {
+        try {
+          const oldPath = target.filePath;
+          const renamed = await renameLocalMarkdownFile(oldPath, trimmed);
+          if (renamed.path !== oldPath) {
+            setImageAssets((prev) => {
+              const next = { ...prev };
+              const oldPrefix = `${oldPath}::`;
+              const newPrefix = `${renamed.path}::`;
+              for (const key of Object.keys(prev)) {
+                if (key.startsWith(oldPrefix)) {
+                  next[newPrefix + key.slice(oldPrefix.length)] = prev[key];
+                }
+              }
+              return next;
+            });
+          }
+          setDocuments((prev) =>
+            prev.map((doc) =>
+              doc.id === docId
+                ? {
+                    ...doc,
+                    title: renamed.name,
+                    filePath: renamed.path,
+                    updatedAt: Date.now(),
+                  }
+                : doc
+            )
+          );
+          showToast(`已重命名为：${renamed.name}`);
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : '重命名文件失败');
+        }
+        return;
+      }
+
+      setDocuments((prev) =>
+        prev.map((doc) =>
+          doc.id === docId
+            ? {
+                ...doc,
+                title: trimmed,
+                isDirty: doc.filePath ? doc.isDirty : true,
+                updatedAt: Date.now(),
+              }
+            : doc
+        )
+      );
+    },
+    [documents, showToast]
+  );
+
+  const handleCopyDocPath = useCallback(
+    async (doc: MarkdownDocument) => {
+      if (!doc.filePath) {
+        showToast('该文稿尚未保存到本地磁盘');
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(doc.filePath);
+        showToast(`已复制路径：${doc.filePath}`);
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = doc.filePath;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        showToast(`已复制路径：${doc.filePath}`);
+      }
+    },
+    [showToast]
+  );
+
+  const handleRevealDoc = useCallback(
+    (filePath: string) => {
+      void revealLocalFileInFolder(filePath).catch((err) => {
+        showToast(err instanceof Error ? err.message : '打开文件夹失败');
+      });
+    },
+    [showToast]
+  );
 
   const handleUploadImages = useCallback(
     async (files: File[]) => {
@@ -507,46 +629,70 @@ export default function App() {
     [activeDoc.id, documents, imageAssets, settings.customImageDir, showToast, triggerDownload]
   );
 
-  const openDocumentPayload = useCallback(
-    (payload: {
-      path?: string;
-      name: string;
-      content: string;
-      browserHandle?: FileSystemFileHandle;
-    }) => {
-      if (payload.path && isTauriNativeClient()) {
-        const existing = documents.find((d) => d.filePath === payload.path);
-        if (existing) {
-          setActiveDocId(existing.id);
-          if (!existing.isDirty && existing.content !== payload.content) {
-            setDocuments((prev) =>
-              prev.map((d) =>
-                d.id === existing.id ? { ...d, content: payload.content } : d
-              )
-            );
+  const openDocumentPayloads = useCallback((files: OpenedLocalFile[]) => {
+    if (files.length === 0) return;
+    setDocuments((prev) => {
+      const nextDocs = [...prev];
+      let targetActiveId: string | null = null;
+
+      for (const payload of files) {
+        if (payload.path && isTauriNativeClient()) {
+          const existingIdx = nextDocs.findIndex(
+            (d) => d.filePath === payload.path
+          );
+          if (existingIdx !== -1) {
+            const existing = nextDocs[existingIdx];
+            targetActiveId = existing.id;
+            if (!existing.isDirty && existing.content !== payload.content) {
+              nextDocs[existingIdx] = { ...existing, content: payload.content };
+            }
+            continue;
           }
-          return;
         }
+
+        const newDoc: MarkdownDocument = {
+          id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title: payload.name || '无标题',
+          content: payload.content,
+          filePath: payload.path,
+          isDirty: false,
+          updatedAt: Date.now(),
+        };
+
+        if (payload.browserHandle) {
+          bindBrowserFileHandle(newDoc.id, payload.browserHandle);
+        }
+
+        nextDocs.push(newDoc);
+        targetActiveId = newDoc.id;
       }
 
-      const newDoc: MarkdownDocument = {
-        id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        title: payload.name || '无标题',
-        content: payload.content,
-        filePath: payload.path,
-        isDirty: false,
-        updatedAt: Date.now(),
-      };
-
-      if (payload.browserHandle) {
-        bindBrowserFileHandle(newDoc.id, payload.browserHandle);
+      if (targetActiveId) {
+        setActiveDocId(targetActiveId);
       }
+      return nextDocs;
+    });
+  }, []);
 
-      setDocuments((prev) => [...prev, newDoc]);
-      setActiveDocId(newDoc.id);
+  const openDocumentPayload = useCallback(
+    (payload: OpenedLocalFile) => {
+      openDocumentPayloads([payload]);
     },
-    [documents]
+    [openDocumentPayloads]
   );
+
+  // Open files passed via OS command-line ("打开方式" / "使用 MarkLite 打开") on cold start & hot launch
+  useEffect(() => {
+    if (!isTauriNativeClient()) return;
+    void takePendingOpenFiles().then((files) => {
+      if (files.length > 0) {
+        openDocumentPayloads(files);
+      }
+    });
+    return subscribeOpenFilesEvent((files) => {
+      openDocumentPayloads(files);
+    });
+  }, [openDocumentPayloads]);
 
   const handleOpenLocalFile = useCallback(async () => {
     try {
@@ -612,6 +758,25 @@ export default function App() {
       performCloseDoc(id);
     },
     [documents, performCloseDoc]
+  );
+
+  const handleCloseOtherDocs = useCallback(
+    (keepId: string) => {
+      const others = documents.filter((d) => d.id !== keepId);
+      const cleanIds = new Set(others.filter((d) => !d.isDirty).map((d) => d.id));
+      for (const cid of cleanIds) {
+        releaseBrowserFileHandle(cid);
+      }
+      if (cleanIds.size > 0) {
+        setDocuments((prev) => prev.filter((d) => !cleanIds.has(d.id)));
+      }
+      setActiveDocId(keepId);
+      const firstDirty = others.find((d) => d.isDirty);
+      if (firstDirty) {
+        setPendingCloseDocId(firstDirty.id);
+      }
+    },
+    [documents]
   );
 
   // Global keyboard shortcuts & global clipboard image paste
@@ -778,7 +943,17 @@ export default function App() {
           onSelectDoc={setActiveDocId}
           onCreateDoc={handleCreateDoc}
           onCloseDoc={requestCloseDoc}
-          onTitleChange={updateDocTitle}
+          onCloseOtherDocs={handleCloseOtherDocs}
+          onRenameDoc={(id, nextTitle) => {
+            void handleRenameDoc(id, nextTitle);
+          }}
+          onSaveDoc={(id) => {
+            void handleSaveDoc(id, false);
+          }}
+          onCopyDocPath={(doc) => {
+            void handleCopyDocPath(doc);
+          }}
+          onRevealDoc={handleRevealDoc}
           mode={mode}
           onModeChange={setMode}
         />
@@ -838,8 +1013,14 @@ export default function App() {
             )}
 
             {mode === 'split' && (
-              <div className="flex-1 min-w-0 min-h-0 grid grid-cols-1 md:grid-cols-2">
-                <div className="min-w-0 min-h-0 border-b md:border-b-0 md:border-r border-hairline h-full overflow-hidden">
+              <div
+                ref={splitContainerRef}
+                style={{ '--split-left': `${splitPercent}%` } as React.CSSProperties}
+                className={`flex-1 min-w-0 min-h-0 flex flex-col md:flex-row ${
+                  isDraggingSplit ? 'select-none' : ''
+                }`}
+              >
+                <div className="w-full h-1/2 md:h-full md:w-[var(--split-left)] shrink-0 min-w-0 min-h-0 border-b md:border-b-0 border-hairline overflow-hidden">
                   <SourceEditor
                     ref={sourceEditorRef}
                     value={activeDoc.content}
@@ -849,7 +1030,30 @@ export default function App() {
                     onScrollRatio={setScrollRatio}
                   />
                 </div>
-                <div className="min-w-0 min-h-0 h-full overflow-hidden">
+
+                {/* Draggable Split Divider */}
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="拖动调整左右分栏宽度"
+                  title="左右拖动调整栏宽（双击恢复 50:50）"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    setIsDraggingSplit(true);
+                  }}
+                  onDoubleClick={() => setSplitPercent(50)}
+                  className="hidden md:flex w-1.5 -mx-[2px] z-10 cursor-col-resize items-center justify-center shrink-0 group hover:bg-accent/15 transition-colors"
+                >
+                  <div
+                    className={`w-px h-full transition-colors ${
+                      isDraggingSplit
+                        ? 'bg-accent'
+                        : 'bg-hairline group-hover:bg-accent'
+                    }`}
+                  />
+                </div>
+
+                <div className="flex-1 min-w-0 min-h-0 h-1/2 md:h-full overflow-hidden">
                   <DirectPreview
                     markdown={activeDoc.content}
                     onChange={updateActiveContent}

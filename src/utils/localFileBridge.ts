@@ -718,3 +718,83 @@ export function subscribeNativeWindowMaximized(
     if (unlisten) unlisten();
   };
 }
+
+export async function takePendingOpenFiles(): Promise<OpenedLocalFile[]> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return [];
+  try {
+    const items = await invoke<TauriLocalFilePayload[]>('take_pending_open_files');
+    return Array.isArray(items) ? items : [];
+  } catch {
+    return [];
+  }
+}
+
+export function subscribeOpenFilesEvent(
+  onFiles: (files: OpenedLocalFile[]) => void
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const win = window as unknown as { __TAURI__?: TauriInvokeGlobal };
+  const listen = win.__TAURI__?.event?.listen;
+  if (!listen) return () => {};
+
+  let disposed = false;
+  let unlistenFn: (() => void) | null = null;
+
+  listen<TauriLocalFilePayload[]>('marklite-open-files', (event) => {
+    if (!disposed && Array.isArray(event.payload) && event.payload.length > 0) {
+      onFiles(event.payload);
+    }
+  })
+    .then((fn) => {
+      if (disposed) fn();
+      else unlistenFn = fn;
+    })
+    .catch(() => {});
+
+  return () => {
+    disposed = true;
+    if (unlistenFn) unlistenFn();
+  };
+}
+
+export async function renameLocalMarkdownFile(
+  oldPath: string,
+  newName: string
+): Promise<{ path: string; name: string }> {
+  const invoke = getTauriInvoke();
+  if (!invoke) throw new Error('仅客户端支持重命名本地磁盘文件');
+  const res = await invoke<TauriLocalFilePayload>('rename_local_file', {
+    oldPath,
+    newName,
+  });
+  return { path: res.path, name: res.name };
+}
+
+export async function revealLocalFileInFolder(path: string): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return;
+  await invoke('reveal_in_explorer', { path });
+}
+
+export async function isMarkdownContextMenuRegistered(): Promise<boolean> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return false;
+  try {
+    return await invoke<boolean>('is_markdown_context_menu_registered');
+  } catch {
+    return false;
+  }
+}
+
+export async function setMarkdownContextMenu(enabled: boolean): Promise<boolean> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return false;
+  return await invoke<boolean>('set_markdown_context_menu', { enabled });
+}
+
+export async function openWindowsDefaultApps(): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return;
+  await invoke('open_windows_default_apps');
+}
