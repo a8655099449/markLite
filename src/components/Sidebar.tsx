@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   FilePlus2,
-  FileText,
   Folder,
   FolderOpen,
   PinOff,
@@ -15,6 +14,7 @@ import {
   type WorkspaceTreeEntry,
 } from '../utils/localFileBridge';
 import { DocContextMenu } from './DocContextMenu';
+import { FileTypeIcon } from './FileTypeIcon';
 
 export interface WorkspaceFolderState {
   id: string;
@@ -164,11 +164,9 @@ const WorkspaceTreeList: React.FC<{
                   : 'text-ink-secondary hover:text-ink hover:bg-hover/70'
               }`}
             >
-              <FileText
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  isCurrent ? 'text-accent' : 'text-ink-muted/80'
-                }`}
-                aria-hidden="true"
+              <FileTypeIcon
+                fileName={entry.name}
+                className="w-3.5 h-3.5 shrink-0"
               />
               <span className="truncate">{entry.name}</span>
             </button>
@@ -335,11 +333,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         onClick={() => onSelectDoc(doc.id)}
                         className="flex-1 min-w-0 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-accent rounded flex items-center gap-1.5"
                       >
-                        <FileText
-                          className={`w-3.5 h-3.5 shrink-0 ${
-                            isActive ? 'text-accent' : 'text-ink-muted/80'
-                          }`}
-                          aria-hidden="true"
+                        <FileTypeIcon
+                          kind={doc.docKind}
+                          fileName={doc.filePath || doc.title}
+                          className="w-3.5 h-3.5 shrink-0"
                         />
                         {isRenaming ? (
                           <input
@@ -495,11 +492,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                   : 'text-ink-secondary hover:text-ink hover:bg-hover/70'
                               }`}
                             >
-                              <FileText
-                                className={`w-3.5 h-3.5 shrink-0 ${
-                                  isCurrent ? 'text-accent' : 'text-ink-muted/80'
-                                }`}
-                                aria-hidden="true"
+                              <FileTypeIcon
+                                fileName={entry.filePath}
+                                className="w-3.5 h-3.5 shrink-0"
                               />
                               <span className="truncate">{entry.title || '无标题'}</span>
                             </button>

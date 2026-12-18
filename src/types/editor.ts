@@ -1,5 +1,7 @@
 export type EditorMode = 'preview' | 'source' | 'split';
 
+export type DocKind = 'markdown' | 'docx' | 'pdf';
+
 export type ThemeId = 'pure' | 'paper' | 'mist' | 'obsidian' | 'pine';
 
 export type ProseFontMode = 'auto' | 'sans' | 'serif';
@@ -42,11 +44,13 @@ export interface ThemeConfig {
 export interface MarkdownDocument {
   id: string;
   title: string;
+  docKind?: DocKind;
   content: string;
   updatedAt: number;
   filePath?: string;
   isDirty?: boolean;
   isPinned?: boolean;
+  readOnly?: boolean;
 }
 
 export interface HeadingItem {

@@ -21,8 +21,8 @@ import {
   OctagonAlert,
   Pencil,
   Plus,
-  X,
 } from 'lucide-react';
+import { ImageLightbox, type LightboxImageTarget } from './ImageLightbox';
 import type {
   CalloutVariant,
   CanvasWidthMode,
@@ -1548,11 +1548,7 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
     const [slashCursor, setSlashCursor] = useState<number>(0);
     const [slashActiveIdx, setSlashActiveIdx] = useState<number>(0);
     const [slashDismissed, setSlashDismissed] = useState<boolean>(false);
-    const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string } | null>(
-      null
-    );
-    const [lightboxActualSize, setLightboxActualSize] = useState(false);
-    const [lightboxCopyState, setLightboxCopyState] = useState<'idle' | 'copied' | 'error'>('idle');
+    const [lightboxImage, setLightboxImage] = useState<LightboxImageTarget | null>(null);
 
     const scrollContainerRef = useRef<HTMLDivElement>(null);
     const blockTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -1625,18 +1621,6 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
         target.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
     }, [activeSearchBlockId]);
-
-    useEffect(() => {
-      if (!lightboxImage) return;
-      const onKey = (e: KeyboardEvent) => {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          setLightboxImage(null);
-        }
-      };
-      window.addEventListener('keydown', onKey);
-      return () => window.removeEventListener('keydown', onKey);
-    }, [lightboxImage]);
 
     useEffect(() => {
       if (editingBlockId || editingLineIndex !== null) {
@@ -2023,46 +2007,8 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
           : 'max-w-[740px]';
 
     const handleZoomImage = useCallback((src: string, alt: string) => {
-      setLightboxActualSize(false);
-      setLightboxCopyState('idle');
       setLightboxImage({ src, alt });
     }, []);
-
-    const handleCopyLightboxImage = async (e: React.MouseEvent) => {
-      e.stopPropagation();
-      if (!lightboxImage) return;
-      try {
-        const img = new Image();
-        if (/^https?:/i.test(lightboxImage.src)) {
-          img.crossOrigin = 'anonymous';
-        }
-        await new Promise<void>((resolve, reject) => {
-          img.onload = () => resolve();
-          img.onerror = () => reject(new Error('load failed'));
-          img.src = lightboxImage.src;
-        });
-        const canvas = document.createElement('canvas');
-        canvas.width = img.naturalWidth || img.width;
-        canvas.height = img.naturalHeight || img.height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) throw new Error('no canvas ctx');
-        ctx.drawImage(img, 0, 0);
-        const pngBlob = await new Promise<Blob | null>((resolve) =>
-          canvas.toBlob((blob) => resolve(blob), 'image/png')
-        );
-        if (!pngBlob || typeof ClipboardItem === 'undefined') {
-          throw new Error('unsupported clipboard');
-        }
-        await navigator.clipboard.write([
-          new ClipboardItem({ 'image/png': pngBlob }),
-        ]);
-        setLightboxCopyState('copied');
-        setTimeout(() => setLightboxCopyState('idle'), 1500);
-      } catch {
-        setLightboxCopyState('error');
-        setTimeout(() => setLightboxCopyState('idle'), 2000);
-      }
-    };
 
     return (
       <>
@@ -2399,74 +2345,10 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
         </div>
 
         {/* Image Lightbox Preview */}
-        {lightboxImage && (
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="图片放大预览"
-            onClick={() => setLightboxImage(null)}
-            className="no-print fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex flex-col items-center justify-center p-6 select-none"
-          >
-            <div className="absolute top-4 right-4 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleCopyLightboxImage}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface/90 border border-hairline text-xs text-ink hover:bg-surface cursor-pointer"
-              >
-                {lightboxCopyState === 'copied' ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-500" aria-hidden="true" />
-                    <span>已复制图片</span>
-                  </>
-                ) : lightboxCopyState === 'error' ? (
-                  <span>不支持复制此图</span>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>复制图片</span>
-                  </>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setLightboxActualSize((prev) => !prev);
-                }}
-                className="px-2.5 py-1.5 rounded-lg bg-surface/90 border border-hairline text-xs text-ink hover:bg-surface cursor-pointer"
-              >
-                {lightboxActualSize ? '适应屏幕' : '实际大小'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setLightboxImage(null)}
-                aria-label="关闭大图预览"
-                className="w-8 h-8 rounded-lg bg-surface/90 border border-hairline text-ink hover:bg-surface flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-4 h-4" aria-hidden="true" />
-              </button>
-            </div>
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="max-w-full max-h-[85vh] overflow-auto rounded-xl"
-            >
-              <img
-                src={lightboxImage.src}
-                alt={lightboxImage.alt}
-                className={
-                  lightboxActualSize
-                    ? 'max-w-none rounded-xl shadow-2xl'
-                    : 'max-w-[90vw] max-h-[82vh] object-contain rounded-xl shadow-2xl'
-                }
-              />
-            </div>
-            {lightboxImage.alt && (
-              <p className="mt-3 text-xs text-white/80 max-w-lg truncate">
-                {lightboxImage.alt}
-              </p>
-            )}
-          </div>
-        )}
+        <ImageLightbox
+          image={lightboxImage}
+          onClose={() => setLightboxImage(null)}
+        />
       </>
     );
   }

@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CaseSensitive, FileText, Search, X } from 'lucide-react';
+import { CaseSensitive, Search, X } from 'lucide-react';
 import type { MarkdownDocument } from '../types/editor';
 import { findTextMatches } from '../utils/markdown';
+import { FileTypeIcon } from './FileTypeIcon';
 
 export interface GlobalSearchHit {
   docId: string;
@@ -181,7 +182,11 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
               <div key={doc.id} className="space-y-1">
                 <div className="px-2 py-1 flex items-center justify-between text-[11px] text-ink-muted">
                   <span className="inline-flex items-center gap-1.5 font-medium text-ink-secondary truncate">
-                    <FileText className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    <FileTypeIcon
+                      kind={doc.docKind}
+                      fileName={doc.filePath || doc.title}
+                      className="w-3.5 h-3.5 shrink-0"
+                    />
                     <span className="truncate">{doc.title || '无标题'}</span>
                     {doc.id === activeDocId && (
                       <span className="px-1.5 py-0.2 rounded bg-subtle text-[10px]">

@@ -1,4 +1,9 @@
-import type { MarkdownDocument } from '../types/editor';
+import type { DocKind, MarkdownDocument } from '../types/editor';
+import {
+  detectDocKindFromName,
+  isSupportedDocFileName,
+  stripDocExtension,
+} from './docType';
 import {
   clearBrowserDefaultDocDirHandle,
   clearBrowserImageDirHandle,
@@ -41,6 +46,8 @@ export interface OpenedLocalFile {
   path?: string;
   name: string;
   content: string;
+  docKind?: DocKind;
+  binaryBytes?: Uint8Array;
   browserHandle?: FileSystemFileHandle;
   browserRootHandle?: unknown;
   docRelDir?: string;
@@ -64,6 +71,40 @@ interface TauriLocalFilePayload {
   path: string;
   name: string;
   content: string;
+  docKind?: string;
+  base64Data?: string;
+}
+
+function base64ToUint8Array(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function normalizeTauriOpenedPayload(res: TauriLocalFilePayload): OpenedLocalFile {
+  const kind: DocKind =
+    res.docKind === 'docx' || res.docKind === 'pdf'
+      ? res.docKind
+      : detectDocKindFromName(res.path);
+  return {
+    path: res.path,
+    name: res.name,
+    content: res.content,
+    docKind: kind,
+    binaryBytes: res.base64Data ? base64ToUint8Array(res.base64Data) : undefined,
+  };
 }
 
 interface TauriSavedImageResult {
@@ -272,11 +313,7 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
   if (invoke) {
     const res = await invoke<TauriLocalFilePayload | null>('pick_open_markdown_file');
     if (!res) return null;
-    return {
-      path: res.path,
-      name: res.name,
-      content: res.content,
-    };
+    return normalizeTauriOpenedPayload(res);
   }
 
   const win = window as BrowserPickerWindow;
@@ -286,22 +323,49 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
         multiple: false,
         types: [
           {
-            description: 'Markdown 文档',
+            description: '支持文档（Markdown / Word / PDF）',
             accept: {
               'text/markdown': ['.md', '.markdown'],
               'text/plain': ['.txt'],
+              'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
+              'application/pdf': ['.pdf'],
+            },
+          },
+          {
+            description: 'Word 文档 (.docx)',
+            accept: {
+              'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
+            },
+          },
+          {
+            description: 'PDF 文档 (只读)',
+            accept: {
+              'application/pdf': ['.pdf'],
             },
           },
         ],
       });
       if (!handle) return null;
       const file = await handle.getFile();
+      const docKind = detectDocKindFromName(file.name);
+      const name = stripDocExtension(file.name);
+      if (docKind === 'docx' || docKind === 'pdf') {
+        const binaryBytes = new Uint8Array(await file.arrayBuffer());
+        return {
+          path: file.name,
+          name,
+          content: '',
+          docKind,
+          binaryBytes,
+          browserHandle: docKind === 'docx' ? (handle as unknown as FileSystemFileHandle) : undefined,
+        };
+      }
       const content = await file.text();
-      const name = file.name.replace(/\.(md|markdown|txt)$/i, '') || '无标题';
       return {
         path: file.name,
         name,
         content,
+        docKind: 'markdown',
         browserHandle: handle as unknown as FileSystemFileHandle,
       };
     } catch (err) {
@@ -313,6 +377,17 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
   }
 
   return 'unsupported-browser';
+}
+
+export async function readLocalBinaryFile(path: string): Promise<Uint8Array | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke || !path) return null;
+  try {
+    const b64 = await invoke<string>('read_local_binary_file', { path });
+    return b64 ? base64ToUint8Array(b64) : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function readLocalFileContent(path: string): Promise<string | null> {
@@ -624,6 +699,98 @@ export async function saveMarkdownDocumentToLocal(
       content: doc.content,
     },
     migratedPreviewMap: {},
+  };
+}
+
+export async function saveDocxDocumentToLocal(
+  doc: MarkdownDocument,
+  docxBytes: Uint8Array,
+  options: {
+    forceSaveAs?: boolean;
+    defaultDocDir?: string;
+    onDownloadFallback: (filename: string, bytes: Uint8Array) => void;
+  }
+): Promise<SavedLocalFileResult> {
+  const invoke = getTauriInvoke();
+  const base64Data = uint8ArrayToBase64(docxBytes);
+
+  if (invoke) {
+    const targetPath = !options.forceSaveAs ? doc.filePath : undefined;
+    if (targetPath && /\.docx$/i.test(targetPath)) {
+      await invoke('write_local_binary_file', { path: targetPath, base64Data });
+      return {
+        saved: true,
+        path: targetPath,
+        name: doc.title,
+      };
+    }
+    const picked = await invoke<TauriLocalFilePayload | null>('pick_save_docx_file', {
+      defaultName: doc.title || '新文档',
+      defaultDir: doc.filePath || options.defaultDocDir || null,
+      base64Data,
+    });
+    if (!picked) return { saved: false };
+    return {
+      saved: true,
+      path: picked.path,
+      name: picked.name,
+    };
+  }
+
+  const win = window as BrowserPickerWindow;
+  const existingHandle = !options.forceSaveAs ? browserDocFileHandles.get(doc.id) : undefined;
+  if (existingHandle && /\.docx$/i.test(existingHandle.name)) {
+    const writable = await existingHandle.createWritable();
+    await writable.write(new Blob([docxBytes.slice().buffer], {
+      type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    }));
+    await writable.close();
+    return {
+      saved: true,
+      path: existingHandle.name,
+      name: stripDocExtension(existingHandle.name),
+    };
+  }
+
+  const safeName = (doc.title || '新文档').replace(/[\\/:*?"<>|]/g, '_');
+  const suggested = /\.docx$/i.test(safeName) ? safeName : `${safeName}.docx`;
+
+  if (typeof win.showSaveFilePicker === 'function') {
+    try {
+      const handle = await win.showSaveFilePicker({
+        suggestedName: suggested,
+        types: [
+          {
+            description: 'Word 文档 (.docx)',
+            accept: {
+              'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
+            },
+          },
+        ],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(new Blob([docxBytes.slice().buffer], {
+        type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      }));
+      await writable.close();
+      browserDocFileHandles.set(doc.id, handle);
+      return {
+        saved: true,
+        path: handle.name,
+        name: stripDocExtension(handle.name),
+      };
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        return { saved: false };
+      }
+      throw err;
+    }
+  }
+
+  options.onDownloadFallback(suggested, docxBytes);
+  return {
+    saved: true,
+    name: stripDocExtension(suggested),
   };
 }
 
@@ -981,7 +1148,7 @@ export async function takePendingOpenFiles(): Promise<OpenedLocalFile[]> {
   if (!invoke) return [];
   try {
     const items = await invoke<TauriLocalFilePayload[]>('take_pending_open_files');
-    return Array.isArray(items) ? items : [];
+    return Array.isArray(items) ? items.map(normalizeTauriOpenedPayload) : [];
   } catch {
     return [];
   }
@@ -1000,7 +1167,7 @@ export function subscribeOpenFilesEvent(
 
   listen<TauriLocalFilePayload[]>('marklite-open-files', (event) => {
     if (!disposed && Array.isArray(event.payload) && event.payload.length > 0) {
-      onFiles(event.payload);
+      onFiles(event.payload.map(normalizeTauriOpenedPayload));
     }
   })
     .then((fn) => {
@@ -1094,7 +1261,7 @@ async function scanBrowserDir(
       if (children.length > 0) {
         dirs.push({ name: entry.name, relativePath: rel, isDir: true, children });
       }
-    } else if (/\.(md|markdown|txt)$/i.test(entry.name)) {
+    } else if (isSupportedDocFileName(entry.name)) {
       files.push({
         name: entry.name,
         relativePath: rel,
@@ -1263,23 +1430,53 @@ export async function openWorkspaceFileHandle(
 ): Promise<OpenedLocalFile | null> {
   const maybeEntry = handleOrEntry as WorkspaceTreeEntry | undefined;
   if (maybeEntry && typeof maybeEntry === 'object' && 'relativePath' in maybeEntry) {
+    const docKind = detectDocKindFromName(maybeEntry.name);
+    const stemName = stripDocExtension(maybeEntry.name);
+
     if (maybeEntry.fullPath) {
+      if (docKind === 'docx' || docKind === 'pdf') {
+        const binaryBytes = await readLocalBinaryFile(maybeEntry.fullPath);
+        if (!binaryBytes) return null;
+        return {
+          path: maybeEntry.fullPath,
+          name: stemName,
+          content: '',
+          docKind,
+          binaryBytes,
+        };
+      }
       const content = await readLocalFileContent(maybeEntry.fullPath);
       if (content === null) return null;
       return {
         path: maybeEntry.fullPath,
-        name: maybeEntry.name.replace(/\.(md|markdown|txt)$/i, '') || '无标题',
+        name: stemName,
         content,
+        docKind: 'markdown',
       };
     }
+
     const fileHandle = maybeEntry.handle as FileSystemFileHandle | undefined;
     if (!fileHandle || typeof fileHandle.getFile !== 'function') return null;
     const file = await fileHandle.getFile();
+    if (docKind === 'docx' || docKind === 'pdf') {
+      const binaryBytes = new Uint8Array(await file.arrayBuffer());
+      return {
+        path: maybeEntry.relativePath || fileHandle.name || file.name,
+        name: stripDocExtension(file.name),
+        content: '',
+        docKind,
+        binaryBytes,
+        browserHandle: docKind === 'docx' ? fileHandle : undefined,
+        browserRootHandle: maybeEntry.rootDirHandle,
+        docRelDir: maybeEntry.relativeDir || '',
+      };
+    }
     const content = await file.text();
     return {
       path: maybeEntry.relativePath || fileHandle.name || file.name,
-      name: file.name.replace(/\.(md|markdown|txt)$/i, '') || '无标题',
+      name: stripDocExtension(file.name),
       content,
+      docKind: 'markdown',
       browserHandle: fileHandle,
       browserRootHandle: maybeEntry.rootDirHandle,
       docRelDir: maybeEntry.relativeDir || '',
@@ -1289,11 +1486,24 @@ export async function openWorkspaceFileHandle(
   const fileHandle = handleOrEntry as FileSystemFileHandle | undefined;
   if (!fileHandle || typeof fileHandle.getFile !== 'function') return null;
   const file = await fileHandle.getFile();
+  const docKind = detectDocKindFromName(file.name);
+  if (docKind === 'docx' || docKind === 'pdf') {
+    const binaryBytes = new Uint8Array(await file.arrayBuffer());
+    return {
+      path: fileHandle.name || file.name,
+      name: stripDocExtension(file.name),
+      content: '',
+      docKind,
+      binaryBytes,
+      browserHandle: docKind === 'docx' ? fileHandle : undefined,
+    };
+  }
   const content = await file.text();
   return {
     path: fileHandle.name || file.name,
-    name: file.name.replace(/\.(md|markdown|txt)$/i, '') || '无标题',
+    name: stripDocExtension(file.name),
     content,
+    docKind: 'markdown',
     browserHandle: fileHandle,
   };
 }
