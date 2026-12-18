@@ -107,6 +107,6 @@ MarkLite is a 100% local-first offline Markdown editor. It does not collect, upl
 You can verify downloaded installers against the `SHA256SUMS.txt` manifest attached to each release, or inspect Windows Authenticode signatures once signed:
 
 ```powershell
-Get-FileHash .\MarkLite_0.1.8_x64-setup_lite.exe -Algorithm SHA256
-Get-AuthenticodeSignature .\MarkLite_0.1.8_x64-setup_lite.exe | Format-List Status, SignerCertificate
+Get-FileHash .\MarkLite_0.1.9_x64-setup_lite.exe -Algorithm SHA256
+Get-AuthenticodeSignature .\MarkLite_0.1.9_x64-setup_lite.exe | Format-List Status, SignerCertificate
 ```

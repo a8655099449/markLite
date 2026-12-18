@@ -11,8 +11,11 @@ use std::path::{Component, Path, PathBuf};
 #[cfg(windows)]
 use std::process::{Child, Stdio};
 use std::process::Command;
+#[cfg(windows)]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+#[cfg(windows)]
+use std::sync::Arc;
+use std::sync::Mutex;
 #[cfg(windows)]
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager};
@@ -1406,7 +1409,7 @@ fn main() {
                     .into_iter()
                     .filter_map(|url| url.to_file_path().ok())
                     .filter(|p| is_supported_markdown_path(p))
-                    .filter_map(|p| read_markdown_payload(p))
+                    .filter_map(|p| read_markdown_payload(&p))
                     .collect();
                 if !files.is_empty() {
                     if let Ok(mut guard) = app_handle.state::<PendingOpenFiles>().0.lock() {

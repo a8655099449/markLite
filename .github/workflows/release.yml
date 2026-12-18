@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: '发布的版本号标签（例如 v0.1.8）'
+        description: '发布的版本号标签（例如 v0.1.9）'
         required: true
-        default: 'v0.1.8'
+        default: 'v0.1.9'
       platforms:
         description: '构建平台（Windows + macOS 双端或单端）'
         required: true
