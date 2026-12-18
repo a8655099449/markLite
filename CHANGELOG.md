@@ -2,6 +2,11 @@
 
 记录 MarkLite 桌面端与网页版各版本的重点功能迭代与问题修复。
 
+## v0.4.3 (2026-12-18)
+
+### 新增与优化
+- feat: enhance multi-format document viewers with search and integration (c711472)
+
 ## v0.4.2 (2026-12-18)
 
 ### 新增与优化
