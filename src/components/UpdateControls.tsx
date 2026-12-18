@@ -1,5 +1,5 @@
 import React from 'react';
-import { CheckCircle2, Download, RefreshCw, RotateCcw, X } from 'lucide-react';
+import { CheckCircle2, Download, RefreshCw, RotateCcw, X } from './ThemedIcons';
 import type { DesktopUpdateController } from '../hooks/useDesktopUpdate';
 import {
   formatByteSize,

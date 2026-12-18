@@ -2,38 +2,27 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   ChevronDown,
-  Code2,
-  Columns2,
   Command,
   Copy,
-  Eye,
   FileArchive,
   FileCode,
   FileDown,
   FileText,
-  Folder,
-  FolderOpen,
-  History,
   Keyboard,
-  ListTree,
-  Maximize2,
   MessageSquareShare,
   Minus,
-  PanelLeft,
-  Plus,
   Printer,
   RefreshCw,
-  Search,
-  Settings,
   Square,
   X,
-} from 'lucide-react';
+} from './ThemedIcons';
 import { APP_VERSION } from '../constants/version';
 import type { EditorMode, MarkdownDocument } from '../types/editor';
 import { getDocumentKind } from '../utils/docType';
 import { BrandMark } from './BrandMark';
 import { DocContextMenu } from './DocContextMenu';
 import { FileTypeIcon } from './FileTypeIcon';
+import { StyleIcon, type StyleIconName } from './StyleIcon';
 import {
   closeNativeWindow,
   isTauriNativeClient,
@@ -309,7 +298,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
                 >
                   <span className="flex items-center gap-2">
-                    <FolderOpen className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                    <StyleIcon name="folder-open" className="w-3.5 h-3.5 shrink-0" />
                     <span>打开文件...</span>
                   </span>
                   <span className="text-[10px] text-ink-muted">Ctrl+O</span>
@@ -325,7 +314,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                     }}
                     className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
                   >
-                    <Folder className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                    <StyleIcon name="folder" className="w-3.5 h-3.5 shrink-0" />
                     <span>打开文件夹...</span>
                   </button>
                 )}
@@ -480,7 +469,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                           }}
                           className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
                         >
-                          <History className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                          <StyleIcon name="history" className="w-3.5 h-3.5 shrink-0" />
                           <span>本地历史快照</span>
                         </button>
                       )}
@@ -519,7 +508,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                     className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
                   >
                     <span className="flex items-center gap-2">
-                      <Maximize2 className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                      <StyleIcon name="zen" active={zenMode} className="w-3.5 h-3.5 shrink-0" />
                       <span>{zenMode ? '退出禅模式' : '全屏禅模式'}</span>
                     </span>
                     <span className="text-[10px] text-ink-muted">Alt+Z</span>
@@ -536,7 +525,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
                 >
                   <span className="flex items-center gap-2">
-                    <Settings className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                    <StyleIcon name="settings" className="w-3.5 h-3.5 shrink-0" />
                     <span>设置</span>
                   </span>
                   <span className="text-[10px] text-ink-muted">Ctrl+,</span>
@@ -602,7 +591,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 : 'text-ink-muted hover:text-ink hover:bg-subtle/80'
             }`}
           >
-            <PanelLeft className="w-3.5 h-3.5" aria-hidden="true" />
+            <StyleIcon name="sidebar" active={sidebarOpen} className="w-4 h-4 shrink-0" />
           </button>
 
           <button
@@ -612,7 +601,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             title="全局搜索 (Ctrl+Shift+F)"
             className="w-7 h-7 rounded-lg flex items-center justify-center text-ink-muted hover:text-ink hover:bg-subtle/80 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
           >
-            <Search className="w-3.5 h-3.5" aria-hidden="true" />
+            <StyleIcon name="search" className="w-4 h-4 shrink-0" />
           </button>
 
           <div className="w-px h-4 bg-hairline mx-1" aria-hidden="true" />
@@ -785,7 +774,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             title="新建文件 (Ctrl+N)"
             className="w-7 h-7 rounded-lg flex items-center justify-center text-ink-muted hover:text-ink hover:bg-subtle transition-colors shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
           >
-            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+            <StyleIcon name="plus" className="w-4 h-4 shrink-0" />
           </button>
 
           {/* Empty Flexible Drag Region for Custom Window Header */}
@@ -990,13 +979,17 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               >
                 {(
                   [
-                    { id: 'preview', label: '直接预览', shortcut: 'Ctrl+1', Icon: Eye },
-                    { id: 'source', label: '源代码', shortcut: 'Ctrl+2', Icon: Code2 },
-                    { id: 'split', label: '双屏', shortcut: 'Ctrl+3', Icon: Columns2 },
-                  ] as const
+                    { id: 'preview', label: '直接预览', shortcut: 'Ctrl+1', iconName: 'preview' },
+                    { id: 'source', label: '源代码', shortcut: 'Ctrl+2', iconName: 'source' },
+                    { id: 'split', label: '双屏', shortcut: 'Ctrl+3', iconName: 'split' },
+                  ] as ReadonlyArray<{
+                    id: EditorMode;
+                    label: string;
+                    shortcut: string;
+                    iconName: StyleIconName;
+                  }>
                 ).map((item) => {
                   const active = mode === item.id;
-                  const Icon = item.Icon;
                   return (
                     <button
                       key={item.id}
@@ -1012,7 +1005,11 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                           : 'text-ink-muted hover:text-ink'
                       }`}
                     >
-                      <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                      <StyleIcon
+                        name={item.iconName}
+                        active={active}
+                        className="w-4 h-4 shrink-0"
+                      />
                     </button>
                   );
                 })}
@@ -1035,7 +1032,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                     title="本地历史快照"
                     className="w-7 h-7 flex items-center justify-center rounded-md text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
                   >
-                    <History className="w-3.5 h-3.5" aria-hidden="true" />
+                    <StyleIcon name="history" className="w-4 h-4 shrink-0" />
                   </button>
                 )}
                 {onToggleOutline && (
@@ -1051,7 +1048,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                         : 'text-ink-muted hover:text-ink hover:bg-subtle'
                     }`}
                   >
-                    <ListTree className="w-3.5 h-3.5" aria-hidden="true" />
+                    <StyleIcon name="outline" active={outlineOpen} className="w-4 h-4 shrink-0" />
                   </button>
                 )}
                 {onToggleZenMode && (
@@ -1067,7 +1064,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                         : 'text-ink-muted hover:text-ink hover:bg-subtle'
                     }`}
                   >
-                    <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <StyleIcon name="zen" active={zenMode} className="w-4 h-4 shrink-0" />
                   </button>
                 )}
               </div>

@@ -13,7 +13,7 @@ import {
   Strikethrough,
   Type,
   Underline,
-} from 'lucide-react';
+} from './ThemedIcons';
 import { sanitizeRichWordHtml } from '../utils/docxCodec';
 import { compressImageFile } from '../utils/imageStore';
 import { sanitizeUrl } from '../utils/markdown';

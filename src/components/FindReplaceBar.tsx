@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { ArrowDown, ArrowUp, Search, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Search, X } from './ThemedIcons';
 import type { EditorMode } from '../types/editor';
 
 interface FindReplaceBarProps {

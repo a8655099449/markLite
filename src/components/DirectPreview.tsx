@@ -26,7 +26,7 @@ import {
   Pencil,
   Plus,
   Strikethrough,
-} from 'lucide-react';
+} from './ThemedIcons';
 import { ImageLightbox, type LightboxImageTarget } from './ImageLightbox';
 import type {
   CalloutVariant,
@@ -772,9 +772,9 @@ const CodeBlockCard: React.FC<{
   };
 
   return (
-    <div className="group/code relative my-4 rounded-xl border bg-code-bg border-code-border overflow-hidden">
+    <div className="ml-code-card group/code relative my-4 rounded-xl border bg-code-bg border-code-border overflow-hidden">
       {block.language && (
-        <span className="absolute left-3 top-2 text-[10px] font-code uppercase tracking-wider text-ink-muted/70 select-none pointer-events-none">
+        <span className="ml-code-lang absolute left-3 top-2 text-[10px] font-code uppercase tracking-wider text-ink-muted/70 select-none pointer-events-none">
           {block.language}
         </span>
       )}
@@ -782,7 +782,7 @@ const CodeBlockCard: React.FC<{
         type="button"
         onClick={handleCopy}
         aria-label="复制代码"
-        className="no-print opacity-0 group-hover/code:opacity-100 focus:opacity-100 absolute right-2.5 top-2 inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-ui bg-surface border border-hairline text-ink-secondary hover:text-ink transition-opacity cursor-pointer"
+        className="ml-code-copy no-print opacity-0 group-hover/code:opacity-100 focus:opacity-100 absolute right-2.5 top-2 inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-ui bg-surface border border-hairline text-ink-secondary hover:text-ink transition-opacity cursor-pointer"
       >
         {copied ? (
           <>
@@ -796,7 +796,7 @@ const CodeBlockCard: React.FC<{
           </>
         )}
       </button>
-      <pre className={`!my-0 !border-0 !rounded-none ${block.language ? '!pt-7' : ''}`}>
+      <pre className={`!my-0 !border-0 !rounded-none !shadow-none ${block.language ? '!pt-8' : ''}`}>
         <code>
           {block.codeTokens.map((tok, i) => {
             const cls =
@@ -1265,7 +1265,7 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
           const cfg = CALLOUT_STYLES[block.variant];
           const CalloutIcon = cfg.Icon;
           return (
-            <div className={`my-4 rounded-xl border px-4 py-3 ${cfg.borderBg}`}>
+            <div className={`ml-callout my-4 rounded-xl border px-4 py-3 ${cfg.borderBg}`}>
               <div className={`flex items-center gap-1.5 text-xs font-semibold mb-1.5 ${cfg.titleCls}`}>
                 <CalloutIcon className="w-3.5 h-3.5 shrink-0" />
                 <span>
@@ -1299,7 +1299,7 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
         }
         case 'details':
           return (
-            <details className="group/det relative my-3 rounded-xl border border-hairline bg-surface/60 px-4 py-2.5">
+            <details className="ml-details group/det relative my-3 rounded-xl border border-hairline bg-surface/60 px-4 py-2.5">
               <summary
                 onClick={(e) => e.stopPropagation()}
                 className="cursor-pointer font-medium text-sm text-ink select-none flex items-center justify-between"
@@ -1407,7 +1407,7 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
         case 'table':
           return (
             <div className="group/tbl relative my-4">
-              <div className="overflow-x-auto">
+              <div className="ml-table-wrap overflow-x-auto">
                 <table>
                   <thead>
                     <tr>

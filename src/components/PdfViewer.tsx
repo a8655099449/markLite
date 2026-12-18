@@ -22,7 +22,7 @@ import {
   X,
   ZoomIn,
   ZoomOut,
-} from 'lucide-react';
+} from './ThemedIcons';
 import { loadPdfBytesForDoc, savePdfBytesForDoc } from '../utils/docBinaryStore';
 import { readLocalBinaryFile } from '../utils/localFileBridge';
 import {

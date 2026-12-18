@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, Trash2, X } from 'lucide-react';
+import { Check, Copy, Trash2, X } from './ThemedIcons';
 
 export interface LightboxImageTarget {
   src: string;

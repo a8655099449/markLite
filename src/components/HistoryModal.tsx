@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Camera, Clock, History, RotateCcw, Trash2, X } from 'lucide-react';
+import { Camera, Clock, History, RotateCcw, Trash2, X } from './ThemedIcons';
 import type { MarkdownDocument } from '../types/editor';
 import { getDocumentKind } from '../utils/docType';
 import {

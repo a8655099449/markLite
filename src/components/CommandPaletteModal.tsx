@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Command, FileText, FolderOpen, Search, Terminal, X } from 'lucide-react';
+import { Command, FileText, FolderOpen, Search, Terminal, X } from './ThemedIcons';
 import type { MarkdownDocument } from '../types/editor';
 import type { WorkspaceTreeEntry } from '../utils/localFileBridge';
 import type { WorkspaceFolderState } from './Sidebar';

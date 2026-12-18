@@ -5,7 +5,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { BookOpen, ChevronLeft, ChevronRight, FileText } from 'lucide-react';
+import { BookOpen, ChevronLeft, ChevronRight, FileText } from './ThemedIcons';
 import type { OutlineNodeItem } from './OutlinePanel';
 import { loadEpubBytesForDoc, saveEpubBytesForDoc } from '../utils/docBinaryStore';
 import {

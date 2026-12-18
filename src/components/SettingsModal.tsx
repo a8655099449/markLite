@@ -6,16 +6,12 @@ import {
   CloudUpload,
   ExternalLink,
   FileArchive,
-  FolderOpen,
   GitBranch,
-  Info,
-  Palette,
-  PenLine,
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
   X,
-} from 'lucide-react';
+} from './ThemedIcons';
 import {
   CORE_THEMES,
   EXTENDED_THEME_FILTERS,
@@ -59,6 +55,7 @@ import { detectClientOs, parseGitHubRepo } from '../utils/updater';
 import { BrandMark } from './BrandMark';
 import { FileTypeIcon } from './FileTypeIcon';
 import { ReleaseNotes } from './ReleaseNotes';
+import { StyleIcon, type StyleIconName } from './StyleIcon';
 import { UpdateControls } from './UpdateControls';
 
 interface SettingsModalProps {
@@ -89,13 +86,13 @@ type SettingsCategoryId =
 const SETTINGS_CATEGORIES: ReadonlyArray<{
   id: SettingsCategoryId;
   label: string;
-  Icon: React.ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>;
+  iconName: StyleIconName;
 }> = [
-  { id: 'appearance', label: '外观与排版', Icon: Palette },
-  { id: 'editor', label: '编辑与书写', Icon: PenLine },
-  { id: 'storage', label: '文件与图床', Icon: FolderOpen },
-  { id: 'sync', label: '同步与备份', Icon: CloudUpload },
-  { id: 'about', label: '系统与关于', Icon: Info },
+  { id: 'appearance', label: '外观与排版', iconName: 'appearance' },
+  { id: 'editor', label: '编辑与书写', iconName: 'editor' },
+  { id: 'storage', label: '文件与图床', iconName: 'storage' },
+  { id: 'sync', label: '同步与备份', iconName: 'sync' },
+  { id: 'about', label: '系统与关于', iconName: 'about' },
 ];
 
 
@@ -307,7 +304,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             role="tablist"
             className="sm:w-44 shrink-0 border-b sm:border-b-0 sm:border-r border-hairline bg-subtle/40 px-2.5 py-2 sm:py-3.5 flex sm:flex-col gap-1 overflow-x-auto"
           >
-            {SETTINGS_CATEGORIES.map(({ id, label, Icon }) => {
+            {SETTINGS_CATEGORIES.map(({ id, label, iconName }) => {
               const active = activeCategory === id;
               return (
                 <button
@@ -322,11 +319,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       : 'text-ink-secondary hover:text-ink hover:bg-hover/60 border border-transparent'
                   }`}
                 >
-                  <Icon
-                    className={`w-3.5 h-3.5 shrink-0 ${
-                      active ? 'text-accent' : 'text-ink-muted'
-                    }`}
-                    aria-hidden="true"
+                  <StyleIcon
+                    name={iconName}
+                    themeId={theme}
+                    active={active}
+                    className="w-4 h-4 shrink-0"
                   />
                   <span>{label}</span>
                 </button>
@@ -773,9 +770,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           onClick={onPickDefaultDocDir}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                         >
-                          <FolderOpen
-                            className="w-3.5 h-3.5 text-ink-muted"
-                            aria-hidden="true"
+                          <StyleIcon
+                            name="folder-open"
+                            themeId={theme}
+                            className="w-3.5 h-3.5 shrink-0"
                           />
                           <span>选择目录</span>
                         </button>
@@ -825,9 +823,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           onClick={onPickCustomImageDir}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                         >
-                          <FolderOpen
-                            className="w-3.5 h-3.5 text-ink-muted"
-                            aria-hidden="true"
+                          <StyleIcon
+                            name="folder-open"
+                            themeId={theme}
+                            className="w-3.5 h-3.5 shrink-0"
                           />
                           <span>更改目录</span>
                         </button>

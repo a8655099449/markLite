@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { ArrowUpRight, X } from 'lucide-react';
+import { ArrowUpRight, X } from './ThemedIcons';
 import type { DesktopUpdateController } from '../hooks/useDesktopUpdate';
 import { ReleaseNotes } from './ReleaseNotes';
 import { UpdateControls } from './UpdateControls';

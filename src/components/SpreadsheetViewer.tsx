@@ -7,7 +7,7 @@ import {
   Plus,
   Search,
   X,
-} from 'lucide-react';
+} from './ThemedIcons';
 import {
   colIndexToLetters,
   deserializeWorkbookState,

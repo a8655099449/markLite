@@ -1,18 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronRight,
-  Clock,
   Copy,
-  FilePlus2,
-  Folder,
-  FolderOpen,
-  FolderPlus,
-  Hash,
-  History,
   PinOff,
   RefreshCw,
-  Trash2,
-} from 'lucide-react';
+} from './ThemedIcons';
 import type { MarkdownDocument, RecentFileEntry } from '../types/editor';
 import { getDocumentKind, stripDocExtension } from '../utils/docType';
 import { extractMarkdownTags } from '../utils/markdown';
@@ -23,6 +15,7 @@ import {
 } from '../utils/localFileBridge';
 import { DocContextMenu } from './DocContextMenu';
 import { FileTypeIcon } from './FileTypeIcon';
+import { StyleIcon } from './StyleIcon';
 
 export interface WorkspaceFolderState {
   id: string;
@@ -279,17 +272,11 @@ const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
                     }`}
                     aria-hidden="true"
                   />
-                  {isExpanded ? (
-                    <FolderOpen
-                      className="w-3.5 h-3.5 shrink-0 text-ink-muted"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <Folder
-                      className="w-3.5 h-3.5 shrink-0 text-ink-muted"
-                      aria-hidden="true"
-                    />
-                  )}
+                  <StyleIcon
+                    name={isExpanded ? 'folder-open' : 'folder'}
+                    active={isExpanded}
+                    className="w-4 h-4 shrink-0"
+                  />
                   <span className="truncate ml-0.5">{entry.name}</span>
                 </button>
 
@@ -774,7 +761,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   title="添加项目文件夹"
                   className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-hover transition-colors cursor-pointer"
                 >
-                  <FolderPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <StyleIcon name="folder-plus" className="w-4 h-4 shrink-0" />
                 </button>
               )}
             </div>
@@ -786,7 +773,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   onClick={onPickWorkspaceFolder}
                   className="w-full px-2 py-1.5 rounded-md text-left text-xs text-ink-muted hover:text-ink hover:bg-hover/70 flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
-                  <FolderPlus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <StyleIcon name="folder-plus" className="w-4 h-4 shrink-0" />
                   <span>打开项目文件夹...</span>
                 </button>
               )}
@@ -852,17 +839,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           }`}
                           aria-hidden="true"
                         />
-                        {isExpanded ? (
-                          <FolderOpen
-                            className="w-3.5 h-3.5 shrink-0 text-ink-muted"
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <Folder
-                            className="w-3.5 h-3.5 shrink-0 text-ink-muted"
-                            aria-hidden="true"
-                          />
-                        )}
+                        <StyleIcon
+                          name={isExpanded ? 'folder-open' : 'folder'}
+                          active={isExpanded}
+                          className="w-4 h-4 shrink-0"
+                        />
                         <span className="truncate ml-0.5">{folder.folderName}</span>
                       </button>
 
@@ -891,7 +872,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           title="在此文件夹中快速新增文件"
                           className="opacity-60 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 p-0.5 rounded text-ink-muted hover:text-ink hover:bg-hover cursor-pointer shrink-0 transition-opacity"
                         >
-                          <FilePlus2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <StyleIcon name="file-plus" className="w-4 h-4 shrink-0" />
                         </button>
                       </div>
                     </div>
@@ -996,7 +977,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 className="w-full flex items-center justify-between px-2 py-0.5 text-[11px] text-ink-muted hover:text-ink cursor-pointer"
               >
                 <span className="inline-flex items-center gap-1 font-medium">
-                  <Hash className="w-3 h-3" aria-hidden="true" />
+                  <StyleIcon name="tag" active={tagsExpanded} className="w-3.5 h-3.5 shrink-0" />
                   <span className="tabular-nums">标签 ({tagCounts.length})</span>
                 </span>
                 <span className="text-[10px]">{tagsExpanded ? '收起' : '展开'}</span>
@@ -1036,17 +1017,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   : 'font-medium text-ink-secondary hover:text-ink'
               }`}
             >
-              {recentExpanded ? (
-                <History
-                  className="w-3.5 h-3.5 shrink-0 text-accent transition-transform duration-150"
-                  aria-hidden="true"
-                />
-              ) : (
-                <Clock
-                  className="w-3.5 h-3.5 shrink-0 text-ink-muted group-hover:text-ink-secondary transition-colors duration-150"
-                  aria-hidden="true"
-                />
-              )}
+              <StyleIcon
+                name={recentExpanded ? 'history' : 'clock'}
+                active={recentExpanded}
+                className="w-4 h-4 shrink-0"
+              />
               <span className="truncate">最近使用</span>
               {recentFiles.length > 0 && (
                 <span className="text-[11px] font-normal text-ink-muted tabular-nums ml-0.5">
@@ -1329,7 +1304,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 }}
                 className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
               >
-                <FilePlus2 className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                <StyleIcon name="file-plus" className="w-3.5 h-3.5 shrink-0" />
                 <span>新建文件...</span>
               </button>
 
@@ -1350,10 +1325,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     }}
                     className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
                   >
-                    <FolderPlus
-                      className="w-3.5 h-3.5 text-ink-muted"
-                      aria-hidden="true"
-                    />
+                    <StyleIcon name="folder-plus" className="w-3.5 h-3.5 shrink-0" />
                     <span>新建子文件夹...</span>
                   </button>
                 )}
@@ -1369,10 +1341,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 }}
                 className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
               >
-                <FolderOpen
-                  className="w-3.5 h-3.5 text-ink-muted"
-                  aria-hidden="true"
-                />
+                <StyleIcon name="folder-open" className="w-3.5 h-3.5 shrink-0" />
                 <span>打开文件位置</span>
               </button>
 
@@ -1438,7 +1407,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     }}
                     className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-rose-600 dark:text-rose-400 hover:bg-subtle transition-colors cursor-pointer"
                   >
-                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <StyleIcon name="trash" className="w-3.5 h-3.5 shrink-0" />
                     <span>移至回收站</span>
                   </button>
                 )
@@ -1453,7 +1422,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   }}
                   className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-rose-600 dark:text-rose-400 hover:bg-subtle transition-colors cursor-pointer"
                 >
-                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <StyleIcon name="trash" className="w-3.5 h-3.5 shrink-0" />
                   <span>移除文件夹</span>
                 </button>
               )}

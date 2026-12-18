@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check, Eraser } from 'lucide-react';
+import { Check, Eraser } from './ThemedIcons';
 
 export const WORD_TEXT_COLORS: Array<{ label: string; value: string }> = [
   { label: '炭黑', value: '#18181B' },

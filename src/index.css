@@ -424,67 +424,604 @@
     backdrop-filter: blur(14px);
   }
 
-  /* Archetype-adaptive UI action icons (lucide-react vector icons across header, sidebar, modals) */
-  html[data-archetype="pixel"] svg.lucide {
-    stroke-width: 2.35px;
-    stroke-linecap: square;
-    stroke-linejoin: miter;
-    shape-rendering: crispEdges;
+  /* ========================================================================
+     Full-Theme Markdown Content Design (Tables · Code Blocks · Quotes · Cards)
+     ======================================================================== */
+
+  /* Shared baseline polish for creative code cards, callouts, details & tables */
+  .md-prose .ml-code-card pre {
+    background-color: transparent !important;
+    clip-path: none !important;
   }
 
-  html[data-archetype="cartoon"] svg.lucide {
-    stroke-width: 2.65px;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    filter: drop-shadow(0.9px 0.9px 0px rgba(0, 0, 0, 0.16));
+  .md-prose .ml-code-lang {
+    z-index: 2;
   }
 
-  html[data-archetype="toy"] svg.lucide {
-    stroke-width: 2.6px;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    filter: drop-shadow(0 1px 0 rgba(59, 111, 196, 0.28));
+  .md-prose .ml-code-copy {
+    z-index: 3;
   }
 
-  html[data-archetype="clay"] svg.lucide,
-  html[data-archetype="candy"] svg.lucide {
-    stroke-width: 2.45px;
-    stroke-linecap: round;
-    stroke-linejoin: round;
+  html[data-archetype]:not([data-archetype="minimal"]) .md-prose .ml-code-card,
+  html[data-archetype]:not([data-archetype="minimal"]) .md-prose .ml-callout,
+  html[data-archetype]:not([data-archetype="minimal"]) .md-prose .ml-details {
+    border-width: var(--style-border-w, 1px);
+    border-style: var(--style-border-style, solid);
+    border-color: var(--border-strong);
+    border-radius: var(--style-prose-radius, 10px);
+    box-shadow: var(--style-card-shadow, none);
+    clip-path: var(--style-clip, none);
   }
 
-  html[data-archetype="cyber"] svg.lucide,
-  html[data-archetype="synthwave"] svg.lucide {
-    stroke-width: 1.9px;
-    stroke-linecap: butt;
-    stroke-linejoin: miter;
-    filter: drop-shadow(0 0 3px var(--accent-soft));
+  html[data-archetype]:not([data-archetype="minimal"]) .md-prose .ml-table-wrap {
+    border-width: var(--style-border-w, 1px);
+    border-style: var(--style-border-style, solid);
+    border-color: var(--border-strong);
+    border-radius: var(--style-prose-radius, 10px);
+    box-shadow: var(--style-card-shadow, none);
+    background-color: var(--bg-surface);
   }
 
-  html[data-archetype="terminal"] svg.lucide {
-    stroke-width: 1.95px;
-    stroke-linecap: square;
-    stroke-linejoin: miter;
-    filter: drop-shadow(0 0 3.5px var(--accent-soft));
+  html[data-archetype]:not([data-archetype="minimal"]) .md-prose .ml-table-wrap table {
+    margin: 0;
   }
 
-  html[data-archetype="win98"] svg.lucide {
-    stroke-width: 2.15px;
-    stroke-linecap: square;
-    stroke-linejoin: miter;
-    shape-rendering: crispEdges;
+  /* 1. Minimal (素白 / 宣纸 / 雾灰 / 曜石): refined editorial table & code card */
+  html[data-archetype="minimal"] .md-prose .ml-table-wrap {
+    border: 1px solid var(--border-hairline);
+    border-radius: 10px;
+    background-color: var(--bg-surface);
+  }
+  html[data-archetype="minimal"] .md-prose .ml-table-wrap table {
+    margin: 0;
+  }
+  html[data-archetype="minimal"] .md-prose .ml-table-wrap th {
+    border-top: 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 1.5px solid var(--border-strong);
+    font-size: 0.84rem;
+    letter-spacing: 0.01em;
+    color: var(--text-secondary);
+  }
+  html[data-archetype="minimal"] .md-prose .ml-table-wrap td {
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 1px solid var(--border-hairline);
+  }
+  html[data-archetype="minimal"] .md-prose .ml-table-wrap tbody tr:last-child td {
+    border-bottom: 0;
+  }
+  html[data-archetype="minimal"] .md-prose .ml-table-wrap tbody tr:hover td {
+    background-color: var(--bg-subtle);
   }
 
-  html[data-archetype="glass"] svg.lucide {
-    stroke-width: 1.9px;
-    filter: drop-shadow(0 1px 2px rgba(2, 132, 199, 0.2));
+  /* 2. Pixel Arcade & GameBoy DMG (像素街机 / 掌机童年): 8-bit sharp frames, inverted header bar */
+  html[data-archetype="pixel"] .md-prose .ml-table-wrap,
+  html[data-archetype="pixel"] .md-prose .ml-code-card,
+  html[data-archetype="pixel"] .md-prose blockquote,
+  html[data-archetype="pixel"] .md-prose .ml-callout,
+  html[data-archetype="pixel"] .md-prose .ml-details {
+    border-radius: 0;
+    border: 2px solid var(--border-strong);
+    box-shadow: 4px 4px 0 var(--border-strong);
+  }
+  html[data-archetype="pixel"] .md-prose th {
+    background-color: var(--accent);
+    color: var(--accent-fg);
+    border: 2px solid var(--border-strong);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    font-size: 0.82rem;
+  }
+  html[data-archetype="pixel"] .md-prose td {
+    border: 1.5px solid var(--border-strong);
+  }
+  html[data-archetype="pixel"] .md-prose tbody tr:nth-child(even) td {
+    background-color: var(--bg-subtle);
+  }
+  html[data-archetype="pixel"] .md-prose .ml-code-card {
+    background-image: linear-gradient(to bottom, var(--accent) 0, var(--accent) 26px, transparent 26px);
+  }
+  html[data-archetype="pixel"] .md-prose .ml-code-lang {
+    top: 5px;
+    left: 10px;
+    color: var(--accent-fg);
+    font-weight: 700;
+    letter-spacing: 0.08em;
+  }
+  html[data-archetype="pixel"] .md-prose .ml-code-card pre {
+    padding-top: 2.35rem !important;
+  }
+  html[data-archetype="pixel"] .md-prose code:not(pre code) {
+    border-radius: 0;
+    border: 1.5px solid var(--border-strong);
+    box-shadow: 2px 2px 0 var(--border-strong);
+  }
+  html[data-archetype="pixel"] .md-prose h2::before {
+    content: "▸ ";
+    color: var(--accent);
+  }
+  html[data-theme="gameboy"] .md-prose .ml-table-wrap,
+  html[data-theme="gameboy"] .md-prose .ml-code-card,
+  html[data-theme="gameboy"] .md-prose blockquote {
+    box-shadow: 3px 3px 0 #0f380f;
   }
 
-  html[data-archetype="blueprint"] svg.lucide,
-  html[data-archetype="editorial"] svg.lucide {
-    stroke-width: 1.7px;
-    stroke-linecap: square;
-    stroke-linejoin: miter;
+  /* 3. Cartoon / Manga / Brutalist (卡通漫画 / 黑白漫格 / 新粗野波普): bold ink frames & comic header strips */
+  html[data-archetype="cartoon"] .md-prose .ml-table-wrap,
+  html[data-archetype="cartoon"] .md-prose .ml-code-card,
+  html[data-archetype="cartoon"] .md-prose blockquote,
+  html[data-archetype="cartoon"] .md-prose .ml-callout,
+  html[data-archetype="cartoon"] .md-prose .ml-details {
+    border: 2.5px solid var(--border-strong);
+    box-shadow: 4px 4px 0 var(--border-strong);
+  }
+  html[data-archetype="cartoon"] .md-prose th {
+    background-color: var(--accent);
+    color: var(--accent-fg);
+    border: 2px solid var(--border-strong);
+    font-weight: 700;
+  }
+  html[data-archetype="cartoon"] .md-prose td {
+    border: 1.5px solid var(--border-strong);
+  }
+  html[data-archetype="cartoon"] .md-prose tbody tr:nth-child(even) td {
+    background-color: var(--bg-subtle);
+  }
+  html[data-archetype="cartoon"] .md-prose .ml-code-card {
+    background-color: var(--code-bg);
+  }
+  html[data-archetype="cartoon"] .md-prose .ml-code-lang {
+    top: 8px;
+    left: 10px;
+    padding: 1px 8px;
+    background-color: var(--accent);
+    color: var(--accent-fg);
+    border: 1.5px solid var(--border-strong);
+    border-radius: 999px;
+    font-weight: 700;
+    box-shadow: 1.5px 1.5px 0 var(--border-strong);
+  }
+  html[data-archetype="cartoon"] .md-prose .ml-code-card pre {
+    padding-top: 2.45rem !important;
+  }
+  html[data-archetype="cartoon"] .md-prose code:not(pre code) {
+    border: 1.5px solid var(--border-strong);
+    box-shadow: 1.5px 1.5px 0 var(--border-strong);
+    font-weight: 600;
+  }
+  html[data-theme="manga"] .md-prose th {
+    background-color: #111111;
+    color: #ffffff;
+  }
+  html[data-theme="manga"] .md-prose blockquote {
+    background-image: repeating-linear-gradient(
+      -45deg,
+      transparent,
+      transparent 7px,
+      rgba(17, 17, 17, 0.05) 7px,
+      rgba(17, 17, 17, 0.05) 8px
+    );
+  }
+  html[data-theme="brutalist"] .md-prose .ml-code-lang {
+    border-radius: 0;
+  }
+
+  /* 4. Toy (积木玩具): chunky 3D molded plastic blocks with bottom lip & colorful header strip */
+  html[data-archetype="toy"] .md-prose .ml-table-wrap,
+  html[data-archetype="toy"] .md-prose .ml-code-card,
+  html[data-archetype="toy"] .md-prose blockquote,
+  html[data-archetype="toy"] .md-prose .ml-callout,
+  html[data-archetype="toy"] .md-prose .ml-details {
+    border: 2px solid #1e293b;
+    border-radius: 16px;
+    box-shadow: 0 5px 0 #1e293b;
+  }
+  html[data-archetype="toy"] .md-prose th {
+    background: linear-gradient(180deg, var(--accent) 0%, var(--accent) 100%);
+    color: var(--accent-fg);
+    border-bottom: 2px solid #1e293b;
+    border-right: 1.5px solid rgba(255, 255, 255, 0.3);
+    font-weight: 700;
+    box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.38);
+  }
+  html[data-archetype="toy"] .md-prose td {
+    border: 1.5px solid var(--border-hairline);
+  }
+  html[data-archetype="toy"] .md-prose tbody tr:nth-child(even) td {
+    background-color: var(--bg-subtle);
+  }
+  html[data-archetype="toy"] .md-prose .ml-code-card {
+    background-image: linear-gradient(to bottom, #facc15 0, #facc15 30px, #1e293b 30px, #1e293b 32px, transparent 32px);
+  }
+  html[data-archetype="toy"] .md-prose .ml-code-lang {
+    top: 7px;
+    left: 12px;
+    color: #1e293b;
+    font-weight: 800;
+  }
+  html[data-archetype="toy"] .md-prose .ml-code-card pre {
+    padding-top: 2.65rem !important;
+  }
+  html[data-archetype="toy"] .md-prose code:not(pre code) {
+    border: 1.5px solid #1e293b;
+    border-radius: 8px;
+    box-shadow: 0 2px 0 #1e293b;
+    font-weight: 600;
+  }
+
+  /* 5. Clay (奶油黏土): soft pillowy borderless cards with dual clay elevation */
+  html[data-archetype="clay"] .md-prose .ml-table-wrap,
+  html[data-archetype="clay"] .md-prose .ml-code-card,
+  html[data-archetype="clay"] .md-prose blockquote,
+  html[data-archetype="clay"] .md-prose .ml-callout,
+  html[data-archetype="clay"] .md-prose .ml-details {
+    border: 1px solid rgba(255, 255, 255, 0.78);
+    border-radius: 20px;
+    box-shadow:
+      0 10px 22px -6px rgba(120, 96, 160, 0.16),
+      inset 0 2px 3px rgba(255, 255, 255, 0.85),
+      inset 0 -3px 6px rgba(120, 96, 160, 0.08);
+  }
+  html[data-archetype="clay"] .md-prose th {
+    background-color: var(--accent-soft);
+    color: var(--accent);
+    border: 0;
+    border-bottom: 1px solid rgba(120, 96, 160, 0.14);
+    font-weight: 700;
+  }
+  html[data-archetype="clay"] .md-prose td {
+    border: 0;
+    border-bottom: 1px solid rgba(120, 96, 160, 0.08);
+  }
+  html[data-archetype="clay"] .md-prose tbody tr:last-child td {
+    border-bottom: 0;
+  }
+  html[data-archetype="clay"] .md-prose .ml-code-lang {
+    top: 9px;
+    left: 14px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background-color: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 700;
+  }
+  html[data-archetype="clay"] .md-prose .ml-code-card pre {
+    padding-top: 2.5rem !important;
+  }
+  html[data-archetype="clay"] .md-prose code:not(pre code) {
+    border: 0;
+    border-radius: 999px;
+    padding: 0.12em 0.55em;
+    box-shadow: inset 0 1px 2px rgba(120, 96, 160, 0.14);
+  }
+
+  /* 6. Candy (甜心贴纸): macaron pastel vinyl sticker cards + dashed frosting stitch */
+  html[data-archetype="candy"] .md-prose .ml-table-wrap,
+  html[data-archetype="candy"] .md-prose .ml-code-card,
+  html[data-archetype="candy"] .md-prose blockquote,
+  html[data-archetype="candy"] .md-prose .ml-callout,
+  html[data-archetype="candy"] .md-prose .ml-details {
+    border: 2px dashed var(--border-strong);
+    border-radius: 18px;
+    box-shadow: 0 4px 0 rgba(236, 72, 153, 0.18), 0 0 0 3px #ffffff;
+  }
+  html[data-archetype="candy"] .md-prose th {
+    background-color: var(--accent-soft);
+    color: var(--accent);
+    border: 0;
+    border-bottom: 1.5px dashed var(--border-strong);
+    font-weight: 700;
+  }
+  html[data-archetype="candy"] .md-prose td {
+    border: 0;
+    border-bottom: 1px dashed var(--border-hairline);
+  }
+  html[data-archetype="candy"] .md-prose tbody tr:nth-child(even) td {
+    background-color: rgba(251, 207, 232, 0.18);
+  }
+  html[data-archetype="candy"] .md-prose .ml-code-lang {
+    top: 8px;
+    left: 12px;
+    padding: 1px 9px;
+    border-radius: 999px;
+    background-color: var(--accent);
+    color: #ffffff;
+    font-weight: 700;
+  }
+  html[data-archetype="candy"] .md-prose .ml-code-card pre {
+    padding-top: 2.45rem !important;
+  }
+  html[data-archetype="candy"] .md-prose code:not(pre code) {
+    border: 1.5px dashed var(--border-strong);
+    border-radius: 999px;
+    padding: 0.1em 0.5em;
+  }
+
+  /* 7. Cyber & Synthwave (赛博朋克 / 机甲战舱 / 落日合成波): neon HUD telemetry tables & terminals */
+  html[data-archetype="cyber"] .md-prose .ml-table-wrap,
+  html[data-archetype="cyber"] .md-prose .ml-code-card,
+  html[data-archetype="cyber"] .md-prose blockquote,
+  html[data-archetype="cyber"] .md-prose .ml-callout,
+  html[data-archetype="synthwave"] .md-prose .ml-table-wrap,
+  html[data-archetype="synthwave"] .md-prose .ml-code-card,
+  html[data-archetype="synthwave"] .md-prose blockquote,
+  html[data-archetype="synthwave"] .md-prose .ml-callout {
+    border: 1.5px solid var(--border-strong);
+    box-shadow: 0 0 18px -4px var(--accent-soft), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+  html[data-archetype="cyber"] .md-prose th,
+  html[data-archetype="synthwave"] .md-prose th {
+    background-color: var(--accent-soft);
+    color: var(--accent);
+    border: 1px solid var(--border-hairline);
+    border-bottom: 1.5px solid var(--border-strong);
+    font-family: "JetBrains Mono", monospace;
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+  }
+  html[data-archetype="cyber"] .md-prose td,
+  html[data-archetype="synthwave"] .md-prose td {
+    border: 1px solid var(--border-hairline);
+  }
+  html[data-archetype="cyber"] .md-prose .ml-code-card,
+  html[data-archetype="synthwave"] .md-prose .ml-code-card {
+    border-top: 2.5px solid var(--accent);
+  }
+  html[data-archetype="cyber"] .md-prose .ml-code-lang,
+  html[data-archetype="synthwave"] .md-prose .ml-code-lang {
+    top: 7px;
+    left: 12px;
+    color: var(--accent);
+    font-weight: 700;
+    letter-spacing: 0.12em;
+  }
+  html[data-archetype="cyber"] .md-prose .ml-code-lang::before,
+  html[data-archetype="synthwave"] .md-prose .ml-code-lang::before {
+    content: "// ";
+    opacity: 0.65;
+  }
+  html[data-archetype="cyber"] .md-prose code:not(pre code),
+  html[data-archetype="synthwave"] .md-prose code:not(pre code) {
+    color: var(--accent);
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 0 8px -2px var(--accent-soft);
+  }
+  html[data-archetype="cyber"] .md-prose blockquote,
+  html[data-archetype="synthwave"] .md-prose blockquote {
+    border-left: 3.5px solid var(--accent);
+  }
+
+  /* 8. Terminal (黑客矩阵 / 琥珀显像管): phosphor ASCII data grid & shell blocks */
+  html[data-archetype="terminal"] .md-prose .ml-table-wrap,
+  html[data-archetype="terminal"] .md-prose .ml-code-card,
+  html[data-archetype="terminal"] .md-prose blockquote,
+  html[data-archetype="terminal"] .md-prose .ml-callout {
+    border: 1.5px solid var(--border-strong);
+    border-radius: 0;
+    box-shadow: 0 0 14px -4px var(--accent-soft);
+  }
+  html[data-archetype="terminal"] .md-prose th {
+    background-color: var(--accent);
+    color: var(--accent-fg);
+    border: 1px solid var(--border-strong);
+    font-family: "JetBrains Mono", monospace;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  html[data-archetype="terminal"] .md-prose td {
+    border: 1px dashed var(--border-hairline);
+    font-family: "JetBrains Mono", monospace;
+    font-size: 0.86rem;
+  }
+  html[data-archetype="terminal"] .md-prose .ml-code-lang {
+    top: 7px;
+    left: 12px;
+    color: var(--accent);
+    font-weight: 700;
+  }
+  html[data-archetype="terminal"] .md-prose .ml-code-lang::before {
+    content: "$> ";
+  }
+  html[data-archetype="terminal"] .md-prose code:not(pre code) {
+    border-radius: 0;
+    color: var(--accent);
+    border: 1px solid var(--border-strong);
+  }
+
+  /* 9. Win98 (复古系统): classic sunken ListView table, raised 3D silver column headers & navy code titlebar */
+  html[data-archetype="win98"] .md-prose .ml-table-wrap {
+    border-radius: 0;
+    border: 0;
+    background-color: #ffffff;
+    box-shadow:
+      inset 1.5px 1.5px 0 #404040,
+      inset -1.5px -1.5px 0 #ffffff,
+      inset 2.5px 2.5px 0 #808080;
+    padding: 3px;
+  }
+  html[data-archetype="win98"] .md-prose th {
+    background-color: #c0c0c0;
+    color: #000000;
+    border: 1px solid #808080;
+    box-shadow: inset 1px 1px 0 #ffffff, inset -1px -1px 0 #404040;
+    font-weight: 700;
+    font-size: 0.85rem;
+  }
+  html[data-archetype="win98"] .md-prose td {
+    border: 1px solid #d4d0c8;
+    background-color: #ffffff;
+  }
+  html[data-archetype="win98"] .md-prose .ml-code-card {
+    border-radius: 0;
+    border: 2px solid #808080;
+    background-image: linear-gradient(to bottom, #000080 0, #000080 24px, #c0c0c0 24px, #c0c0c0 26px, transparent 26px);
+    box-shadow: inset 1px 1px 0 #ffffff, inset -1px -1px 0 #404040;
+  }
+  html[data-archetype="win98"] .md-prose .ml-code-lang {
+    top: 4px;
+    left: 10px;
+    color: #ffffff;
+    font-weight: 700;
+  }
+  html[data-archetype="win98"] .md-prose .ml-code-card pre {
+    padding-top: 2.3rem !important;
+    box-shadow: none;
+  }
+  html[data-archetype="win98"] .md-prose code:not(pre code) {
+    border-radius: 0;
+    border: 1px solid #808080;
+    background-color: #ffffff;
+  }
+
+  /* 10. Glass (全息玻璃): luminous frosted glass table & code panes */
+  html[data-archetype="glass"] .md-prose .ml-table-wrap,
+  html[data-archetype="glass"] .md-prose .ml-code-card,
+  html[data-archetype="glass"] .md-prose blockquote,
+  html[data-archetype="glass"] .md-prose .ml-callout {
+    backdrop-filter: blur(12px);
+    border: 1px solid rgba(255, 255, 255, 0.55);
+    box-shadow: 0 10px 28px -10px rgba(30, 58, 138, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  }
+  html[data-archetype="glass"] .md-prose th {
+    background-color: rgba(255, 255, 255, 0.52);
+    border: 0;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.3);
+  }
+  html[data-archetype="glass"] .md-prose td {
+    border: 0;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+  }
+
+  /* 11. Notebook (手账方格本): warm stationery table, highlighter header & taped note code card */
+  html[data-archetype="notebook"] .md-prose .ml-table-wrap,
+  html[data-archetype="notebook"] .md-prose .ml-code-card,
+  html[data-archetype="notebook"] .md-prose blockquote {
+    border: 1.5px dashed var(--border-strong);
+    border-radius: 10px;
+    box-shadow: 3px 3px 0 rgba(120, 95, 65, 0.12);
+  }
+  html[data-archetype="notebook"] .md-prose th {
+    background-color: rgba(253, 230, 138, 0.45);
+    border-bottom: 1.5px dashed var(--border-strong);
+    border-left: 0;
+    border-right: 0;
+    border-top: 0;
+  }
+  html[data-archetype="notebook"] .md-prose td {
+    border: 0;
+    border-bottom: 1px dashed var(--border-hairline);
+  }
+  html[data-archetype="notebook"] .md-prose .ml-code-lang {
+    top: 7px;
+    left: 12px;
+    padding: 1px 7px;
+    background-color: rgba(253, 230, 138, 0.65);
+    color: #5c4630;
+    border-radius: 3px;
+    font-weight: 700;
+  }
+  html[data-archetype="notebook"] .md-prose .ml-code-card pre {
+    padding-top: 2.35rem !important;
+  }
+
+  /* 12. Blueprint (工程蓝图): technical cyanotype engineering schedule & spec plates */
+  html[data-archetype="blueprint"] .md-prose .ml-table-wrap,
+  html[data-archetype="blueprint"] .md-prose .ml-code-card,
+  html[data-archetype="blueprint"] .md-prose blockquote,
+  html[data-archetype="blueprint"] .md-prose .ml-callout {
+    border-radius: 0;
+    border: 1.5px solid rgba(224, 242, 254, 0.72);
+    outline: 1px solid rgba(56, 189, 248, 0.25);
+    outline-offset: 3px;
+  }
+  html[data-archetype="blueprint"] .md-prose th {
+    background-color: rgba(56, 189, 248, 0.2);
+    color: #f0f9ff;
+    border: 1px solid rgba(224, 242, 254, 0.5);
+    font-family: "JetBrains Mono", monospace;
+    font-size: 0.8rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  html[data-archetype="blueprint"] .md-prose td {
+    border: 1px dashed rgba(224, 242, 254, 0.35);
+    font-family: "JetBrains Mono", monospace;
+    font-size: 0.86rem;
+  }
+  html[data-archetype="blueprint"] .md-prose .ml-code-lang {
+    top: 6px;
+    left: 10px;
+    color: #7dd3fc;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+  }
+  html[data-archetype="blueprint"] .md-prose .ml-code-lang::before {
+    content: "SPEC // ";
+  }
+  html[data-archetype="blueprint"] .md-prose code:not(pre code) {
+    border-radius: 0;
+    border: 1px dashed rgba(224, 242, 254, 0.55);
+  }
+
+  /* 13. Editorial (古籍线装 / 复古头版 / 老式打字机): classical double-frame book & broadsheet rules */
+  html[data-archetype="editorial"] .md-prose .ml-table-wrap {
+    border-radius: 0;
+    border-left: 0;
+    border-right: 0;
+    border-top: 2.5px solid var(--border-strong);
+    border-bottom: 2.5px solid var(--border-strong);
+    background-color: transparent;
+  }
+  html[data-archetype="editorial"] .md-prose th {
+    background-color: transparent;
+    border: 0;
+    border-bottom: 1.5px solid var(--border-strong);
+    font-weight: 700;
+    letter-spacing: 0.03em;
+  }
+  html[data-archetype="editorial"] .md-prose td {
+    border: 0;
+    border-bottom: 1px solid var(--border-hairline);
+  }
+  html[data-archetype="editorial"] .md-prose .ml-code-card {
+    border-radius: 0;
+    border: 1px solid var(--border-strong);
+    border-left: 3px solid var(--accent);
+  }
+  html[data-archetype="editorial"] .md-prose blockquote {
+    border-radius: 0;
+    border: 0;
+    border-left: 3px solid var(--accent);
+    background-color: var(--bg-subtle);
+  }
+  /* Classical Chinese thread-bound book (古籍线装): traditional 双栏线框 (double-line woodblock border) */
+  html[data-theme="scroll"] .md-prose .ml-table-wrap,
+  html[data-theme="scroll"] .md-prose .ml-code-card {
+    border: 2px solid #8a3122;
+    outline: 1px solid rgba(168, 44, 28, 0.45);
+    outline-offset: 2px;
+    background-color: rgba(246, 239, 226, 0.72);
+  }
+  html[data-theme="scroll"] .md-prose th {
+    background-color: rgba(168, 44, 28, 0.09);
+    color: #8a2315;
+    border-bottom: 1.5px solid #a82c1c;
+  }
+  html[data-theme="scroll"] .md-prose td {
+    border-bottom: 1px solid rgba(138, 49, 34, 0.2);
+  }
+  html[data-theme="scroll"] .md-prose .ml-code-lang {
+    top: 6px;
+    left: 10px;
+    color: #a82c1c;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+  }
+  html[data-theme="scroll"] .md-prose h1 {
+    border-bottom: 2px double #a82c1c;
   }
 }
 

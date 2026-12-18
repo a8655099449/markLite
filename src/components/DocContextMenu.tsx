@@ -13,7 +13,7 @@ import {
   Save,
   Trash2,
   X,
-} from 'lucide-react';
+} from './ThemedIcons';
 import type { DocKind } from '../types/editor';
 
 export interface DocContextMenuTarget {

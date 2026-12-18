@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CaseSensitive, FolderOpen, Replace, Search, X } from 'lucide-react';
+import { CaseSensitive, FolderOpen, Replace, Search, X } from './ThemedIcons';
 import type { MarkdownDocument } from '../types/editor';
 import { getDocumentKind } from '../utils/docType';
 import {

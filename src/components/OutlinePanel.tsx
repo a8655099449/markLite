@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link2, ListTree, X } from 'lucide-react';
+import { Link2, ListTree, X } from './ThemedIcons';
 import type { BacklinkReference } from '../utils/knowledgeBundle';
 
 export interface OutlineNodeItem {

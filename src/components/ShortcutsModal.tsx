@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Keyboard, X } from 'lucide-react';
+import { Keyboard, X } from './ThemedIcons';
 
 interface ShortcutsModalProps {
   open: boolean;

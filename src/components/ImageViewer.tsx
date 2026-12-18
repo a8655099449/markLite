@@ -21,7 +21,7 @@ import {
   X,
   ZoomIn,
   ZoomOut,
-} from 'lucide-react';
+} from './ThemedIcons';
 import { loadImageBytesForDoc, saveImageBytesForDoc } from '../utils/docBinaryStore';
 import { getMimeTypeFromImageName } from '../utils/docType';
 import {

@@ -13,7 +13,7 @@ import {
   Quote,
   SeparatorHorizontal,
   Table,
-} from 'lucide-react';
+} from './ThemedIcons';
 import type { FormatActionType } from '../types/editor';
 import type { SlashCommandItem } from '../utils/multiCursor';
 
