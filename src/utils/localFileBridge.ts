@@ -17,6 +17,15 @@ interface TauriInvokeGlobal {
       handler: (event: { payload: T }) => void
     ) => Promise<() => void>;
   };
+  window?: {
+    getCurrentWindow?: () => {
+      minimize: () => Promise<void>;
+      toggleMaximize: () => Promise<void>;
+      close: () => Promise<void>;
+      isMaximized?: () => Promise<boolean>;
+      onResized?: (cb: () => void) => Promise<() => void>;
+    };
+  };
   invoke?: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 }
 
@@ -648,5 +657,64 @@ export function subscribeNativeUpdateState<T>(
     if (unlistenFn) {
       unlistenFn();
     }
+  };
+}
+
+export async function minimizeNativeWindow(): Promise<void> {
+  const win = (window as unknown as { __TAURI__?: TauriInvokeGlobal })?.__TAURI__?.window?.getCurrentWindow?.();
+  await win?.minimize?.();
+}
+
+export async function toggleMaximizeNativeWindow(): Promise<boolean> {
+  const win = (window as unknown as { __TAURI__?: TauriInvokeGlobal })?.__TAURI__?.window?.getCurrentWindow?.();
+  if (!win) return false;
+  await win.toggleMaximize?.();
+  if (typeof win.isMaximized === 'function') {
+    try {
+      return await win.isMaximized();
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export async function closeNativeWindow(): Promise<void> {
+  const win = (window as unknown as { __TAURI__?: TauriInvokeGlobal })?.__TAURI__?.window?.getCurrentWindow?.();
+  await win?.close?.();
+}
+
+export function subscribeNativeWindowMaximized(
+  onChanged: (maximized: boolean) => void
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const win = (window as unknown as { __TAURI__?: TauriInvokeGlobal })?.__TAURI__?.window?.getCurrentWindow?.();
+  if (!win) return () => {};
+
+  let disposed = false;
+  let unlisten: (() => void) | null = null;
+
+  const sync = () => {
+    if (typeof win.isMaximized !== 'function') return;
+    win.isMaximized()
+      .then((val) => {
+        if (!disposed) onChanged(Boolean(val));
+      })
+      .catch(() => {});
+  };
+
+  sync();
+  if (typeof win.onResized === 'function') {
+    win.onResized(sync)
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+  }
+
+  return () => {
+    disposed = true;
+    if (unlisten) unlisten();
   };
 }

@@ -1,6 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { FileText, ImagePlus, Plus, X } from 'lucide-react';
+import { Copy, FileText, Minus, Plus, Square, X } from 'lucide-react';
 import type { EditorMode, MarkdownDocument } from '../types/editor';
+import {
+  closeNativeWindow,
+  isTauriNativeClient,
+  minimizeNativeWindow,
+  subscribeNativeWindowMaximized,
+  toggleMaximizeNativeWindow,
+} from '../utils/localFileBridge';
 
 interface TopHeaderProps {
   documents: MarkdownDocument[];
@@ -11,7 +18,6 @@ interface TopHeaderProps {
   onTitleChange: (id: string, nextTitle: string) => void;
   mode: EditorMode;
   onModeChange: (nextMode: EditorMode) => void;
-  onUploadImages: (files: File[]) => void;
 }
 
 export const TopHeader: React.FC<TopHeaderProps> = ({
@@ -23,12 +29,17 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onTitleChange,
   mode,
   onModeChange,
-  onUploadImages,
 }) => {
-  const imageInputRef = useRef<HTMLInputElement>(null);
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
+  const [isMaximized, setIsMaximized] = useState(false);
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const isNativeDesktop = isTauriNativeClient();
+
+  useEffect(() => {
+    if (!isNativeDesktop) return;
+    return subscribeNativeWindowMaximized(setIsMaximized);
+  }, [isNativeDesktop]);
 
   useEffect(() => {
     if (editingTabId) {
@@ -45,11 +56,20 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
     setEditingTabId(null);
   };
 
+  const handleToggleMaximize = () => {
+    if (!isNativeDesktop) return;
+    void toggleMaximizeNativeWindow().then(setIsMaximized);
+  };
+
   return (
-    <header className="h-11 px-2.5 border-b border-hairline bg-canvas flex items-center justify-between gap-2 select-none shrink-0">
-      {/* Left: Multi-Document Tabs */}
-      <div className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto py-1">
-        <div role="tablist" aria-label="已打开文档标签页" className="flex items-center gap-1 min-w-0">
+    <header className="h-11 pl-2.5 pr-0 border-b border-hairline bg-canvas flex items-center justify-between gap-2 select-none shrink-0">
+      {/* Left: Multi-Document Tabs + Draggable Window Region */}
+      <div className="flex-1 min-w-0 h-full flex items-center gap-1">
+        <div
+          role="tablist"
+          aria-label="已打开文档标签页"
+          className="flex items-center gap-1 min-w-0 overflow-x-auto py-1"
+        >
           {documents.map((doc) => {
             const isActive = doc.id === activeDocId;
             const isEditing = editingTabId === doc.id;
@@ -60,7 +80,11 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 key={doc.id}
                 role="tab"
                 aria-selected={isActive}
-                title={doc.filePath ? `${displayTitle} (${doc.filePath})` : `${displayTitle}（双击可重命名）`}
+                title={
+                  doc.filePath
+                    ? `${displayTitle} (${doc.filePath})`
+                    : `${displayTitle}（双击可重命名）`
+                }
                 onClick={() => {
                   if (!isActive) onSelectDoc(doc.id);
                 }}
@@ -158,14 +182,24 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         >
           <Plus className="w-3.5 h-3.5" aria-hidden="true" />
         </button>
+
+        {/* Empty Flexible Drag Region for Custom Window Header */}
+        <div
+          data-tauri-drag-region
+          onDoubleClick={handleToggleMaximize}
+          className="flex-1 h-full min-w-[20px]"
+          aria-hidden="true"
+        />
       </div>
 
-      {/* Right: 3 Core Modes + Image Upload (Export hidden, Settings moved to bottom-left) */}
-      <div className="flex items-center gap-2 shrink-0">
+      {/* Right: 3 Core Modes + Native Custom Window Controls */}
+      <div className="flex items-center h-full shrink-0">
         <div
           role="tablist"
           aria-label="编辑模式"
-          className="flex items-center gap-0.5 p-0.5 rounded-lg bg-subtle border border-hairline shrink-0"
+          className={`flex items-center gap-0.5 p-0.5 rounded-lg bg-subtle border border-hairline shrink-0 ${
+            isNativeDesktop ? 'mr-1.5' : 'mr-2.5'
+          }`}
         >
           {(
             [
@@ -194,32 +228,43 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           })}
         </div>
 
-        <button
-          type="button"
-          onClick={() => imageInputRef.current?.click()}
-          aria-label="插入图片"
-          title="插入图片（亦支持粘贴或拖拽图片到画布）"
-          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded-md border border-hairline text-ink-secondary hover:text-ink hover:bg-subtle transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
-        >
-          <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
-          <span className="hidden sm:inline">图片</span>
-        </button>
+        {isNativeDesktop && (
+          <div className="flex items-center h-full border-l border-hairline/70">
+            <button
+              type="button"
+              onClick={() => void minimizeNativeWindow()}
+              aria-label="最小化窗口"
+              title="最小化"
+              className="w-10 h-full flex items-center justify-center text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+            >
+              <Minus className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
 
-        <input
-          ref={imageInputRef}
-          type="file"
-          accept="image/png,image/jpeg,image/webp,image/gif"
-          multiple
-          aria-label="选择本地图片上传"
-          className="hidden"
-          onChange={(e) => {
-            const list = e.target.files ? Array.from(e.target.files) : [];
-            if (list.length > 0) {
-              onUploadImages(list);
-              e.target.value = '';
-            }
-          }}
-        />
+            <button
+              type="button"
+              onClick={handleToggleMaximize}
+              aria-label={isMaximized ? '还原窗口' : '最大化窗口'}
+              title={isMaximized ? '还原' : '最大化'}
+              className="w-10 h-full flex items-center justify-center text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+            >
+              {isMaximized ? (
+                <Copy className="w-3 h-3" aria-hidden="true" />
+              ) : (
+                <Square className="w-3 h-3" aria-hidden="true" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void closeNativeWindow()}
+              aria-label="关闭窗口"
+              title="关闭"
+              className="w-10 h-full flex items-center justify-center text-ink-muted hover:bg-red-500 hover:text-white transition-colors cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
       </div>
     </header>
   );

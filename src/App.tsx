@@ -764,11 +764,7 @@ export default function App() {
       <LeftRail
         sidebarOpen={sidebarOpen}
         onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
-        onCreateNewFile={handleCreateDoc}
-        onOpenLocalFile={handleOpenLocalFile}
-        onSaveCurrentFile={() => handleSaveDoc(activeDoc.id, false)}
         onOpenSettings={() => setSettingsOpen(true)}
-        isDirty={Boolean(activeDoc.isDirty)}
         hasUpdateAvailable={
           updateController.updateResult?.status === 'update-available'
         }
@@ -785,7 +781,6 @@ export default function App() {
           onTitleChange={updateDocTitle}
           mode={mode}
           onModeChange={setMode}
-          onUploadImages={handleUploadImages}
         />
 
         <div className="flex-1 flex min-h-0 relative">
