@@ -15,6 +15,8 @@ export interface EditorSettings {
   canvasWidth: CanvasWidthMode;
   showWordCount: boolean;
   typewriterScroll?: boolean;
+  showLineNumbers?: boolean;
+  enableRichDiagrams?: boolean;
   saveMode?: SaveMode;
   defaultDocDir?: string;
   preferredEngine: EngineChannel;
@@ -44,6 +46,7 @@ export interface MarkdownDocument {
   updatedAt: number;
   filePath?: string;
   isDirty?: boolean;
+  isPinned?: boolean;
 }
 
 export interface HeadingItem {
@@ -60,6 +63,8 @@ export type InlineToken =
   | { type: 'strike'; children: InlineToken[] }
   | { type: 'highlight'; children: InlineToken[] }
   | { type: 'code'; value: string }
+  | { type: 'math'; value: string }
+  | { type: 'footnoteRef'; id: string }
   | { type: 'link'; label: InlineToken[]; href: string }
   | { type: 'image'; alt: string; src: string };
 
@@ -79,6 +84,8 @@ export interface ListItemNode {
 }
 
 export type TableAlign = 'left' | 'center' | 'right';
+
+export type CalloutVariant = 'note' | 'tip' | 'important' | 'warning' | 'caution';
 
 export interface FrontmatterEntry {
   key: string;
@@ -111,6 +118,43 @@ export type ParsedBlock =
       language: string;
       code: string;
       codeTokens: CodeToken[];
+      raw: string;
+      startLine: number;
+      endLine: number;
+    }
+  | {
+      id: string;
+      type: 'callout';
+      variant: CalloutVariant;
+      title: string;
+      paragraphs: InlineToken[][];
+      raw: string;
+      startLine: number;
+      endLine: number;
+    }
+  | {
+      id: string;
+      type: 'details';
+      summary: string;
+      body: string;
+      paragraphs: InlineToken[][];
+      raw: string;
+      startLine: number;
+      endLine: number;
+    }
+  | {
+      id: string;
+      type: 'math';
+      formula: string;
+      raw: string;
+      startLine: number;
+      endLine: number;
+    }
+  | {
+      id: string;
+      type: 'footnoteDef';
+      footnoteId: string;
+      tokens: InlineToken[];
       raw: string;
       startLine: number;
       endLine: number;

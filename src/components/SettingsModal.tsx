@@ -303,6 +303,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 />
                 <span>打字机居中滚动</span>
               </label>
+
+              <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.showLineNumbers)}
+                  onChange={(e) =>
+                    onUpdateSettings({ showLineNumbers: e.target.checked })
+                  }
+                  className="w-3.5 h-3.5 rounded accent-accent cursor-pointer"
+                />
+                <span>源码显示行号与当前行高亮</span>
+              </label>
+
+              <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={settings.enableRichDiagrams !== false}
+                  onChange={(e) =>
+                    onUpdateSettings({ enableRichDiagrams: e.target.checked })
+                  }
+                  className="w-3.5 h-3.5 rounded accent-accent cursor-pointer"
+                />
+                <span>离线数学公式与 Mermaid 图表</span>
+              </label>
             </div>
           </section>
 

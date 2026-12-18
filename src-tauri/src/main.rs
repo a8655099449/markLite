@@ -34,6 +34,86 @@ struct LocalFilePayload {
     content: String,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceTreeItem {
+    name: String,
+    relative_path: String,
+    is_dir: bool,
+    full_path: Option<String>,
+    children: Option<Vec<WorkspaceTreeItem>>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceDirResult {
+    folder_name: String,
+    root_path: String,
+    entries: Vec<WorkspaceTreeItem>,
+}
+
+fn clean_display_path(path: &Path) -> String {
+    let raw = path.to_string_lossy().into_owned();
+    raw.strip_prefix(r"\\?\")
+        .map(|s| s.to_string())
+        .unwrap_or(raw)
+}
+
+fn scan_workspace_dir(dir: &Path, prefix: &str, depth: usize) -> Vec<WorkspaceTreeItem> {
+    if depth > 4 {
+        return Vec::new();
+    }
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<WorkspaceTreeItem> = Vec::new();
+    let mut files: Vec<WorkspaceTreeItem> = Vec::new();
+
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let rel = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if path.is_dir() {
+            if matches!(
+                name.as_str(),
+                "node_modules" | "dist" | "build" | "target"
+            ) {
+                continue;
+            }
+            let children = scan_workspace_dir(&path, &rel, depth + 1);
+            if !children.is_empty() {
+                dirs.push(WorkspaceTreeItem {
+                    name,
+                    relative_path: rel,
+                    is_dir: true,
+                    full_path: None,
+                    children: Some(children),
+                });
+            }
+        } else if is_supported_markdown_path(&path) {
+            files.push(WorkspaceTreeItem {
+                name,
+                relative_path: rel,
+                is_dir: false,
+                full_path: Some(clean_display_path(&path)),
+                children: None,
+            });
+        }
+    }
+
+    dirs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    files.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    dirs.extend(files);
+    dirs
+}
+
 struct PendingOpenFiles(Mutex<Vec<LocalFilePayload>>);
 
 fn is_supported_markdown_path(path: &Path) -> bool {
@@ -384,6 +464,128 @@ async fn pick_image_directory(
         };
         let path = folder.into_path().map_err(|e| e.to_string())?;
         Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn pick_workspace_markdown_dir(
+    app: tauri::AppHandle,
+) -> Result<Option<WorkspaceDirResult>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut builder = app.dialog().file().set_title("打开 Markdown 文件夹工作区");
+        if let Ok(doc_dir) = app.path().document_dir() {
+            if doc_dir.is_dir() {
+                builder = builder.set_directory(doc_dir);
+            }
+        }
+        let Some(folder) = builder.blocking_pick_folder() else {
+            return Ok(None);
+        };
+        let path = folder.into_path().map_err(|e| e.to_string())?;
+        let folder_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("工作区")
+            .to_string();
+        let entries = scan_workspace_dir(&path, "", 0);
+        let root_path = clean_display_path(&path);
+        Ok(Some(WorkspaceDirResult {
+            folder_name,
+            root_path,
+            entries,
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn refresh_workspace_markdown_dir(dir_path: String) -> Result<WorkspaceDirResult, String> {
+    let path = PathBuf::from(dir_path.trim());
+    if !path.is_dir() {
+        return Err("文件夹不存在或已移动".to_string());
+    }
+    let folder_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("工作区")
+        .to_string();
+    let entries = scan_workspace_dir(&path, "", 0);
+    Ok(WorkspaceDirResult {
+        folder_name,
+        root_path: clean_display_path(&path),
+        entries,
+    })
+}
+
+#[tauri::command]
+fn create_local_markdown_file(
+    dir_path: String,
+    file_name: String,
+    content: String,
+) -> Result<LocalFilePayload, String> {
+    let dir = PathBuf::from(dir_path.trim());
+    if !dir.is_dir() {
+        return Err("目标文件夹不存在".to_string());
+    }
+    let mut safe_name = sanitize_file_name(&file_name, "新文稿.md");
+    let lower = safe_name.to_ascii_lowercase();
+    if !lower.ends_with(".md") && !lower.ends_with(".markdown") && !lower.ends_with(".txt") {
+        safe_name.push_str(".md");
+    }
+    let target = dir.join(&safe_name);
+    if target.exists() {
+        return Err(format!("文件「{safe_name}」已存在"));
+    }
+    fs::write(&target, content.as_bytes()).map_err(|e| format!("创建文件失败: {e}"))?;
+    let name = target
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("无标题")
+        .to_string();
+    Ok(LocalFilePayload {
+        path: clean_display_path(&target),
+        name,
+        content,
+    })
+}
+
+#[tauri::command]
+async fn pick_save_html_file(
+    app: tauri::AppHandle,
+    default_name: String,
+    content: String,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut safe_name = sanitize_file_name(&default_name, "新文稿.html");
+        let lower = safe_name.to_ascii_lowercase();
+        if !lower.ends_with(".html") && !lower.ends_with(".htm") {
+            safe_name.push_str(".html");
+        }
+        let mut builder = app
+            .dialog()
+            .file()
+            .set_title("导出独立 HTML 网页文档")
+            .set_file_name(&safe_name)
+            .add_filter("HTML 网页文档", &["html", "htm"]);
+        if let Ok(doc_dir) = app.path().document_dir() {
+            if doc_dir.is_dir() {
+                builder = builder.set_directory(doc_dir);
+            }
+        }
+        let Some(picked) = builder.blocking_save_file() else {
+            return Ok(None);
+        };
+        let path = picked.into_path().map_err(|e| e.to_string())?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+        }
+        fs::write(&path, content.as_bytes()).map_err(|e| format!("导出 HTML 失败: {e}"))?;
+        Ok(Some(clean_display_path(&path)))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1382,6 +1584,10 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             pick_open_markdown_file,
             pick_save_markdown_file,
+            pick_workspace_markdown_dir,
+            refresh_workspace_markdown_dir,
+            create_local_markdown_file,
+            pick_save_html_file,
             write_local_text_file,
             read_local_text_file,
             pick_image_directory,

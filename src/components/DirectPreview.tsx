@@ -1,4 +1,5 @@
 import React, {
+  useCallback,
   useEffect,
   useImperativeHandle,
   useMemo,
@@ -6,16 +7,24 @@ import React, {
   useState,
 } from 'react';
 import {
+  AlertCircle,
+  AlertTriangle,
   Check,
   ChevronDown,
   ChevronRight,
+  Code2,
   Copy,
   ImageOff,
+  Info,
+  Lightbulb,
   Maximize2,
+  OctagonAlert,
+  Pencil,
   Plus,
   X,
 } from 'lucide-react';
 import type {
+  CalloutVariant,
   CanvasWidthMode,
   InlineToken,
   ParsedBlock,
@@ -26,19 +35,27 @@ import {
   appendTableRow,
   applyFormatAction,
   buildListTree,
+  handleSmartEnter,
+  indentLines,
   insertImageMarkdown,
   isRelativeMarkdownHref,
+  navigateTableCell,
   parseMarkdownBlocks,
   replaceBlockLines,
   resolveImageSrc,
   toggleTaskAtLine,
   type ListTreeGroup,
+  type TextEditResult,
 } from '../utils/markdown';
 import {
   detectSlashTrigger,
   filterSlashCommands,
+  handlePairBackspace,
+  handlePairKey,
   type SlashCommandItem,
 } from '../utils/multiCursor';
+import { parseLatexToMathAst, type MathAstNode } from '../utils/mathRender';
+import { parseMermaidLight } from '../utils/mermaidLight';
 import { SlashMenuPopup } from './SlashMenuPopup';
 
 export interface PastedImageMarkdownItem {
@@ -63,6 +80,7 @@ interface DirectPreviewProps {
   interactive: boolean;
   proseFontClass: string;
   canvasWidth?: CanvasWidthMode;
+  enableRichDiagrams?: boolean;
   isSplitPane?: boolean;
   scrollRatio?: number;
   searchQuery?: string;
@@ -191,6 +209,7 @@ const InlineTokensView: React.FC<{
   tokens: InlineToken[];
   imageAssets?: Record<string, string>;
   docFilePath?: string;
+  enableRichDiagrams?: boolean;
   searchQuery?: string;
   searchCaseSensitive?: boolean;
   isActiveSearchBlock?: boolean;
@@ -200,6 +219,7 @@ const InlineTokensView: React.FC<{
   tokens,
   imageAssets,
   docFilePath,
+  enableRichDiagrams = true,
   searchQuery,
   searchCaseSensitive,
   isActiveSearchBlock,
@@ -231,6 +251,31 @@ const InlineTokensView: React.FC<{
                 />
               </code>
             );
+          case 'math':
+            return enableRichDiagrams ? (
+              <MathFormulaView key={idx} formula={tok.value} display={false} />
+            ) : (
+              <code key={idx}>${tok.value}$</code>
+            );
+          case 'footnoteRef':
+            return (
+              <sup key={idx} className="ml-0.5">
+                <a
+                  href={`#fn-${tok.id}`}
+                  id={`fnref-${tok.id}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    document
+                      .getElementById(`fn-${tok.id}`)
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  }}
+                  className="text-accent hover:underline font-medium no-underline"
+                >
+                  [{tok.id}]
+                </a>
+              </sup>
+            );
           case 'bold':
             return (
               <strong key={idx}>
@@ -238,6 +283,7 @@ const InlineTokensView: React.FC<{
                   tokens={tok.children}
                   imageAssets={imageAssets}
                   docFilePath={docFilePath}
+                  enableRichDiagrams={enableRichDiagrams}
                   searchQuery={searchQuery}
                   searchCaseSensitive={searchCaseSensitive}
                   isActiveSearchBlock={isActiveSearchBlock}
@@ -253,6 +299,7 @@ const InlineTokensView: React.FC<{
                   tokens={tok.children}
                   imageAssets={imageAssets}
                   docFilePath={docFilePath}
+                  enableRichDiagrams={enableRichDiagrams}
                   searchQuery={searchQuery}
                   searchCaseSensitive={searchCaseSensitive}
                   isActiveSearchBlock={isActiveSearchBlock}
@@ -268,6 +315,7 @@ const InlineTokensView: React.FC<{
                   tokens={tok.children}
                   imageAssets={imageAssets}
                   docFilePath={docFilePath}
+                  enableRichDiagrams={enableRichDiagrams}
                   searchQuery={searchQuery}
                   searchCaseSensitive={searchCaseSensitive}
                   isActiveSearchBlock={isActiveSearchBlock}
@@ -283,6 +331,7 @@ const InlineTokensView: React.FC<{
                   tokens={tok.children}
                   imageAssets={imageAssets}
                   docFilePath={docFilePath}
+                  enableRichDiagrams={enableRichDiagrams}
                   searchQuery={searchQuery}
                   searchCaseSensitive={searchCaseSensitive}
                   isActiveSearchBlock={isActiveSearchBlock}
@@ -334,6 +383,7 @@ const InlineTokensView: React.FC<{
                   tokens={tok.label}
                   imageAssets={imageAssets}
                   docFilePath={docFilePath}
+                  enableRichDiagrams={enableRichDiagrams}
                   searchQuery={searchQuery}
                   searchCaseSensitive={searchCaseSensitive}
                   isActiveSearchBlock={isActiveSearchBlock}
@@ -360,11 +410,127 @@ const InlineTokensView: React.FC<{
   );
 };
 
+const MathNodeView: React.FC<{ node: MathAstNode }> = ({ node }) => {
+  switch (node.kind) {
+    case 'mi':
+    case 'mn':
+    case 'mo':
+    case 'mtext':
+      return React.createElement(node.kind, null, node.text);
+    case 'mrow':
+      return React.createElement(
+        'mrow',
+        null,
+        ...node.children.map((ch, idx) =>
+          React.createElement(MathNodeView, { key: idx, node: ch })
+        )
+      );
+    case 'mfrac':
+      return React.createElement(
+        'mfrac',
+        null,
+        React.createElement(MathNodeView, { node: node.num }),
+        React.createElement(MathNodeView, { node: node.den })
+      );
+    case 'msqrt':
+      return React.createElement(
+        'msqrt',
+        null,
+        React.createElement(MathNodeView, { node: node.inner })
+      );
+    case 'msup':
+      return React.createElement(
+        'msup',
+        null,
+        React.createElement(MathNodeView, { node: node.base }),
+        React.createElement(MathNodeView, { node: node.sup })
+      );
+    case 'msub':
+      return React.createElement(
+        'msub',
+        null,
+        React.createElement(MathNodeView, { node: node.base }),
+        React.createElement(MathNodeView, { node: node.sub })
+      );
+    case 'msubsup':
+      return React.createElement(
+        'msubsup',
+        null,
+        React.createElement(MathNodeView, { node: node.base }),
+        React.createElement(MathNodeView, { node: node.sub }),
+        React.createElement(MathNodeView, { node: node.sup })
+      );
+  }
+};
+
+const MathFormulaView: React.FC<{ formula: string; display: boolean }> = ({
+  formula,
+  display,
+}) => {
+  const ast = useMemo(() => parseLatexToMathAst(formula), [formula]);
+  const mathEl = React.createElement(
+    'math',
+    {
+      display: display ? 'block' : 'inline',
+      className: display ? 'text-[16px] leading-relaxed' : 'text-[1.02em]',
+    },
+    React.createElement(MathNodeView, { node: ast })
+  );
+  if (!display) {
+    return (
+      <span className="inline-block align-middle mx-0.5 px-1 rounded bg-subtle/40 text-ink">
+        {mathEl}
+      </span>
+    );
+  }
+  return (
+    <div className="my-4 py-3 px-4 rounded-xl border border-hairline bg-subtle/30 overflow-x-auto flex justify-center text-ink">
+      {mathEl}
+    </div>
+  );
+};
+
+const CALLOUT_STYLES: Record<
+  CalloutVariant,
+  { borderBg: string; titleCls: string; Icon: React.FC<{ className?: string }> }
+> = {
+  note: {
+    borderBg: 'border-blue-500/35 bg-blue-500/[0.06]',
+    titleCls: 'text-blue-600 dark:text-blue-400',
+    Icon: Info,
+  },
+  tip: {
+    borderBg: 'border-emerald-500/35 bg-emerald-500/[0.06]',
+    titleCls: 'text-emerald-600 dark:text-emerald-400',
+    Icon: Lightbulb,
+  },
+  important: {
+    borderBg: 'border-violet-500/35 bg-violet-500/[0.06]',
+    titleCls: 'text-violet-600 dark:text-violet-400',
+    Icon: AlertCircle,
+  },
+  warning: {
+    borderBg: 'border-amber-500/35 bg-amber-500/[0.06]',
+    titleCls: 'text-amber-600 dark:text-amber-400',
+    Icon: AlertTriangle,
+  },
+  caution: {
+    borderBg: 'border-rose-500/35 bg-rose-500/[0.06]',
+    titleCls: 'text-rose-600 dark:text-rose-400',
+    Icon: OctagonAlert,
+  },
+};
+
 const NestedListGroups: React.FC<{
   groups: ListTreeGroup[];
   onToggleTask: (lineIndex: number) => void;
+  interactive?: boolean;
+  editingLineIndex?: number | null;
+  onStartEditLine?: (lineIndex: number) => void;
+  renderInlineLineEditor?: (lineIndex: number) => React.ReactNode;
   imageAssets?: Record<string, string>;
   docFilePath?: string;
+  enableRichDiagrams?: boolean;
   searchQuery?: string;
   searchCaseSensitive?: boolean;
   isActiveSearchBlock?: boolean;
@@ -374,8 +540,13 @@ const NestedListGroups: React.FC<{
 }> = ({
   groups,
   onToggleTask,
+  interactive = false,
+  editingLineIndex = null,
+  onStartEditLine,
+  renderInlineLineEditor,
   imageAssets,
   docFilePath,
+  enableRichDiagrams = true,
   searchQuery,
   searchCaseSensitive,
   isActiveSearchBlock,
@@ -394,13 +565,20 @@ const NestedListGroups: React.FC<{
           >
             {group.nodes.map((node) => {
               const item = node.item;
+              const isEditingThisLine =
+                interactive && editingLineIndex === item.lineIndex && renderInlineLineEditor;
               const childView =
                 node.children.length > 0 ? (
                   <NestedListGroups
                     groups={node.children}
                     onToggleTask={onToggleTask}
+                    interactive={interactive}
+                    editingLineIndex={editingLineIndex}
+                    onStartEditLine={onStartEditLine}
+                    renderInlineLineEditor={renderInlineLineEditor}
                     imageAssets={imageAssets}
                     docFilePath={docFilePath}
+                    enableRichDiagrams={enableRichDiagrams}
                     searchQuery={searchQuery}
                     searchCaseSensitive={searchCaseSensitive}
                     isActiveSearchBlock={isActiveSearchBlock}
@@ -409,6 +587,23 @@ const NestedListGroups: React.FC<{
                     nested={true}
                   />
                 ) : null;
+
+              if (isEditingThisLine) {
+                return (
+                  <li key={item.lineIndex} className="list-none -mx-2 px-2 py-0.5">
+                    {renderInlineLineEditor(item.lineIndex)}
+                    {childView}
+                  </li>
+                );
+              }
+
+              const handleLineClick = (e: React.MouseEvent) => {
+                if (!interactive || !onStartEditLine) return;
+                const selection = window.getSelection();
+                if (selection && selection.toString().length > 0) return;
+                e.stopPropagation();
+                onStartEditLine(item.lineIndex);
+              };
 
               if (item.isTask) {
                 return (
@@ -423,14 +618,16 @@ const NestedListGroups: React.FC<{
                     />
                     <div className="min-w-0 flex-1">
                       <span
-                        className={
+                        onClick={handleLineClick}
+                        className={`${
                           item.checked ? 'line-through text-ink-muted' : 'text-ink'
-                        }
+                        } ${interactive ? 'cursor-text rounded hover:bg-subtle/60 px-0.5 -mx-0.5' : ''}`}
                       >
                         <InlineTokensView
                           tokens={item.tokens}
                           imageAssets={imageAssets}
                           docFilePath={docFilePath}
+                          enableRichDiagrams={enableRichDiagrams}
                           searchQuery={searchQuery}
                           searchCaseSensitive={searchCaseSensitive}
                           isActiveSearchBlock={isActiveSearchBlock}
@@ -446,16 +643,24 @@ const NestedListGroups: React.FC<{
 
               return (
                 <li key={item.lineIndex}>
-                  <InlineTokensView
-                    tokens={item.tokens}
-                    imageAssets={imageAssets}
-                    docFilePath={docFilePath}
-                    searchQuery={searchQuery}
-                    searchCaseSensitive={searchCaseSensitive}
-                    isActiveSearchBlock={isActiveSearchBlock}
-                    onZoomImage={onZoomImage}
-                    onOpenRelativeDoc={onOpenRelativeDoc}
-                  />
+                  <span
+                    onClick={handleLineClick}
+                    className={
+                      interactive ? 'cursor-text rounded hover:bg-subtle/60 px-0.5 -mx-0.5' : undefined
+                    }
+                  >
+                    <InlineTokensView
+                      tokens={item.tokens}
+                      imageAssets={imageAssets}
+                      docFilePath={docFilePath}
+                      enableRichDiagrams={enableRichDiagrams}
+                      searchQuery={searchQuery}
+                      searchCaseSensitive={searchCaseSensitive}
+                      isActiveSearchBlock={isActiveSearchBlock}
+                      onZoomImage={onZoomImage}
+                      onOpenRelativeDoc={onOpenRelativeDoc}
+                    />
+                  </span>
                   {childView}
                 </li>
               );
@@ -606,6 +811,711 @@ const CodeBlockCard: React.FC<{
   );
 };
 
+const MermaidDiagramCard: React.FC<{
+  block: Extract<ParsedBlock, { type: 'code' }>;
+  searchQuery?: string;
+  searchCaseSensitive?: boolean;
+  isActiveSearchBlock?: boolean;
+}> = ({ block, searchQuery, searchCaseSensitive, isActiveSearchBlock }) => {
+  const [showSource, setShowSource] = useState(false);
+  const model = useMemo(() => parseMermaidLight(block.code), [block.code]);
+
+  if (!model || showSource) {
+    return (
+      <div className="relative">
+        {model && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowSource(false);
+            }}
+            className="no-print absolute right-16 top-2 z-10 inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] bg-surface border border-hairline text-ink-secondary hover:text-ink cursor-pointer"
+          >
+            图表预览
+          </button>
+        )}
+        <CodeBlockCard
+          block={block}
+          searchQuery={searchQuery}
+          searchCaseSensitive={searchCaseSensitive}
+          isActiveSearchBlock={isActiveSearchBlock}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="group/mermaid relative my-4 rounded-xl border border-hairline bg-surface/60 p-4 overflow-x-auto">
+      <div className="flex items-center justify-between mb-2">
+        <span className="text-[10px] font-code uppercase tracking-wider text-ink-muted">
+          mermaid · {model.kind === 'flowchart' ? '流程图' : '时序图'}
+        </span>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setShowSource(true);
+          }}
+          className="no-print opacity-70 group-hover/mermaid:opacity-100 inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-hairline bg-surface text-[11px] text-ink-secondary hover:text-ink cursor-pointer"
+        >
+          <Code2 className="w-3 h-3" aria-hidden="true" />
+          <span>源码</span>
+        </button>
+      </div>
+      <svg
+        viewBox={`0 0 ${model.width} ${model.height}`}
+        className="w-full max-w-full h-auto mx-auto block text-ink"
+        style={{ minWidth: Math.min(model.width, 320), maxHeight: 480 }}
+      >
+        <defs>
+          <marker
+            id={`arrow-${block.id}`}
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="6"
+            markerHeight="6"
+            orient="auto-start-reverse"
+          >
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-secondary)" />
+          </marker>
+        </defs>
+
+        {model.kind === 'flowchart' && (
+          <>
+            {model.edges.map((edge, idx) => {
+              const fromNode = model.nodes.find((n) => n.id === edge.from);
+              const toNode = model.nodes.find((n) => n.id === edge.to);
+              if (!fromNode || !toNode) return null;
+              let x1 = fromNode.x + fromNode.width / 2;
+              let y1 = fromNode.y + fromNode.height / 2;
+              let x2 = toNode.x + toNode.width / 2;
+              let y2 = toNode.y + toNode.height / 2;
+              if (model.direction === 'LR') {
+                x1 = fromNode.x + fromNode.width;
+                x2 = toNode.x;
+              } else {
+                y1 = fromNode.y + fromNode.height;
+                y2 = toNode.y;
+              }
+              const mx = (x1 + x2) / 2;
+              const my = (y1 + y2) / 2;
+              return (
+                <g key={`e-${idx}`}>
+                  <line
+                    x1={x1}
+                    y1={y1}
+                    x2={x2}
+                    y2={y2}
+                    stroke="var(--text-secondary)"
+                    strokeWidth={1.4}
+                    strokeDasharray={edge.dashed ? '4 4' : undefined}
+                    markerEnd={`url(#arrow-${block.id})`}
+                  />
+                  {edge.label && (
+                    <g>
+                      <rect
+                        x={mx - Math.min(60, edge.label.length * 6 + 8)}
+                        y={my - 10}
+                        width={Math.min(120, edge.label.length * 12 + 16)}
+                        height={18}
+                        rx={4}
+                        fill="var(--bg-canvas)"
+                      />
+                      <text
+                        x={mx}
+                        y={my + 3}
+                        textAnchor="middle"
+                        fontSize={11}
+                        fill="var(--text-secondary)"
+                      >
+                        {edge.label}
+                      </text>
+                    </g>
+                  )}
+                </g>
+              );
+            })}
+
+            {model.nodes.map((node) => {
+              const cx = node.x + node.width / 2;
+              const cy = node.y + node.height / 2;
+              return (
+                <g key={node.id}>
+                  {node.shape === 'diamond' ? (
+                    <polygon
+                      points={`${cx},${node.y} ${node.x + node.width},${cy} ${cx},${node.y + node.height} ${node.x},${cy}`}
+                      fill="var(--bg-surface)"
+                      stroke="var(--text-secondary)"
+                      strokeWidth={1.4}
+                    />
+                  ) : node.shape === 'circle' ? (
+                    <ellipse
+                      cx={cx}
+                      cy={cy}
+                      rx={node.width / 2}
+                      ry={node.height / 2}
+                      fill="var(--bg-surface)"
+                      stroke="var(--text-secondary)"
+                      strokeWidth={1.4}
+                    />
+                  ) : (
+                    <rect
+                      x={node.x}
+                      y={node.y}
+                      width={node.width}
+                      height={node.height}
+                      rx={node.shape === 'round' ? 18 : 8}
+                      fill="var(--bg-surface)"
+                      stroke="var(--text-secondary)"
+                      strokeWidth={1.4}
+                    />
+                  )}
+                  <text
+                    x={cx}
+                    y={cy + 4}
+                    textAnchor="middle"
+                    fontSize={12.5}
+                    fontWeight={500}
+                    fill="var(--text-primary)"
+                  >
+                    {node.label}
+                  </text>
+                </g>
+              );
+            })}
+          </>
+        )}
+
+        {model.kind === 'sequence' && (
+          <>
+            {model.actors.map((actor) => (
+              <g key={actor.id}>
+                <line
+                  x1={actor.x}
+                  y1={50}
+                  x2={actor.x}
+                  y2={model.height - 46}
+                  stroke="var(--border-hairline)"
+                  strokeWidth={1.5}
+                  strokeDasharray="4 4"
+                />
+                <rect
+                  x={actor.x - 52}
+                  y={16}
+                  width={104}
+                  height={32}
+                  rx={6}
+                  fill="var(--bg-surface)"
+                  stroke="var(--text-secondary)"
+                  strokeWidth={1.3}
+                />
+                <text
+                  x={actor.x}
+                  y={36}
+                  textAnchor="middle"
+                  fontSize={12}
+                  fontWeight={500}
+                  fill="var(--text-primary)"
+                >
+                  {actor.label}
+                </text>
+                <rect
+                  x={actor.x - 52}
+                  y={model.height - 44}
+                  width={104}
+                  height={28}
+                  rx={6}
+                  fill="var(--bg-surface)"
+                  stroke="var(--border-hairline)"
+                  strokeWidth={1.2}
+                />
+                <text
+                  x={actor.x}
+                  y={model.height - 26}
+                  textAnchor="middle"
+                  fontSize={11.5}
+                  fill="var(--text-secondary)"
+                >
+                  {actor.label}
+                </text>
+              </g>
+            ))}
+
+            {model.messages.map((msg, idx) => {
+              const fromActor = model.actors.find((a) => a.id === msg.from);
+              const toActor = model.actors.find((a) => a.id === msg.to);
+              if (!fromActor || !toActor) return null;
+              const mx = (fromActor.x + toActor.x) / 2;
+              return (
+                <g key={`m-${idx}`}>
+                  <line
+                    x1={fromActor.x}
+                    y1={msg.y}
+                    x2={toActor.x}
+                    y2={msg.y}
+                    stroke="var(--text-secondary)"
+                    strokeWidth={1.4}
+                    strokeDasharray={msg.dashed ? '4 4' : undefined}
+                    markerEnd={`url(#arrow-${block.id})`}
+                  />
+                  {msg.text && (
+                    <text
+                      x={mx}
+                      y={msg.y - 7}
+                      textAnchor="middle"
+                      fontSize={11.5}
+                      fill="var(--text-primary)"
+                    >
+                      {msg.text}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+          </>
+        )}
+      </svg>
+    </div>
+  );
+};
+
+interface MemoPreviewBlockProps {
+  block: ParsedBlock;
+  interactive: boolean;
+  enableRichDiagrams: boolean;
+  imageAssets?: Record<string, string>;
+  docFilePath?: string;
+  searchQuery?: string;
+  searchCaseSensitive?: boolean;
+  isActiveSearchBlock: boolean;
+  editingLineIndex: number | null;
+  onToggleTask: (lineIndex: number) => void;
+  onStartEditLine: (lineIndex: number) => void;
+  renderInlineLineEditor?: (lineIndex: number) => React.ReactNode;
+  onZoomImage: (resolvedSrc: string, alt: string) => void;
+  onOpenRelativeDoc?: (href: string) => void;
+  onStartEditBlock: (block: ParsedBlock) => void;
+  onAppendTableRow: (startLine: number, endLine: number) => void;
+  onAppendTableCol: (startLine: number, endLine: number) => void;
+}
+
+const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
+  ({
+    block,
+    interactive,
+    enableRichDiagrams,
+    imageAssets,
+    docFilePath,
+    searchQuery,
+    searchCaseSensitive,
+    isActiveSearchBlock,
+    editingLineIndex,
+    onToggleTask,
+    onStartEditLine,
+    renderInlineLineEditor,
+    onZoomImage,
+    onOpenRelativeDoc,
+    onStartEditBlock,
+    onAppendTableRow,
+    onAppendTableCol,
+  }) => {
+    const renderBody = () => {
+      switch (block.type) {
+        case 'frontmatter':
+          return (
+            <FrontmatterCard
+              block={block}
+              searchQuery={searchQuery}
+              searchCaseSensitive={searchCaseSensitive}
+              isActiveSearchBlock={isActiveSearchBlock}
+            />
+          );
+        case 'heading': {
+          const HeadingTag = `h${block.level}` as
+            | 'h1'
+            | 'h2'
+            | 'h3'
+            | 'h4'
+            | 'h5'
+            | 'h6';
+          return (
+            <HeadingTag id={block.headingId}>
+              {block.tokens.length > 0 ? (
+                <InlineTokensView
+                  tokens={block.tokens}
+                  imageAssets={imageAssets}
+                  docFilePath={docFilePath}
+                  enableRichDiagrams={enableRichDiagrams}
+                  searchQuery={searchQuery}
+                  searchCaseSensitive={searchCaseSensitive}
+                  isActiveSearchBlock={isActiveSearchBlock}
+                  onZoomImage={onZoomImage}
+                  onOpenRelativeDoc={onOpenRelativeDoc}
+                />
+              ) : (
+                <span className="text-ink-muted/40 font-normal select-none">
+                  标题
+                </span>
+              )}
+            </HeadingTag>
+          );
+        }
+        case 'paragraph':
+          return (
+            <p>
+              {block.lines.map((lineTokens, idx) => (
+                <React.Fragment key={idx}>
+                  {idx > 0 && <br />}
+                  <InlineTokensView
+                    tokens={lineTokens}
+                    imageAssets={imageAssets}
+                    docFilePath={docFilePath}
+                    enableRichDiagrams={enableRichDiagrams}
+                    searchQuery={searchQuery}
+                    searchCaseSensitive={searchCaseSensitive}
+                    isActiveSearchBlock={isActiveSearchBlock}
+                    onZoomImage={onZoomImage}
+                    onOpenRelativeDoc={onOpenRelativeDoc}
+                  />
+                </React.Fragment>
+              ))}
+            </p>
+          );
+        case 'code':
+          if (
+            enableRichDiagrams &&
+            block.language.trim().toLowerCase() === 'mermaid'
+          ) {
+            return (
+              <MermaidDiagramCard
+                block={block}
+                searchQuery={searchQuery}
+                searchCaseSensitive={searchCaseSensitive}
+                isActiveSearchBlock={isActiveSearchBlock}
+              />
+            );
+          }
+          return (
+            <CodeBlockCard
+              block={block}
+              searchQuery={searchQuery}
+              searchCaseSensitive={searchCaseSensitive}
+              isActiveSearchBlock={isActiveSearchBlock}
+            />
+          );
+        case 'math':
+          return enableRichDiagrams ? (
+            <MathFormulaView formula={block.formula} display={true} />
+          ) : (
+            <pre>
+              <code>{block.formula}</code>
+            </pre>
+          );
+        case 'blockquote':
+          return (
+            <blockquote>
+              {block.paragraphs.map((p, idx) => (
+                <p key={idx}>
+                  <InlineTokensView
+                    tokens={p}
+                    imageAssets={imageAssets}
+                    docFilePath={docFilePath}
+                    enableRichDiagrams={enableRichDiagrams}
+                    searchQuery={searchQuery}
+                    searchCaseSensitive={searchCaseSensitive}
+                    isActiveSearchBlock={isActiveSearchBlock}
+                    onZoomImage={onZoomImage}
+                    onOpenRelativeDoc={onOpenRelativeDoc}
+                  />
+                </p>
+              ))}
+            </blockquote>
+          );
+        case 'callout': {
+          const cfg = CALLOUT_STYLES[block.variant];
+          const CalloutIcon = cfg.Icon;
+          return (
+            <div className={`my-4 rounded-xl border px-4 py-3 ${cfg.borderBg}`}>
+              <div className={`flex items-center gap-1.5 text-xs font-semibold mb-1.5 ${cfg.titleCls}`}>
+                <CalloutIcon className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  <HighlightedText
+                    text={block.title}
+                    query={searchQuery}
+                    caseSensitive={searchCaseSensitive}
+                    isActiveBlock={isActiveSearchBlock}
+                  />
+                </span>
+              </div>
+              <div className="space-y-1.5 text-[14px] text-ink">
+                {block.paragraphs.map((p, idx) => (
+                  <p key={idx} className="!my-0">
+                    <InlineTokensView
+                      tokens={p}
+                      imageAssets={imageAssets}
+                      docFilePath={docFilePath}
+                      enableRichDiagrams={enableRichDiagrams}
+                      searchQuery={searchQuery}
+                      searchCaseSensitive={searchCaseSensitive}
+                      isActiveSearchBlock={isActiveSearchBlock}
+                      onZoomImage={onZoomImage}
+                      onOpenRelativeDoc={onOpenRelativeDoc}
+                    />
+                  </p>
+                ))}
+              </div>
+            </div>
+          );
+        }
+        case 'details':
+          return (
+            <details className="group/det relative my-3 rounded-xl border border-hairline bg-surface/60 px-4 py-2.5">
+              <summary
+                onClick={(e) => e.stopPropagation()}
+                className="cursor-pointer font-medium text-sm text-ink select-none flex items-center justify-between"
+              >
+                <span>
+                  <HighlightedText
+                    text={block.summary}
+                    query={searchQuery}
+                    caseSensitive={searchCaseSensitive}
+                    isActiveBlock={isActiveSearchBlock}
+                  />
+                </span>
+                {interactive && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      e.preventDefault();
+                      onStartEditBlock(block);
+                    }}
+                    title="编辑折叠块源码"
+                    className="no-print opacity-0 group-hover/det:opacity-100 p-1 rounded text-ink-muted hover:text-ink cursor-pointer"
+                  >
+                    <Pencil className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                )}
+              </summary>
+              <div className="mt-2 pt-2 border-t border-hairline/60 space-y-1.5 text-sm text-ink-secondary">
+                {block.paragraphs.map((p, idx) => (
+                  <p key={idx} className="!my-0">
+                    <InlineTokensView
+                      tokens={p}
+                      imageAssets={imageAssets}
+                      docFilePath={docFilePath}
+                      enableRichDiagrams={enableRichDiagrams}
+                      searchQuery={searchQuery}
+                      searchCaseSensitive={searchCaseSensitive}
+                      isActiveSearchBlock={isActiveSearchBlock}
+                      onZoomImage={onZoomImage}
+                      onOpenRelativeDoc={onOpenRelativeDoc}
+                    />
+                  </p>
+                ))}
+              </div>
+            </details>
+          );
+        case 'footnoteDef':
+          return (
+            <div
+              id={`fn-${block.footnoteId}`}
+              className="my-2 flex items-baseline gap-2 text-xs text-ink-secondary border-l-2 border-hairline pl-3"
+            >
+              <span className="font-code text-accent shrink-0">
+                [{block.footnoteId}]
+              </span>
+              <div className="min-w-0 flex-1">
+                <InlineTokensView
+                  tokens={block.tokens}
+                  imageAssets={imageAssets}
+                  docFilePath={docFilePath}
+                  enableRichDiagrams={enableRichDiagrams}
+                  searchQuery={searchQuery}
+                  searchCaseSensitive={searchCaseSensitive}
+                  isActiveSearchBlock={isActiveSearchBlock}
+                  onZoomImage={onZoomImage}
+                  onOpenRelativeDoc={onOpenRelativeDoc}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  document
+                    .getElementById(`fnref-${block.footnoteId}`)
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }}
+                title="返回正文引用处"
+                className="no-print text-[11px] text-ink-muted hover:text-ink cursor-pointer px-1"
+              >
+                ↩
+              </button>
+            </div>
+          );
+        case 'hr':
+          return <hr />;
+        case 'list':
+          return (
+            <NestedListGroups
+              groups={buildListTree(block.items)}
+              onToggleTask={onToggleTask}
+              interactive={interactive}
+              editingLineIndex={editingLineIndex}
+              onStartEditLine={onStartEditLine}
+              renderInlineLineEditor={renderInlineLineEditor}
+              imageAssets={imageAssets}
+              docFilePath={docFilePath}
+              enableRichDiagrams={enableRichDiagrams}
+              searchQuery={searchQuery}
+              searchCaseSensitive={searchCaseSensitive}
+              isActiveSearchBlock={isActiveSearchBlock}
+              onZoomImage={onZoomImage}
+              onOpenRelativeDoc={onOpenRelativeDoc}
+            />
+          );
+        case 'table':
+          return (
+            <div className="group/tbl relative my-4">
+              <div className="overflow-x-auto">
+                <table>
+                  <thead>
+                    <tr>
+                      {block.headers.map((headerTokens, idx) => (
+                        <th key={idx} className={alignClass(block.alignments[idx])}>
+                          <InlineTokensView
+                            tokens={headerTokens}
+                            imageAssets={imageAssets}
+                            docFilePath={docFilePath}
+                            enableRichDiagrams={enableRichDiagrams}
+                            searchQuery={searchQuery}
+                            searchCaseSensitive={searchCaseSensitive}
+                            isActiveSearchBlock={isActiveSearchBlock}
+                            onZoomImage={onZoomImage}
+                            onOpenRelativeDoc={onOpenRelativeDoc}
+                          />
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {block.rows.map((row, rIdx) => (
+                      <tr key={rIdx}>
+                        {row.map((cellTokens, cIdx) => (
+                          <td
+                            key={cIdx}
+                            className={alignClass(block.alignments[cIdx])}
+                          >
+                            <InlineTokensView
+                              tokens={cellTokens}
+                              imageAssets={imageAssets}
+                              docFilePath={docFilePath}
+                              enableRichDiagrams={enableRichDiagrams}
+                              searchQuery={searchQuery}
+                              searchCaseSensitive={searchCaseSensitive}
+                              isActiveSearchBlock={isActiveSearchBlock}
+                              onZoomImage={onZoomImage}
+                              onOpenRelativeDoc={onOpenRelativeDoc}
+                            />
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {interactive && (
+                <div className="no-print opacity-0 group-hover/tbl:opacity-100 focus-within:opacity-100 mt-1.5 flex items-center justify-end gap-1.5 transition-opacity">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onAppendTableRow(block.startLine, block.endLine);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-hairline bg-surface text-[11px] text-ink-secondary hover:text-ink hover:bg-subtle cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" aria-hidden="true" />
+                    <span>行</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onAppendTableCol(block.startLine, block.endLine);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-hairline bg-surface text-[11px] text-ink-secondary hover:text-ink hover:bg-subtle cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" aria-hidden="true" />
+                    <span>列</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+      }
+    };
+
+    if (!interactive) {
+      return (
+        <div
+          data-block-id={block.id}
+          data-start-line={block.startLine + 1}
+          data-end-line={block.endLine + 1}
+        >
+          {renderBody()}
+        </div>
+      );
+    }
+
+    return (
+      <div
+        data-block-id={block.id}
+        data-start-line={block.startLine + 1}
+        data-end-line={block.endLine + 1}
+        role="button"
+        tabIndex={0}
+        aria-label={`点击编辑第 ${block.startLine + 1} 行内容`}
+        onClick={() => onStartEditBlock(block)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && e.target === e.currentTarget) {
+            e.preventDefault();
+            onStartEditBlock(block);
+          }
+        }}
+        className="rounded-md -mx-2 px-2 transition-colors hover:bg-subtle/40 cursor-text focus-visible:outline-1 focus-visible:outline-hairline"
+      >
+        {renderBody()}
+      </div>
+    );
+  },
+  (prev, next) => {
+    const prevContainsEditingLine =
+      prev.editingLineIndex !== null &&
+      prev.editingLineIndex >= prev.block.startLine &&
+      prev.editingLineIndex <= prev.block.endLine;
+    const nextContainsEditingLine =
+      next.editingLineIndex !== null &&
+      next.editingLineIndex >= next.block.startLine &&
+      next.editingLineIndex <= next.block.endLine;
+    if (prevContainsEditingLine || nextContainsEditingLine) return false;
+    return (
+      prev.block.id === next.block.id &&
+      prev.block.raw === next.block.raw &&
+      prev.interactive === next.interactive &&
+      prev.enableRichDiagrams === next.enableRichDiagrams &&
+      prev.docFilePath === next.docFilePath &&
+      prev.imageAssets === next.imageAssets &&
+      prev.searchQuery === next.searchQuery &&
+      prev.searchCaseSensitive === next.searchCaseSensitive &&
+      prev.isActiveSearchBlock === next.isActiveSearchBlock
+    );
+  }
+);
+
+MemoPreviewBlock.displayName = 'MemoPreviewBlock';
+
 export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreviewProps>(
   (
     {
@@ -620,6 +1530,7 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
       interactive,
       proseFontClass,
       canvasWidth = 'standard',
+      enableRichDiagrams = true,
       isSplitPane = false,
       scrollRatio,
       searchQuery,
@@ -630,6 +1541,7 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
   ) => {
     const blocks = useMemo(() => parseMarkdownBlocks(markdown), [markdown]);
     const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
+    const [editingLineIndex, setEditingLineIndex] = useState<number | null>(null);
     const [draftRaw, setDraftRaw] = useState('');
     const [appendingNew, setAppendingNew] = useState(false);
     const [newParagraphDraft, setNewParagraphDraft] = useState('');
@@ -640,12 +1552,17 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
       null
     );
     const [lightboxActualSize, setLightboxActualSize] = useState(false);
+    const [lightboxCopyState, setLightboxCopyState] = useState<'idle' | 'copied' | 'error'>('idle');
 
     const scrollContainerRef = useRef<HTMLDivElement>(null);
     const blockTextareaRef = useRef<HTMLTextAreaElement>(null);
     const appendTextareaRef = useRef<HTMLTextAreaElement>(null);
     const skipNextBlurRef = useRef(false);
     const pendingCursorRef = useRef<'start' | 'end' | null>(null);
+    const markdownRef = useRef(markdown);
+    markdownRef.current = markdown;
+    const onChangeRef = useRef(onChange);
+    onChangeRef.current = onChange;
 
     useImperativeHandle(ref, () => ({
       scrollToLineSilent: (lineOneBased: number) => {
@@ -722,36 +1639,55 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
     }, [lightboxImage]);
 
     useEffect(() => {
-      if (!editingBlockId || !pendingCursorRef.current) return;
-      const mode = pendingCursorRef.current;
-      pendingCursorRef.current = null;
-      requestAnimationFrame(() => {
-        const ta = blockTextareaRef.current;
-        if (!ta) return;
-        ta.focus();
-        const pos = mode === 'end' ? ta.value.length : 0;
-        ta.setSelectionRange(pos, pos);
-      });
-    }, [editingBlockId]);
-
-    const startEditBlock = (
-      block: ParsedBlock,
-      cursorTarget?: 'start' | 'end'
-    ) => {
-      if (!interactive) return;
-      if (!cursorTarget) {
-        const selection = window.getSelection();
-        if (selection && selection.toString().length > 0) {
-          return;
-        }
+      if (editingBlockId || editingLineIndex !== null) {
+        if (!pendingCursorRef.current) return;
+        const mode = pendingCursorRef.current;
+        pendingCursorRef.current = null;
+        requestAnimationFrame(() => {
+          const ta = blockTextareaRef.current;
+          if (!ta) return;
+          ta.focus();
+          const pos = mode === 'end' ? ta.value.length : 0;
+          ta.setSelectionRange(pos, pos);
+        });
       }
-      skipNextBlurRef.current = false;
-      pendingCursorRef.current = cursorTarget || null;
-      setAppendingNew(false);
-      setEditingBlockId(block.id);
-      setDraftRaw(block.raw);
-      setSlashDismissed(false);
-    };
+    }, [editingBlockId, editingLineIndex]);
+
+    const startEditBlock = useCallback(
+      (block: ParsedBlock, cursorTarget?: 'start' | 'end') => {
+        if (!interactive) return;
+        if (!cursorTarget) {
+          const selection = window.getSelection();
+          if (selection && selection.toString().length > 0) {
+            return;
+          }
+        }
+        skipNextBlurRef.current = false;
+        pendingCursorRef.current = cursorTarget || null;
+        setAppendingNew(false);
+        setEditingLineIndex(null);
+        setEditingBlockId(block.id);
+        setDraftRaw(block.raw);
+        setSlashDismissed(false);
+      },
+      [interactive]
+    );
+
+    const startEditLine = useCallback(
+      (lineIndex: number) => {
+        if (!interactive) return;
+        const lines = markdownRef.current.replace(/\r\n/g, '\n').split('\n');
+        if (lineIndex < 0 || lineIndex >= lines.length) return;
+        skipNextBlurRef.current = false;
+        pendingCursorRef.current = 'end';
+        setAppendingNew(false);
+        setEditingBlockId(null);
+        setEditingLineIndex(lineIndex);
+        setDraftRaw(lines[lineIndex]);
+        setSlashDismissed(false);
+      },
+      [interactive]
+    );
 
     const commitBlockEdit = (block: ParsedBlock, nextText: string = draftRaw) => {
       if (skipNextBlurRef.current) {
@@ -770,9 +1706,22 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
       onEditorBlur?.();
     };
 
+    const commitLineEdit = (lineIndex: number, nextText: string = draftRaw) => {
+      if (skipNextBlurRef.current) {
+        skipNextBlurRef.current = false;
+        return;
+      }
+      const next = replaceBlockLines(markdown, lineIndex, lineIndex, nextText);
+      onChange(next);
+      setEditingLineIndex(null);
+      setSlashDismissed(false);
+      onEditorBlur?.();
+    };
+
     const cancelBlockEdit = () => {
       skipNextBlurRef.current = true;
       setEditingBlockId(null);
+      setEditingLineIndex(null);
       setDraftRaw('');
       setSlashDismissed(false);
     };
@@ -917,9 +1866,153 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
       }
     };
 
-    const handleTaskToggle = (lineIndex: number) => {
-      onChange(toggleTaskAtLine(markdown, lineIndex));
+    const handleTaskToggle = useCallback((lineIndex: number) => {
+      onChangeRef.current(toggleTaskAtLine(markdownRef.current, lineIndex));
+    }, []);
+
+    const handleAppendTableRow = useCallback((startLine: number, endLine: number) => {
+      onChangeRef.current(appendTableRow(markdownRef.current, startLine, endLine));
+    }, []);
+
+    const handleAppendTableCol = useCallback((startLine: number, endLine: number) => {
+      onChangeRef.current(appendTableColumn(markdownRef.current, startLine, endLine));
+    }, []);
+
+    const handleSharedTextareaKeyDown = (
+      e: React.KeyboardEvent<HTMLTextAreaElement>,
+      currentText: string,
+      setText: (next: string) => void
+    ): boolean => {
+      const ta = e.currentTarget;
+      const isMod = e.metaKey || e.ctrlKey;
+
+      const applyEditRes = (res: TextEditResult) => {
+        setText(res.value);
+        setSlashCursor(res.selectionEnd);
+        requestAnimationFrame(() => {
+          ta.focus();
+          ta.setSelectionRange(res.selectionStart, res.selectionEnd);
+        });
+      };
+
+      if (isMod && !e.altKey && !e.shiftKey) {
+        const key = e.key.toLowerCase();
+        const formatMap: Record<string, 'bold' | 'italic' | 'code' | 'link'> = {
+          b: 'bold',
+          i: 'italic',
+          e: 'code',
+          k: 'link',
+        };
+        const action = formatMap[key];
+        if (action) {
+          e.preventDefault();
+          applyEditRes(
+            applyFormatAction(currentText, ta.selectionStart, ta.selectionEnd, action)
+          );
+          return true;
+        }
+      }
+
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        const sStart = Math.min(ta.selectionStart, ta.selectionEnd);
+        const sEnd = Math.max(ta.selectionStart, ta.selectionEnd);
+        if (sStart === sEnd || !currentText.slice(sStart, sEnd).includes('\n')) {
+          const cellJump = navigateTableCell(currentText, ta.selectionStart, e.shiftKey);
+          if (cellJump) {
+            ta.setSelectionRange(cellJump.selectionStart, cellJump.selectionEnd);
+            return true;
+          }
+        }
+        applyEditRes(indentLines(currentText, ta.selectionStart, ta.selectionEnd, e.shiftKey));
+        return true;
+      }
+
+      if (e.key === 'Backspace' && !isMod && !e.altKey) {
+        const pairBs = handlePairBackspace(
+          currentText,
+          [{ anchor: ta.selectionStart, focus: ta.selectionEnd }],
+          0
+        );
+        if (pairBs) {
+          e.preventDefault();
+          const sel = pairBs.selections[0];
+          applyEditRes({
+            value: pairBs.value,
+            selectionStart: sel.anchor,
+            selectionEnd: sel.focus,
+          });
+          return true;
+        }
+      }
+
+      if (!isMod && !e.altKey && e.key.length === 1) {
+        const pairRes = handlePairKey(
+          currentText,
+          [{ anchor: ta.selectionStart, focus: ta.selectionEnd }],
+          e.key,
+          0
+        );
+        if (pairRes) {
+          e.preventDefault();
+          const sel = pairRes.selections[0];
+          applyEditRes({
+            value: pairRes.value,
+            selectionStart: sel.anchor,
+            selectionEnd: sel.focus,
+          });
+          return true;
+        }
+      }
+
+      if (e.key === 'Enter' && !isMod && !e.shiftKey && ta.selectionStart === ta.selectionEnd) {
+        const smart = handleSmartEnter(currentText, ta.selectionStart);
+        if (smart) {
+          e.preventDefault();
+          applyEditRes(smart);
+          return true;
+        }
+      }
+
+      return false;
     };
+
+    const renderInlineLineEditor = useCallback(
+      (lineIndex: number) => (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="rounded-lg bg-subtle/70 border border-hairline px-2.5 py-1.5"
+        >
+          <textarea
+            ref={blockTextareaRef}
+            data-md-image-paste="true"
+            aria-label={`编辑第 ${lineIndex + 1} 行列表项`}
+            autoFocus
+            rows={Math.max(1, draftRaw.split('\n').length)}
+            value={draftRaw}
+            onChange={(e) => setDraftRaw(e.target.value)}
+            onPaste={(e) => void handleTextareaImagePaste(e, 'block')}
+            onBlur={() => commitLineEdit(lineIndex)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (handleSharedTextareaKeyDown(e, draftRaw, setDraftRaw)) return;
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                e.preventDefault();
+                commitLineEdit(lineIndex);
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                cancelBlockEdit();
+              }
+            }}
+            className="w-full resize-none bg-transparent text-ink caret-accent font-code text-[14.5px] leading-[1.65] focus:outline-none"
+          />
+          <div className="mt-0.5 text-[10px] text-ink-muted/70 text-right select-none">
+            Tab 缩进 · Enter 续写 · Esc 取消
+          </div>
+        </div>
+      ),
+      [draftRaw, markdown]
+    );
 
     const maxWidthClass = isSplitPane
       ? 'max-w-none'
@@ -929,205 +2022,45 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
           ? 'max-w-[920px]'
           : 'max-w-[740px]';
 
-    const handleZoomImage = (src: string, alt: string) => {
+    const handleZoomImage = useCallback((src: string, alt: string) => {
       setLightboxActualSize(false);
+      setLightboxCopyState('idle');
       setLightboxImage({ src, alt });
-    };
+    }, []);
 
-    const renderBlockContent = (block: ParsedBlock) => {
-      const isActiveSearchBlock = Boolean(
-        activeSearchBlockId && activeSearchBlockId === block.id
-      );
-      switch (block.type) {
-        case 'frontmatter':
-          return (
-            <FrontmatterCard
-              block={block}
-              searchQuery={searchQuery}
-              searchCaseSensitive={searchCaseSensitive}
-              isActiveSearchBlock={isActiveSearchBlock}
-            />
-          );
-
-        case 'heading': {
-          const HeadingTag = `h${block.level}` as
-            | 'h1'
-            | 'h2'
-            | 'h3'
-            | 'h4'
-            | 'h5'
-            | 'h6';
-          return (
-            <HeadingTag id={block.headingId}>
-              {block.tokens.length > 0 ? (
-                <InlineTokensView
-                  tokens={block.tokens}
-                  imageAssets={imageAssets}
-                  docFilePath={docFilePath}
-                  searchQuery={searchQuery}
-                  searchCaseSensitive={searchCaseSensitive}
-                  isActiveSearchBlock={isActiveSearchBlock}
-                  onZoomImage={handleZoomImage}
-                  onOpenRelativeDoc={onOpenRelativeDoc}
-                />
-              ) : (
-                <span className="text-ink-muted/40 font-normal select-none">
-                  标题
-                </span>
-              )}
-            </HeadingTag>
-          );
+    const handleCopyLightboxImage = async (e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (!lightboxImage) return;
+      try {
+        const img = new Image();
+        if (/^https?:/i.test(lightboxImage.src)) {
+          img.crossOrigin = 'anonymous';
         }
-
-        case 'paragraph':
-          return (
-            <p>
-              {block.lines.map((lineTokens, idx) => (
-                <React.Fragment key={idx}>
-                  {idx > 0 && <br />}
-                  <InlineTokensView
-                    tokens={lineTokens}
-                    imageAssets={imageAssets}
-                    docFilePath={docFilePath}
-                    searchQuery={searchQuery}
-                    searchCaseSensitive={searchCaseSensitive}
-                    isActiveSearchBlock={isActiveSearchBlock}
-                    onZoomImage={handleZoomImage}
-                    onOpenRelativeDoc={onOpenRelativeDoc}
-                  />
-                </React.Fragment>
-              ))}
-            </p>
-          );
-
-        case 'code':
-          return (
-            <CodeBlockCard
-              block={block}
-              searchQuery={searchQuery}
-              searchCaseSensitive={searchCaseSensitive}
-              isActiveSearchBlock={isActiveSearchBlock}
-            />
-          );
-
-        case 'blockquote':
-          return (
-            <blockquote>
-              {block.paragraphs.map((p, idx) => (
-                <p key={idx}>
-                  <InlineTokensView
-                    tokens={p}
-                    imageAssets={imageAssets}
-                    docFilePath={docFilePath}
-                    searchQuery={searchQuery}
-                    searchCaseSensitive={searchCaseSensitive}
-                    isActiveSearchBlock={isActiveSearchBlock}
-                    onZoomImage={handleZoomImage}
-                    onOpenRelativeDoc={onOpenRelativeDoc}
-                  />
-                </p>
-              ))}
-            </blockquote>
-          );
-
-        case 'hr':
-          return <hr />;
-
-        case 'list':
-          return (
-            <NestedListGroups
-              groups={buildListTree(block.items)}
-              onToggleTask={handleTaskToggle}
-              imageAssets={imageAssets}
-              docFilePath={docFilePath}
-              searchQuery={searchQuery}
-              searchCaseSensitive={searchCaseSensitive}
-              isActiveSearchBlock={isActiveSearchBlock}
-              onZoomImage={handleZoomImage}
-              onOpenRelativeDoc={onOpenRelativeDoc}
-            />
-          );
-
-        case 'table':
-          return (
-            <div className="group/tbl relative my-4">
-              <div className="overflow-x-auto">
-                <table>
-                  <thead>
-                    <tr>
-                      {block.headers.map((headerTokens, idx) => (
-                        <th key={idx} className={alignClass(block.alignments[idx])}>
-                          <InlineTokensView
-                            tokens={headerTokens}
-                            imageAssets={imageAssets}
-                            docFilePath={docFilePath}
-                            searchQuery={searchQuery}
-                            searchCaseSensitive={searchCaseSensitive}
-                            isActiveSearchBlock={isActiveSearchBlock}
-                            onZoomImage={handleZoomImage}
-                            onOpenRelativeDoc={onOpenRelativeDoc}
-                          />
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {block.rows.map((row, rIdx) => (
-                      <tr key={rIdx}>
-                        {row.map((cellTokens, cIdx) => (
-                          <td
-                            key={cIdx}
-                            className={alignClass(block.alignments[cIdx])}
-                          >
-                            <InlineTokensView
-                              tokens={cellTokens}
-                              imageAssets={imageAssets}
-                              docFilePath={docFilePath}
-                              searchQuery={searchQuery}
-                              searchCaseSensitive={searchCaseSensitive}
-                              isActiveSearchBlock={isActiveSearchBlock}
-                              onZoomImage={handleZoomImage}
-                              onOpenRelativeDoc={onOpenRelativeDoc}
-                            />
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              {interactive && (
-                <div className="no-print opacity-0 group-hover/tbl:opacity-100 focus-within:opacity-100 mt-1.5 flex items-center justify-end gap-1.5 transition-opacity">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onChange(
-                        appendTableRow(markdown, block.startLine, block.endLine)
-                      );
-                    }}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-hairline bg-surface text-[11px] text-ink-secondary hover:text-ink hover:bg-subtle cursor-pointer"
-                  >
-                    <Plus className="w-3 h-3" aria-hidden="true" />
-                    <span>行</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onChange(
-                        appendTableColumn(markdown, block.startLine, block.endLine)
-                      );
-                    }}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-hairline bg-surface text-[11px] text-ink-secondary hover:text-ink hover:bg-subtle cursor-pointer"
-                  >
-                    <Plus className="w-3 h-3" aria-hidden="true" />
-                    <span>列</span>
-                  </button>
-                </div>
-              )}
-            </div>
-          );
+        await new Promise<void>((resolve, reject) => {
+          img.onload = () => resolve();
+          img.onerror = () => reject(new Error('load failed'));
+          img.src = lightboxImage.src;
+        });
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth || img.width;
+        canvas.height = img.naturalHeight || img.height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('no canvas ctx');
+        ctx.drawImage(img, 0, 0);
+        const pngBlob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob((blob) => resolve(blob), 'image/png')
+        );
+        if (!pngBlob || typeof ClipboardItem === 'undefined') {
+          throw new Error('unsupported clipboard');
+        }
+        await navigator.clipboard.write([
+          new ClipboardItem({ 'image/png': pngBlob }),
+        ]);
+        setLightboxCopyState('copied');
+        setTimeout(() => setLightboxCopyState('idle'), 1500);
+      } catch {
+        setLightboxCopyState('error');
+        setTimeout(() => setLightboxCopyState('idle'), 2000);
       }
     };
 
@@ -1278,15 +2211,19 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
                         if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                           e.preventDefault();
                           commitBlockEdit(block);
-                        } else if (e.key === 'Escape') {
+                          return;
+                        }
+                        if (e.key === 'Escape') {
                           e.preventDefault();
                           cancelBlockEdit();
+                          return;
                         }
+                        handleSharedTextareaKeyDown(e, draftRaw, setDraftRaw);
                       }}
                       className="w-full resize-none bg-transparent text-ink caret-accent font-code text-[14.5px] leading-[1.75] focus:outline-none"
                     />
                     <div className="mt-1 flex items-center justify-end text-[10px] text-ink-muted/70 select-none">
-                      / 插入 · ↑↓ 切块 · Ctrl+Enter 保存 · Esc 取消
+                      / 插入 · Ctrl+B/I/E/K · Tab 缩进/切格 · Ctrl+Enter 保存
                     </div>
                     {activeSlashTrigger && activeSlashItems.length > 0 && (
                       <SlashMenuPopup
@@ -1301,39 +2238,29 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
                 );
               }
 
-              if (!interactive) {
-                return (
-                  <div
-                    key={block.id}
-                    data-block-id={block.id}
-                    data-start-line={block.startLine + 1}
-                    data-end-line={block.endLine + 1}
-                  >
-                    {renderBlockContent(block)}
-                  </div>
-                );
-              }
-
               return (
-                <div
+                <MemoPreviewBlock
                   key={block.id}
-                  data-block-id={block.id}
-                  data-start-line={block.startLine + 1}
-                  data-end-line={block.endLine + 1}
-                  role="button"
-                  tabIndex={0}
-                  aria-label={`点击编辑第 ${block.startLine + 1} 行内容`}
-                  onClick={() => startEditBlock(block)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && e.target === e.currentTarget) {
-                      e.preventDefault();
-                      startEditBlock(block);
-                    }
-                  }}
-                  className="rounded-md -mx-2 px-2 transition-colors hover:bg-subtle/40 cursor-text focus-visible:outline-1 focus-visible:outline-hairline"
-                >
-                  {renderBlockContent(block)}
-                </div>
+                  block={block}
+                  interactive={interactive}
+                  enableRichDiagrams={enableRichDiagrams}
+                  imageAssets={imageAssets}
+                  docFilePath={docFilePath}
+                  searchQuery={searchQuery}
+                  searchCaseSensitive={searchCaseSensitive}
+                  isActiveSearchBlock={Boolean(
+                    activeSearchBlockId && activeSearchBlockId === block.id
+                  )}
+                  editingLineIndex={editingLineIndex}
+                  onToggleTask={handleTaskToggle}
+                  onStartEditLine={startEditLine}
+                  renderInlineLineEditor={renderInlineLineEditor}
+                  onZoomImage={handleZoomImage}
+                  onOpenRelativeDoc={onOpenRelativeDoc}
+                  onStartEditBlock={startEditBlock}
+                  onAppendTableRow={handleAppendTableRow}
+                  onAppendTableCol={handleAppendTableCol}
+                />
               );
             })}
 
@@ -1419,10 +2346,18 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
                         if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                           e.preventDefault();
                           commitNewParagraph();
-                        } else if (e.key === 'Escape') {
+                          return;
+                        }
+                        if (e.key === 'Escape') {
                           e.preventDefault();
                           cancelNewParagraph();
+                          return;
                         }
+                        handleSharedTextareaKeyDown(
+                          e,
+                          newParagraphDraft,
+                          setNewParagraphDraft
+                        );
                       }}
                       className="w-full resize-none bg-transparent text-ink caret-accent font-code text-[14.5px] leading-[1.75] focus:outline-none"
                     />
@@ -1473,6 +2408,25 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
             className="no-print fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex flex-col items-center justify-center p-6 select-none"
           >
             <div className="absolute top-4 right-4 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleCopyLightboxImage}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface/90 border border-hairline text-xs text-ink hover:bg-surface cursor-pointer"
+              >
+                {lightboxCopyState === 'copied' ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-500" aria-hidden="true" />
+                    <span>已复制图片</span>
+                  </>
+                ) : lightboxCopyState === 'error' ? (
+                  <span>不支持复制此图</span>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>复制图片</span>
+                  </>
+                )}
+              </button>
               <button
                 type="button"
                 onClick={(e) => {

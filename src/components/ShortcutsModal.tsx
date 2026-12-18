@@ -35,8 +35,10 @@ const SHORTCUT_GROUPS: Array<{
     title: '查找、文件与导出',
     items: [
       { keys: 'Ctrl/Cmd + F / H', desc: '打开一体化查找与替换（按模式区分）' },
+      { keys: 'Ctrl/Cmd + Shift + F', desc: '跨所有已打开文稿全局搜索' },
       { keys: 'Ctrl/Cmd + N / O / W', desc: '新建 / 打开本地文件 / 关闭标签' },
-      { keys: 'Ctrl/Cmd + S / Shift + S', desc: '保存 / 另存为（失焦自动保存）' },
+      { keys: 'Ctrl/Cmd + Shift + T', desc: '重新打开最近关闭的标签页' },
+      { keys: 'Ctrl/Cmd + S / Shift + S', desc: '保存 / 另存为（按保存策略落盘）' },
       { keys: 'Alt + 1~9', desc: '快速切换第 1~9 个打开的标签页' },
       { keys: 'Ctrl/Cmd + P', desc: '打印或另存为 PDF' },
     ],

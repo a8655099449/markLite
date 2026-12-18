@@ -42,6 +42,8 @@ export interface OpenedLocalFile {
   name: string;
   content: string;
   browserHandle?: FileSystemFileHandle;
+  browserRootHandle?: unknown;
+  docRelDir?: string;
 }
 
 export interface SavedLocalFileResult {
@@ -84,6 +86,7 @@ interface BrowserFileHandleLike {
 interface BrowserDirectoryHandleLike {
   name: string;
   getFileHandle(name: string, options?: { create?: boolean }): Promise<BrowserFileHandleLike>;
+  getDirectoryHandle?(name: string, options?: { create?: boolean }): Promise<BrowserDirectoryHandleLike>;
   queryPermission?(desc?: { mode?: 'read' | 'readwrite' }): Promise<'granted' | 'denied' | 'prompt'>;
   requestPermission?(desc?: { mode?: 'read' | 'readwrite' }): Promise<'granted' | 'denied' | 'prompt'>;
 }
@@ -95,6 +98,10 @@ type BrowserPickerWindow = Window & {
 };
 
 const browserDocFileHandles = new Map<string, BrowserFileHandleLike>();
+const browserDocWorkspaceRoots = new Map<
+  string,
+  { rootHandle: BrowserDirectoryHandleLike; docRelDir: string }
+>();
 let cachedBrowserImageDirHandle: BrowserDirectoryHandleLike | null = null;
 let cachedBrowserDefaultDocDirHandle: BrowserDirectoryHandleLike | null = null;
 
@@ -140,6 +147,27 @@ export function bindBrowserFileHandle(docId: string, handle: unknown): void {
 
 export function releaseBrowserFileHandle(docId: string): void {
   browserDocFileHandles.delete(docId);
+  browserDocWorkspaceRoots.delete(docId);
+}
+
+export function bindBrowserDocWorkspaceRoot(
+  docId: string,
+  rootHandle: unknown,
+  docRelDir: string
+): void {
+  if (
+    rootHandle &&
+    typeof (rootHandle as BrowserDirectoryHandleLike).getDirectoryHandle === 'function'
+  ) {
+    browserDocWorkspaceRoots.set(docId, {
+      rootHandle: rootHandle as BrowserDirectoryHandleLike,
+      docRelDir,
+    });
+  }
+}
+
+export function hasBoundBrowserWorkspaceRoot(docId: string): boolean {
+  return browserDocWorkspaceRoots.has(docId);
 }
 
 export function hasBoundLocalTarget(doc: MarkdownDocument): boolean {
@@ -606,6 +634,19 @@ export async function exportHtmlDocumentToLocal(options: {
 }): Promise<{ saved: boolean; fileName?: string }> {
   const safeName = (options.title || '新文稿').replace(/[\\/:*?"<>|]/g, '_');
   const suggested = /\.html?$/i.test(safeName) ? safeName : `${safeName}.html`;
+  const invoke = getTauriInvoke();
+  if (invoke) {
+    const savedPath = await invoke<string | null>('pick_save_html_file', {
+      defaultName: suggested,
+      content: options.htmlContent,
+    });
+    if (!savedPath) {
+      return { saved: false };
+    }
+    const baseName = savedPath.split(/[\\/]/).pop() || suggested;
+    return { saved: true, fileName: baseName };
+  }
+
   const win = window as BrowserPickerWindow;
 
   if (typeof win.showSaveFilePicker === 'function') {
@@ -723,6 +764,64 @@ export async function readLocalImageForDocument(
       docFilePath: docFilePath || null,
       imageSrc,
     });
+  } catch {
+    return null;
+  }
+}
+
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('读取图片失败'));
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function readBrowserWorkspaceRelativeImage(
+  docId: string,
+  imageSrc: string
+): Promise<string | null> {
+  const binding = browserDocWorkspaceRoots.get(docId);
+  if (!binding) return null;
+  const trimmed = imageSrc.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith('asset://') ||
+    trimmed.startsWith('data:') ||
+    trimmed.startsWith('blob:') ||
+    /^[a-zA-Z][a-zA-Z\d+.-]*:/.test(trimmed)
+  ) {
+    return null;
+  }
+  const cleanRel = decodeURIComponent(trimmed.split(/[?#]/)[0]).replace(/\\/g, '/');
+  const combined = cleanRel.startsWith('/')
+    ? cleanRel.slice(1)
+    : binding.docRelDir
+      ? `${binding.docRelDir}/${cleanRel}`
+      : cleanRel;
+  const segments: string[] = [];
+  for (const part of combined.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (segments.length > 0) segments.pop();
+      continue;
+    }
+    segments.push(part);
+  }
+  if (segments.length === 0) return null;
+
+  try {
+    let curDir = binding.rootHandle;
+    for (let i = 0; i < segments.length - 1; i++) {
+      if (!curDir.getDirectoryHandle) return null;
+      curDir = await curDir.getDirectoryHandle(segments[i], { create: false });
+    }
+    const fileHandle = await curDir.getFileHandle(segments[segments.length - 1], {
+      create: false,
+    });
+    const file = await fileHandle.getFile();
+    return await fileToDataUrl(file);
   } catch {
     return null;
   }
@@ -961,8 +1060,11 @@ export interface WorkspaceTreeEntry {
   name: string;
   relativePath: string;
   isDir: boolean;
+  fullPath?: string;
   children?: WorkspaceTreeEntry[];
   handle?: unknown;
+  rootDirHandle?: unknown;
+  relativeDir?: string;
 }
 
 const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'target']);
@@ -976,6 +1078,7 @@ interface DirEntryHandleLike {
 
 async function scanBrowserDir(
   dirHandle: DirEntryHandleLike,
+  rootHandle: DirEntryHandleLike,
   prefix: string,
   depth: number
 ): Promise<WorkspaceTreeEntry[]> {
@@ -987,7 +1090,7 @@ async function scanBrowserDir(
     const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
     if (entry.kind === 'directory') {
       if (IGNORED_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
-      const children = await scanBrowserDir(entry, rel, depth + 1);
+      const children = await scanBrowserDir(entry, rootHandle, rel, depth + 1);
       if (children.length > 0) {
         dirs.push({ name: entry.name, relativePath: rel, isDir: true, children });
       }
@@ -997,6 +1100,8 @@ async function scanBrowserDir(
         relativePath: rel,
         isDir: false,
         handle: entry,
+        rootDirHandle: rootHandle,
+        relativeDir: prefix,
       });
     }
   }
@@ -1008,8 +1113,20 @@ async function scanBrowserDir(
 
 export async function pickWorkspaceMarkdownFolder(): Promise<{
   folderName: string;
+  rootPath?: string;
+  rootDirHandle?: unknown;
   entries: WorkspaceTreeEntry[];
 } | null> {
+  const invoke = getTauriInvoke();
+  if (invoke) {
+    const res = await invoke<{
+      folderName: string;
+      rootPath?: string;
+      entries: WorkspaceTreeEntry[];
+    } | null>('pick_workspace_markdown_dir');
+    return res || null;
+  }
+
   if (typeof window === 'undefined') return null;
   const win = window as BrowserPickerWindow;
   if (typeof win.showDirectoryPicker !== 'function') {
@@ -1019,8 +1136,12 @@ export async function pickWorkspaceMarkdownFolder(): Promise<{
     const dirHandle = (await win.showDirectoryPicker({
       mode: 'readwrite',
     })) as unknown as DirEntryHandleLike;
-    const entries = await scanBrowserDir(dirHandle, '', 0);
-    return { folderName: dirHandle.name || '工作区', entries };
+    const entries = await scanBrowserDir(dirHandle, dirHandle, '', 0);
+    return {
+      folderName: dirHandle.name || '工作区',
+      rootDirHandle: dirHandle,
+      entries,
+    };
   } catch (err) {
     if ((err as { name?: string })?.name === 'AbortError') {
       return null;
@@ -1029,10 +1150,106 @@ export async function pickWorkspaceMarkdownFolder(): Promise<{
   }
 }
 
+export async function createWorkspaceMarkdownFile(params: {
+  rootPath?: string;
+  rootDirHandle?: unknown;
+  fileName: string;
+}): Promise<{ opened: OpenedLocalFile; entries: WorkspaceTreeEntry[] }> {
+  const raw = params.fileName.trim() || '新文稿';
+  const safeName = raw.replace(/[\\/:*?"<>|]/g, '_');
+  const finalFile = /\.(md|markdown|txt)$/i.test(safeName) ? safeName : `${safeName}.md`;
+  const stem = finalFile.replace(/\.(md|markdown|txt)$/i, '') || '新文稿';
+  const initialContent = `# ${stem}\n\n`;
+
+  const invoke = getTauriInvoke();
+  if (invoke && params.rootPath) {
+    const created = await invoke<TauriLocalFilePayload>('create_local_markdown_file', {
+      dirPath: params.rootPath,
+      fileName: finalFile,
+      content: initialContent,
+    });
+    const refreshed = await invoke<{ entries: WorkspaceTreeEntry[] }>(
+      'refresh_workspace_markdown_dir',
+      { dirPath: params.rootPath }
+    );
+    return {
+      opened: {
+        path: created.path,
+        name: created.name,
+        content: created.content,
+      },
+      entries: refreshed.entries,
+    };
+  }
+
+  const rootDir = params.rootDirHandle as
+    | (BrowserDirectoryHandleLike & DirEntryHandleLike)
+    | undefined;
+  if (rootDir && typeof rootDir.getFileHandle === 'function') {
+    const granted = await ensureDirectoryWritePermission(rootDir);
+    if (!granted) {
+      throw new Error('未获得文件夹写入权限');
+    }
+    let alreadyExists = false;
+    try {
+      await rootDir.getFileHandle(finalFile, { create: false });
+      alreadyExists = true;
+    } catch {
+      alreadyExists = false;
+    }
+    if (alreadyExists) {
+      throw new Error(`文件「${finalFile}」已存在`);
+    }
+    const handle = await rootDir.getFileHandle(finalFile, { create: true });
+    const writable = await handle.createWritable();
+    await writable.write(initialContent);
+    await writable.close();
+    const entries = await scanBrowserDir(rootDir, rootDir, '', 0);
+    return {
+      opened: {
+        path: finalFile,
+        name: stem,
+        content: initialContent,
+        browserHandle: handle as unknown as FileSystemFileHandle,
+        browserRootHandle: rootDir,
+        docRelDir: '',
+      },
+      entries,
+    };
+  }
+
+  throw new Error('当前工作区暂不支持直接在磁盘新建文件');
+}
+
 export async function openWorkspaceFileHandle(
-  handle: unknown
+  handleOrEntry: unknown
 ): Promise<OpenedLocalFile | null> {
-  const fileHandle = handle as FileSystemFileHandle | undefined;
+  const maybeEntry = handleOrEntry as WorkspaceTreeEntry | undefined;
+  if (maybeEntry && typeof maybeEntry === 'object' && 'relativePath' in maybeEntry) {
+    if (maybeEntry.fullPath) {
+      const content = await readLocalFileContent(maybeEntry.fullPath);
+      if (content === null) return null;
+      return {
+        path: maybeEntry.fullPath,
+        name: maybeEntry.name.replace(/\.(md|markdown|txt)$/i, '') || '无标题',
+        content,
+      };
+    }
+    const fileHandle = maybeEntry.handle as FileSystemFileHandle | undefined;
+    if (!fileHandle || typeof fileHandle.getFile !== 'function') return null;
+    const file = await fileHandle.getFile();
+    const content = await file.text();
+    return {
+      path: maybeEntry.relativePath || fileHandle.name || file.name,
+      name: file.name.replace(/\.(md|markdown|txt)$/i, '') || '无标题',
+      content,
+      browserHandle: fileHandle,
+      browserRootHandle: maybeEntry.rootDirHandle,
+      docRelDir: maybeEntry.relativeDir || '',
+    };
+  }
+
+  const fileHandle = handleOrEntry as FileSystemFileHandle | undefined;
   if (!fileHandle || typeof fileHandle.getFile !== 'function') return null;
   const file = await fileHandle.getFile();
   const content = await file.text();

@@ -322,5 +322,87 @@ test('deriveDocumentFileStem prefers first meaningful heading for untitled draft
   assert.equal(deriveDocumentFileStem('新文稿 2', '# 新文稿 2\n\n正文'), '新文稿 2');
 });
 
+test('GFM Callout, details collapsible block, and footnotes parse and export cleanly', () => {
+  const md = [
+    '> [!WARNING] 注意事项',
+    '> 请先备份本地文件。',
+    '',
+    '<details>',
+    '<summary>展开查看日志</summary>',
+    '第一行详情',
+    '</details>',
+    '',
+    '这是带脚注的句子[^1]。',
+    '',
+    '[^1]: 脚注说明内容',
+  ].join('\n');
+
+  const blocks = parseMarkdownBlocks(md);
+  assert.equal(blocks[0]?.type, 'callout');
+  if (blocks[0]?.type === 'callout') {
+    assert.equal(blocks[0].variant, 'warning');
+    assert.equal(blocks[0].title, '注意事项');
+  }
+  assert.equal(blocks[1]?.type, 'details');
+  if (blocks[1]?.type === 'details') {
+    assert.equal(blocks[1].summary, '展开查看日志');
+    assert.equal(blocks[1].paragraphs.length, 1);
+  }
+  assert.equal(blocks[2]?.type, 'paragraph');
+  assert.equal(blocks[3]?.type, 'footnoteDef');
+  if (blocks[3]?.type === 'footnoteDef') {
+    assert.equal(blocks[3].footnoteId, '1');
+  }
+
+  const inline = parseInlineTokens('参考说明[^ref-1] 与 $E=mc^2$');
+  assert.ok(inline.some((t) => t.type === 'footnoteRef' && t.id === 'ref-1'));
+  assert.ok(inline.some((t) => t.type === 'math' && t.value === 'E=mc^2'));
+
+  const html = exportStandaloneHtml('技术文档', md);
+  assert.ok(html.includes('callout-warning'));
+  assert.ok(html.includes('<details><summary>展开查看日志</summary>'));
+  assert.ok(html.includes('id="fn-1"'));
+});
+
+test('offline LaTeX math AST and Mermaid diagram parser handle core syntax', async () => {
+  const { parseLatexToMathAst } = await import('./mathRender');
+  const { parseMermaidLight } = await import('./mermaidLight');
+
+  const ast = parseLatexToMathAst('\\frac{\\alpha + \\sqrt{x}}{2^n}');
+  assert.equal(ast.kind, 'mfrac');
+  if (ast.kind === 'mfrac') {
+    assert.equal(ast.num.kind, 'mrow');
+  }
+
+  const blocks = parseMarkdownBlocks('$$\nx = \\pi r^2\n$$');
+  assert.equal(blocks[0]?.type, 'math');
+
+  const flow = parseMermaidLight('flowchart LR\nA[开始] --> B{判断}\nB -->|是| C((结束))');
+  assert.ok(flow && flow.kind === 'flowchart');
+  if (flow && flow.kind === 'flowchart') {
+    assert.equal(flow.direction, 'LR');
+    assert.equal(flow.nodes.length, 3);
+    assert.equal(flow.edges.length, 2);
+    assert.equal(flow.edges[1].label, '是');
+    assert.equal(flow.nodes[2].shape, 'circle');
+    assert.equal(flow.nodes[2].label, '结束');
+  }
+
+  const singleDetails = parseMarkdownBlocks('<details><summary>单行标题</summary>单行内容</details>');
+  assert.equal(singleDetails[0]?.type, 'details');
+  if (singleDetails[0]?.type === 'details') {
+    assert.equal(singleDetails[0].summary, '单行标题');
+    assert.equal(singleDetails[0].body, '单行内容');
+  }
+
+  const seq = parseMermaidLight('sequenceDiagram\nClient->>Server: 请求数据\nServer-->>Client: 返回 JSON');
+  assert.ok(seq && seq.kind === 'sequence');
+  if (seq && seq.kind === 'sequence') {
+    assert.equal(seq.actors.length, 2);
+    assert.equal(seq.messages.length, 2);
+  }
+});
+
+
 
 

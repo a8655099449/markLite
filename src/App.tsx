@@ -10,10 +10,16 @@ import {
   type PastedImageMarkdownItem,
 } from './components/DirectPreview';
 import { FindReplaceBar } from './components/FindReplaceBar';
-import { LeftRail } from './components/LeftRail';
+import {
+  GlobalSearchModal,
+  type GlobalSearchHit,
+} from './components/GlobalSearchModal';
 import { SettingsModal } from './components/SettingsModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
-import { Sidebar } from './components/Sidebar';
+import {
+  Sidebar,
+  type WorkspaceFolderState,
+} from './components/Sidebar';
 import { SourceEditor, type SourceEditorHandle } from './components/SourceEditor';
 import { TopHeader } from './components/TopHeader';
 import { UpdateDialog } from './components/UpdateDialog';
@@ -28,7 +34,6 @@ import type {
   EditorSettings,
   HeadingItem,
   MarkdownDocument,
-  RecentFileEntry,
   ThemeId,
 } from './types/editor';
 import {
@@ -36,11 +41,14 @@ import {
   loadAllImageAssetsFromDb,
 } from './utils/imageStore';
 import {
+  bindBrowserDocWorkspaceRoot,
   bindBrowserFileHandle,
   clearCustomImageDirectory,
   clearDefaultDocDirectory,
   closeNativeWindow,
+  createWorkspaceMarkdownFile,
   exportHtmlDocumentToLocal,
+  hasBoundBrowserWorkspaceRoot,
   hasBoundLocalTarget,
   hydrateBrowserDefaultDocDirHandle,
   hydrateBrowserImageDirHandle,
@@ -51,6 +59,7 @@ import {
   pickCustomImageDirectory,
   pickDefaultDocDirectory,
   pickWorkspaceMarkdownFolder,
+  readBrowserWorkspaceRelativeImage,
   readLocalFileContent,
   readLocalImageForDocument,
   releaseBrowserFileHandle,
@@ -83,26 +92,8 @@ const STORAGE_KEYS = {
   theme: 'marklite_theme_v2',
   settings: 'marklite_settings_v2',
   splitPercent: 'marklite_split_ratio_v1',
-  recentFiles: 'marklite_recent_files_v1',
+  sidebarWidth: 'marklite_sidebar_width_v1',
 };
-
-function loadInitialRecentFiles(): RecentFileEntry[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.recentFiles);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        return parsed.filter(
-          (item): item is RecentFileEntry =>
-            item && typeof item.filePath === 'string' && typeof item.title === 'string'
-        );
-      }
-    }
-  } catch {
-    // Fallback empty
-  }
-  return [];
-}
 
 function getDefaultSettings(): EditorSettings {
   const carrier = detectRuntimeCarrier();
@@ -111,6 +102,8 @@ function getDefaultSettings(): EditorSettings {
     canvasWidth: 'standard',
     showWordCount: true,
     typewriterScroll: false,
+    showLineNumbers: false,
+    enableRichDiagrams: true,
     saveMode: 'blur',
     defaultDocDir: '',
     preferredEngine: carrier === 'compat-electron' ? 'compat' : 'lite',
@@ -233,12 +226,22 @@ export default function App() {
   });
 
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(false);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(STORAGE_KEYS.sidebarWidth));
+      if (Number.isFinite(saved) && saved >= 180 && saved <= 440) {
+        return saved;
+      }
+    } catch {
+      // Fallback 240
+    }
+    return 240;
+  });
+  const [pendingRemoveFolderId, setPendingRemoveFolderId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
   const [settings, setSettings] = useState<EditorSettings>(loadInitialSettings);
-  const [recentFiles, setRecentFiles] = useState<RecentFileEntry[]>(loadInitialRecentFiles);
-  const [workspaceFolderName, setWorkspaceFolderName] = useState<string | null>(null);
-  const [workspaceEntries, setWorkspaceEntries] = useState<WorkspaceTreeEntry[]>([]);
+  const [workspaceFolders, setWorkspaceFolders] = useState<WorkspaceFolderState[]>([]);
   const [pendingWindowClose, setPendingWindowClose] = useState<boolean>(false);
   const [externalChangePrompt, setExternalChangePrompt] = useState<{
     docId: string;
@@ -268,12 +271,19 @@ export default function App() {
   const [findCaseSensitive, setFindCaseSensitive] = useState<boolean>(false);
   const [findMatchIndex, setFindMatchIndex] = useState<number>(0);
   const [findFocusTrigger, setFindFocusTrigger] = useState<number>(0);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState<boolean>(false);
+  const [statsPopoverOpen, setStatsPopoverOpen] = useState<boolean>(false);
 
   const sourceEditorRef = useRef<SourceEditorHandle>(null);
   const directPreviewRef = useRef<DirectPreviewHandle>(null);
   const browserFileInputRef = useRef<HTMLInputElement>(null);
   const splitContainerRef = useRef<HTMLDivElement>(null);
+  const statsPopoverRef = useRef<HTMLDivElement>(null);
+  const closedDocsRef = useRef<MarkdownDocument[]>([]);
   const attemptedLocalImagesRef = useRef<Set<string>>(new Set());
+  const inFlightLocalImagesRef = useRef<Set<string>>(new Set());
+  const imageAssetsRef = useRef<Record<string, string>>(imageAssets);
+  imageAssetsRef.current = imageAssets;
   const statusTimerRef = useRef<number | null>(null);
   const autoSavingIdsRef = useRef<Set<string>>(new Set());
   const lastAutoSavedSigRef = useRef<Map<string, string>>(new Map());
@@ -343,25 +353,6 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.recentFiles, JSON.stringify(recentFiles));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [recentFiles]);
-
-  const recordRecentFile = useCallback((title: string, filePath?: string) => {
-    if (!filePath) return;
-    setRecentFiles((prev) => {
-      const filtered = prev.filter((item) => item.filePath !== filePath);
-      return [{ title: title || '无标题', filePath, openedAt: Date.now() }, ...filtered].slice(
-        0,
-        10
-      );
-    });
-  }, []);
-
-  useEffect(() => {
     const root = document.documentElement;
     root.setAttribute('data-theme', theme);
     const themeMeta = MINIMALIST_THEMES.find((t) => t.id === theme);
@@ -415,6 +406,14 @@ export default function App() {
     };
   }, [isDraggingSplit]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.sidebarWidth, String(sidebarWidth));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [sidebarWidth]);
+
   const handleUpdateSettings = useCallback((patch: Partial<EditorSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
   }, []);
@@ -465,6 +464,44 @@ export default function App() {
     return documents.find((d) => d.id === activeDocId) || documents[0];
   }, [documents, activeDocId]);
 
+  const [splitPreviewMarkdown, setSplitPreviewMarkdown] = useState<string>(activeDoc.content);
+  const splitPreviewDocIdRef = useRef<string>(activeDoc.id);
+
+  useEffect(() => {
+    if (mode !== 'split' || splitPreviewDocIdRef.current !== activeDoc.id) {
+      splitPreviewDocIdRef.current = activeDoc.id;
+      setSplitPreviewMarkdown(activeDoc.content);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setSplitPreviewMarkdown(activeDoc.content);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [activeDoc.content, activeDoc.id, mode]);
+
+  useEffect(() => {
+    if (!statsPopoverOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        statsPopoverRef.current &&
+        !statsPopoverRef.current.contains(e.target as Node)
+      ) {
+        setStatsPopoverOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setStatsPopoverOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [statsPopoverOpen]);
+
   const stats = useMemo(() => calculateStats(activeDoc.content), [activeDoc.content]);
   const headings = useMemo(() => extractHeadings(activeDoc.content), [activeDoc.content]);
 
@@ -493,13 +530,17 @@ export default function App() {
     return previewSearchMatches[safeMatchIndex]?.blockId || null;
   }, [findOpen, mode, previewSearchMatches, safeMatchIndex]);
 
-  // Resolve local relative / custom-path images referenced in the active document on Tauri desktop
+  const [imageRetryTick, setImageRetryTick] = useState<number>(0);
+
+  // Resolve local relative / custom-path images referenced in active doc (Tauri desktop or Browser workspace folder)
   useEffect(() => {
-    if (!isTauriNativeClient()) return;
+    const isDesktop = isTauriNativeClient();
+    const hasBrowserWorkspace = !isDesktop && hasBoundBrowserWorkspaceRoot(activeDoc.id);
+    if (!isDesktop && !hasBrowserWorkspace) return;
     const sources = extractImageSources(activeDoc.content);
     if (sources.length === 0) return;
 
-    let cancelled = false;
+    const currentDocPath = activeDoc.filePath;
     for (const rawSrc of sources) {
       const trimmed = rawSrc.trim();
       const lower = trimmed.toLowerCase();
@@ -514,25 +555,37 @@ export default function App() {
         continue;
       }
 
-      const cacheKey = activeDoc.filePath
-        ? `${activeDoc.filePath}::${trimmed}`
-        : trimmed;
-      if (imageAssets[cacheKey] || attemptedLocalImagesRef.current.has(cacheKey)) {
+      const cacheKey = currentDocPath ? `${currentDocPath}::${trimmed}` : trimmed;
+      if (
+        imageAssetsRef.current[cacheKey] ||
+        attemptedLocalImagesRef.current.has(cacheKey) ||
+        inFlightLocalImagesRef.current.has(cacheKey)
+      ) {
         continue;
       }
-      attemptedLocalImagesRef.current.add(cacheKey);
 
-      readLocalImageForDocument(activeDoc.filePath, trimmed).then((dataUrl) => {
-        if (!cancelled && dataUrl) {
-          setImageAssets((prev) => ({ ...prev, [cacheKey]: dataUrl }));
-        }
-      });
+      inFlightLocalImagesRef.current.add(cacheKey);
+      const loader = isDesktop
+        ? readLocalImageForDocument(currentDocPath, trimmed)
+        : readBrowserWorkspaceRelativeImage(activeDoc.id, trimmed);
+      void loader
+        .then((dataUrl) => {
+          if (dataUrl) {
+            setImageAssets((prev) =>
+              prev[cacheKey] === dataUrl ? prev : { ...prev, [cacheKey]: dataUrl }
+            );
+          } else {
+            attemptedLocalImagesRef.current.add(cacheKey);
+          }
+        })
+        .catch(() => {
+          attemptedLocalImagesRef.current.add(cacheKey);
+        })
+        .finally(() => {
+          inFlightLocalImagesRef.current.delete(cacheKey);
+        });
     }
-
-    return () => {
-      cancelled = true;
-    };
-  }, [activeDoc.content, activeDoc.filePath, imageAssets]);
+  }, [activeDoc.content, activeDoc.filePath, activeDoc.id, imageRetryTick]);
 
   const effectiveProseFontClass = useMemo(() => {
     if (settings.proseFont === 'serif') return 'font-prose-serif';
@@ -952,7 +1005,6 @@ export default function App() {
           const savedPath = result.path ?? targetDoc.filePath;
           if (savedPath) {
             diskBaselineRef.current.set(targetDoc.id, savedContent);
-            recordRecentFile(savedTitle, savedPath);
           }
           setDocuments((prev) =>
             prev.map((d) =>
@@ -981,7 +1033,6 @@ export default function App() {
       activeDoc.id,
       documents,
       imageAssets,
-      recordRecentFile,
       settings.customImageDir,
       settings.defaultDocDir,
       settings.saveMode,
@@ -1014,6 +1065,10 @@ export default function App() {
       void handleAutoSaveDoc(activeDoc.id);
     };
     const onWindowFocus = () => {
+      if (attemptedLocalImagesRef.current.size > 0) {
+        attemptedLocalImagesRef.current.clear();
+        setImageRetryTick((n) => n + 1);
+      }
       if (!isTauriNativeClient() || !activeDoc.filePath) return;
       const docId = activeDoc.id;
       const docPath = activeDoc.filePath;
@@ -1092,7 +1147,6 @@ export default function App() {
         const savedContent = result.content ?? targetDoc.content;
         if (savedPath) {
           diskBaselineRef.current.set(targetDoc.id, savedContent);
-          recordRecentFile(savedTitle, savedPath);
         }
 
         setDocuments((prev) =>
@@ -1123,37 +1177,68 @@ export default function App() {
       activeDoc.id,
       documents,
       imageAssets,
-      recordRecentFile,
       settings.customImageDir,
       showToast,
       triggerDownload,
     ]
   );
 
-  const openDocumentPayloads = useCallback(
-    (files: OpenedLocalFile[]) => {
-      if (files.length === 0) return;
-      for (const payload of files) {
-        if (payload.path) {
-          recordRecentFile(payload.name || '无标题', payload.path);
-        }
+  const handleCopyPathString = useCallback(
+    async (filePath: string | undefined) => {
+      if (!filePath) {
+        showToast('该文稿尚未保存到本地磁盘');
+        return;
       }
+      try {
+        await navigator.clipboard.writeText(filePath);
+        showToast(`已复制路径：${filePath}`);
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = filePath;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        showToast(`已复制路径：${filePath}`);
+      }
+    },
+    [showToast]
+  );
+
+  const openDocumentPayloads = useCallback(
+    (
+      files: Array<OpenedLocalFile & { pin?: boolean }>
+    ): MarkdownDocument | null => {
+      if (files.length === 0) return null;
+      let lastOpenedDoc: MarkdownDocument | null = null;
       setDocuments((prev) => {
         const nextDocs = [...prev];
         let targetActiveId: string | null = null;
 
         for (const payload of files) {
-          if (payload.path && isTauriNativeClient()) {
+          if (payload.path) {
+            const normTarget = payload.path.replace(/\\/g, '/').toLowerCase();
             const existingIdx = nextDocs.findIndex(
-              (d) => d.filePath === payload.path
+              (d) =>
+                d.filePath &&
+                d.filePath.replace(/\\/g, '/').toLowerCase() === normTarget
             );
             if (existingIdx !== -1) {
               const existing = nextDocs[existingIdx];
               targetActiveId = existing.id;
               diskBaselineRef.current.set(existing.id, payload.content);
-              if (!existing.isDirty && existing.content !== payload.content) {
-                nextDocs[existingIdx] = { ...existing, content: payload.content };
-              }
+              const nextDoc = {
+                ...existing,
+                content:
+                  !existing.isDirty && existing.content !== payload.content
+                    ? payload.content
+                    : existing.content,
+                isPinned: payload.pin ? true : existing.isPinned,
+              };
+              nextDocs[existingIdx] = nextDoc;
+              lastOpenedDoc = nextDoc;
               continue;
             }
           }
@@ -1164,6 +1249,7 @@ export default function App() {
             content: payload.content,
             filePath: payload.path,
             isDirty: false,
+            isPinned: Boolean(payload.pin),
             updatedAt: Date.now(),
           };
           if (payload.path) {
@@ -1173,9 +1259,17 @@ export default function App() {
           if (payload.browserHandle) {
             bindBrowserFileHandle(newDoc.id, payload.browserHandle);
           }
+          if (payload.browserRootHandle) {
+            bindBrowserDocWorkspaceRoot(
+              newDoc.id,
+              payload.browserRootHandle,
+              payload.docRelDir || ''
+            );
+          }
 
           nextDocs.push(newDoc);
           targetActiveId = newDoc.id;
+          lastOpenedDoc = newDoc;
         }
 
         if (targetActiveId) {
@@ -1183,13 +1277,14 @@ export default function App() {
         }
         return nextDocs;
       });
+      return lastOpenedDoc;
     },
-    [recordRecentFile]
+    []
   );
 
   const openDocumentPayload = useCallback(
-    (payload: OpenedLocalFile) => {
-      openDocumentPayloads([payload]);
+    (payload: OpenedLocalFile & { pin?: boolean }) => {
+      return openDocumentPayloads([payload]);
     },
     [openDocumentPayloads]
   );
@@ -1222,57 +1317,106 @@ export default function App() {
     }
   }, [openDocumentPayload, showToast]);
 
-  const handleOpenRecentFile = useCallback(
-    async (entry: RecentFileEntry) => {
-      const existing = documents.find((d) => d.filePath === entry.filePath);
-      if (existing) {
-        setActiveDocId(existing.id);
-        return;
-      }
-      if (!isTauriNativeClient()) {
-        showToast('网页模式下请点击「打开本地」重新授权文件访问');
-        return;
-      }
-      const content = await readLocalFileContent(entry.filePath);
-      if (content === null) {
-        showToast(`未找到文件：${entry.filePath}`);
-        return;
-      }
-      openDocumentPayload({
-        path: entry.filePath,
-        name: entry.title,
-        content,
-      });
-    },
-    [documents, openDocumentPayload, showToast]
-  );
-
   const handlePickWorkspaceFolder = useCallback(async () => {
     try {
       const res = await pickWorkspaceMarkdownFolder();
       if (res) {
-        setWorkspaceFolderName(res.folderName);
-        setWorkspaceEntries(res.entries);
-        showToast(`已打开工作区：${res.folderName}`);
+        const nextFolder: WorkspaceFolderState = {
+          id: `ws-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          folderName: res.folderName,
+          rootPath: res.rootPath,
+          rootDirHandle: res.rootDirHandle,
+          entries: res.entries,
+        };
+        setWorkspaceFolders((prev) => {
+          const existingIdx = prev.findIndex((f) => f.folderName === res.folderName);
+          if (existingIdx !== -1) {
+            const copy = [...prev];
+            copy[existingIdx] = nextFolder;
+            return copy;
+          }
+          return [...prev, nextFolder];
+        });
+        setSidebarOpen(true);
+        showToast(`已打开文件夹：${res.folderName}`);
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : '打开文件夹失败');
     }
   }, [showToast]);
 
-  const handleOpenWorkspaceEntry = useCallback(
-    async (entry: WorkspaceTreeEntry) => {
-      if (entry.isDir || !entry.handle) return;
+  const handleCreateFileInFolder = useCallback(
+    async (folderId: string, fileName: string) => {
+      const folder = workspaceFolders.find((f) => f.id === folderId);
+      if (!folder) return;
       try {
-        const opened = await openWorkspaceFileHandle(entry.handle);
-        if (opened) {
-          openDocumentPayload(opened);
+        const { opened, entries } = await createWorkspaceMarkdownFile({
+          rootPath: folder.rootPath,
+          rootDirHandle: folder.rootDirHandle,
+          fileName,
+        });
+        setWorkspaceFolders((prev) =>
+          prev.map((f) => (f.id === folderId ? { ...f, entries } : f))
+        );
+        openDocumentPayload(opened);
+        showToast(`已新建文稿：${opened.name}.md`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '新建文件失败');
+      }
+    },
+    [openDocumentPayload, showToast, workspaceFolders]
+  );
+
+  const handleCloseWorkspaceFolder = useCallback((folderId: string) => {
+    setWorkspaceFolders((prev) => prev.filter((f) => f.id !== folderId));
+  }, []);
+
+  const handleTogglePinDoc = useCallback((docId: string) => {
+    setDocuments((prev) =>
+      prev.map((d) => (d.id === docId ? { ...d, isPinned: !d.isPinned } : d))
+    );
+  }, []);
+
+  const handleOpenWorkspaceEntry = useCallback(
+    async (
+      entry: WorkspaceTreeEntry,
+      options?: {
+        pin?: boolean;
+        action?: 'export-html' | 'print-pdf' | 'copy-rich';
+      }
+    ) => {
+      if (entry.isDir || (!entry.handle && !entry.fullPath)) return;
+      try {
+        const opened = await openWorkspaceFileHandle(entry);
+        if (!opened) return;
+        const targetDoc = openDocumentPayload({
+          ...opened,
+          pin: options?.pin,
+        });
+        if (options?.action === 'export-html') {
+          await handleExportHtml({
+            id: targetDoc?.id || 'temp',
+            title: opened.name,
+            content: opened.content,
+            filePath: opened.path,
+            updatedAt: Date.now(),
+          });
+        } else if (options?.action === 'copy-rich') {
+          await handleCopyRichText({
+            id: targetDoc?.id || 'temp',
+            title: opened.name,
+            content: opened.content,
+            filePath: opened.path,
+            updatedAt: Date.now(),
+          });
+        } else if (options?.action === 'print-pdf') {
+          window.setTimeout(() => window.print(), 100);
         }
       } catch (err) {
         showToast(err instanceof Error ? err.message : '打开文稿失败');
       }
     },
-    [openDocumentPayload, showToast]
+    [handleCopyRichText, handleExportHtml, openDocumentPayload, showToast]
   );
 
   const handleOpenRelativeDoc = useCallback(
@@ -1413,12 +1557,22 @@ export default function App() {
     [openDocumentPayload]
   );
 
+  const pushClosedDoc = useCallback((doc: MarkdownDocument) => {
+    const snapshot: MarkdownDocument = {
+      ...doc,
+      isDirty: doc.filePath ? false : doc.isDirty,
+    };
+    const filtered = closedDocsRef.current.filter((d) => d.id !== doc.id);
+    closedDocsRef.current = [snapshot, ...filtered].slice(0, 10);
+  }, []);
+
   const performCloseDoc = useCallback(
     (id: string) => {
       releaseBrowserFileHandle(id);
       setDocuments((prev) => {
         const idx = prev.findIndex((d) => d.id === id);
         if (idx === -1) return prev;
+        pushClosedDoc(prev[idx]);
         const remaining = prev.filter((d) => d.id !== id);
         if (remaining.length === 0) {
           const fresh = createBlankDocument([]);
@@ -1432,8 +1586,46 @@ export default function App() {
         return remaining;
       });
     },
-    [activeDocId]
+    [activeDocId, pushClosedDoc]
   );
+
+  const handleReopenClosedDoc = useCallback(async () => {
+    const last = closedDocsRef.current.shift();
+    if (!last) {
+      showToast('没有可恢复的已关闭标签');
+      return;
+    }
+
+    if (last.filePath && isTauriNativeClient()) {
+      const already = documents.find((d) => d.filePath === last.filePath);
+      if (already) {
+        setActiveDocId(already.id);
+        return;
+      }
+      const diskContent = await readLocalFileContent(last.filePath);
+      if (diskContent !== null) {
+        diskBaselineRef.current.set(last.id, diskContent);
+        const restored: MarkdownDocument = {
+          ...last,
+          content: diskContent,
+          isDirty: false,
+          updatedAt: Date.now(),
+        };
+        setDocuments((prev) => [...prev, restored]);
+        setActiveDocId(restored.id);
+        showToast(`已恢复标签：${restored.title || '无标题'}`);
+        return;
+      }
+    }
+
+    const existsById = documents.some((d) => d.id === last.id);
+    const restored: MarkdownDocument = existsById
+      ? { ...last, id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` }
+      : last;
+    setDocuments((prev) => [...prev, restored]);
+    setActiveDocId(restored.id);
+    showToast(`已恢复标签：${restored.title || '无标题'}`);
+  }, [documents, showToast]);
 
   const requestCloseDoc = useCallback(
     (id: string) => {
@@ -1452,6 +1644,11 @@ export default function App() {
     (keepId: string) => {
       const others = documents.filter((d) => d.id !== keepId);
       const cleanIds = new Set(others.filter((d) => !d.isDirty).map((d) => d.id));
+      for (const d of others) {
+        if (cleanIds.has(d.id)) {
+          pushClosedDoc(d);
+        }
+      }
       for (const cid of cleanIds) {
         releaseBrowserFileHandle(cid);
       }
@@ -1508,6 +1705,12 @@ export default function App() {
           setFindOpen(true);
           setFindFocusTarget('find');
           setFindFocusTrigger((n) => n + 1);
+        } else if (e.shiftKey && keyLower === 'f') {
+          e.preventDefault();
+          setGlobalSearchOpen(true);
+        } else if (e.shiftKey && keyLower === 't') {
+          e.preventDefault();
+          void handleReopenClosedDoc();
         } else if (!e.shiftKey && keyLower === 'h') {
           e.preventDefault();
           setFindOpen(true);
@@ -1562,6 +1765,7 @@ export default function App() {
     handleCreateDoc,
     handleOpenLocalFile,
     handlePrintPdf,
+    handleReopenClosedDoc,
     handleSaveDoc,
     handleSwitchMode,
     handleUploadImages,
@@ -1643,22 +1847,27 @@ export default function App() {
         </div>
       )}
 
-      {/* Left Sidebar Rail (with Bottom-Left Shortcuts & Settings) */}
-      <LeftRail
-        sidebarOpen={sidebarOpen}
-        onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onOpenShortcuts={() => setShortcutsOpen(true)}
-        hasUpdateAvailable={
-          updateController.updateResult?.status === 'update-available'
-        }
-      />
-
-      {/* Right Workspace Column: Multi-Tab Top Bar + Drawer & Editor Canvas */}
+      {/* Workspace Column: AGY-Style Top Nav + Drawer & Editor Canvas */}
       <div className="print-canvas flex-1 flex flex-col min-w-0 min-h-0">
         <TopHeader
           documents={documents}
           activeDocId={activeDoc.id}
+          sidebarOpen={sidebarOpen}
+          onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
+          onOpenLocalFile={handleOpenLocalFile}
+          onPickWorkspaceFolder={() => {
+            void handlePickWorkspaceFolder();
+          }}
+          onOpenGlobalSearch={() => setGlobalSearchOpen(true)}
+          onCheckUpdates={() => {
+            setSettingsOpen(true);
+            void updateController.check(true);
+          }}
+          hasUpdateAvailable={
+            updateController.updateResult?.status === 'update-available'
+          }
           onSelectDoc={(id) => {
             if (id !== activeDoc.id) {
               void handleAutoSaveDoc(activeDoc.id);
@@ -1668,6 +1877,7 @@ export default function App() {
           onCreateDoc={handleCreateDoc}
           onCloseDoc={requestCloseDoc}
           onCloseOtherDocs={handleCloseOtherDocs}
+          onTogglePinDoc={handleTogglePinDoc}
           onRenameDoc={(id, nextTitle) => {
             void handleRenameDoc(id, nextTitle);
           }}
@@ -1704,9 +1914,11 @@ export default function App() {
 
           <Sidebar
             open={sidebarOpen}
-            onClose={() => setSidebarOpen(false)}
+            width={sidebarWidth}
+            onWidthChange={setSidebarWidth}
             documents={documents}
             activeDocId={activeDoc.id}
+            activeDocFilePath={activeDoc.filePath}
             onSelectDoc={(id) => {
               if (id !== activeDoc.id) {
                 void handleAutoSaveDoc(activeDoc.id);
@@ -1716,30 +1928,36 @@ export default function App() {
                 setSidebarOpen(false);
               }
             }}
-            onCreateDoc={handleCreateDoc}
-            onDeleteDoc={requestCloseDoc}
-            headings={headings}
-            onJumpToHeading={handleJumpToHeading}
-            onOpenLocalFile={handleOpenLocalFile}
-            onExportHtml={() => {
-              void handleExportHtml(activeDoc);
+            onCloseDoc={requestCloseDoc}
+            onCloseOtherDocs={handleCloseOtherDocs}
+            onTogglePinDoc={handleTogglePinDoc}
+            onRenameDoc={(id, nextTitle) => {
+              void handleRenameDoc(id, nextTitle);
             }}
-            onPrintPdf={() => handlePrintPdf(activeDoc.id)}
-            onCopyRichText={() => {
-              void handleCopyRichText(activeDoc);
+            onSaveDoc={(id) => {
+              void handleSaveDoc(id, false);
             }}
-            recentFiles={recentFiles}
-            onOpenRecentFile={(entry) => {
-              void handleOpenRecentFile(entry);
+            onCopyDocPath={(filePath) => {
+              void handleCopyPathString(filePath);
             }}
-            onClearRecentFiles={() => setRecentFiles([])}
-            workspaceFolderName={workspaceFolderName}
-            workspaceEntries={workspaceEntries}
+            onRevealDoc={handleRevealDoc}
+            onExportHtml={(doc) => {
+              void handleExportHtml(doc);
+            }}
+            onPrintPdf={handlePrintPdf}
+            onCopyRichText={(doc) => {
+              void handleCopyRichText(doc);
+            }}
+            workspaceFolders={workspaceFolders}
             onPickWorkspaceFolder={() => {
               void handlePickWorkspaceFolder();
             }}
-            onOpenWorkspaceEntry={(entry) => {
-              void handleOpenWorkspaceEntry(entry);
+            onRequestRemoveWorkspaceFolder={(folderId) =>
+              setPendingRemoveFolderId(folderId)
+            }
+            onCreateFileInFolder={handleCreateFileInFolder}
+            onOpenWorkspaceEntry={(entry, options) => {
+              void handleOpenWorkspaceEntry(entry, options);
             }}
           />
 
@@ -1844,6 +2062,7 @@ export default function App() {
                   interactive={true}
                   proseFontClass={effectiveProseFontClass}
                   canvasWidth={settings.canvasWidth}
+                  enableRichDiagrams={settings.enableRichDiagrams !== false}
                   searchQuery={findOpen ? findQuery : undefined}
                   searchCaseSensitive={findCaseSensitive}
                   activeSearchBlockId={activeSearchBlockId}
@@ -1865,6 +2084,7 @@ export default function App() {
                     }}
                     enableMultiCursorSelectWord={true}
                     typewriterScroll={Boolean(settings.typewriterScroll)}
+                    showLineNumbers={Boolean(settings.showLineNumbers)}
                     canvasWidth={settings.canvasWidth}
                     searchMatches={sourceSearchMatches}
                     activeSearchMatchIndex={safeMatchIndex}
@@ -1879,6 +2099,7 @@ export default function App() {
                     interactive={false}
                     proseFontClass={effectiveProseFontClass}
                     canvasWidth={settings.canvasWidth}
+                    enableRichDiagrams={settings.enableRichDiagrams !== false}
                   />
                 </div>
               </>
@@ -1904,6 +2125,7 @@ export default function App() {
                     }}
                     enableMultiCursorSelectWord={false}
                     typewriterScroll={Boolean(settings.typewriterScroll)}
+                    showLineNumbers={Boolean(settings.showLineNumbers)}
                     isSplitPane={true}
                     onScrollLine={handleSourceScrollLine}
                     searchMatches={sourceSearchMatches}
@@ -1936,7 +2158,7 @@ export default function App() {
                 <div className="print-canvas flex-1 min-w-0 min-h-0 h-1/2 md:h-full overflow-hidden">
                   <DirectPreview
                     ref={directPreviewRef}
-                    markdown={activeDoc.content}
+                    markdown={splitPreviewMarkdown}
                     onChange={updateActiveContent}
                     onOpenRelativeDoc={(href) => {
                       void handleOpenRelativeDoc(href);
@@ -1945,6 +2167,7 @@ export default function App() {
                     docFilePath={activeDoc.filePath}
                     interactive={false}
                     proseFontClass={effectiveProseFontClass}
+                    enableRichDiagrams={settings.enableRichDiagrams !== false}
                     isSplitPane={true}
                     onScrollLine={handlePreviewScrollLine}
                   />
@@ -1957,19 +2180,76 @@ export default function App() {
               <div
                 role="status"
                 aria-live="polite"
-                className="no-print fixed bottom-3 left-16 z-30 px-3 py-1.5 rounded-lg bg-surface border border-hairline text-xs text-ink-secondary shadow-sm pointer-events-none"
+                className="no-print fixed bottom-3 left-5 z-30 px-3 py-1.5 rounded-lg bg-surface border border-hairline text-xs text-ink-secondary shadow-sm pointer-events-none"
               >
                 {statusMessage}
               </div>
             )}
 
-            {/* Whisper-Quiet Corner Word Count */}
+            {/* Whisper-Quiet Clickable Corner Word Count & Detailed Stats Popover */}
             {settings.showWordCount && (
               <div
+                ref={statsPopoverRef}
                 aria-live="polite"
-                className="no-print fixed bottom-3 right-5 text-[11px] text-ink-muted/60 tabular-nums select-none pointer-events-none"
+                className="no-print fixed bottom-3 right-5 z-20"
               >
-                {stats.totalUnits} 字
+                {statsPopoverOpen && (
+                  <div
+                    role="dialog"
+                    aria-label="文稿字数与结构统计"
+                    className="mb-2 w-56 rounded-xl border border-hairline bg-surface p-3 shadow-lg text-xs text-ink space-y-1.5"
+                  >
+                    <div className="text-[11px] font-semibold text-ink-secondary pb-1 border-b border-hairline/70">
+                      文稿统计详情
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-ink-muted">中文 / 字符块</span>
+                      <span className="tabular-nums font-medium">{stats.cjkChars} 字</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-ink-muted">英文 / 单词</span>
+                      <span className="tabular-nums font-medium">{stats.latinWords} 词</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-ink-muted">预计阅读时间</span>
+                      <span className="tabular-nums font-medium">
+                        约 {stats.readingMinutes} 分钟
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-ink-muted">总行数</span>
+                      <span className="tabular-nums font-medium">{stats.lineCount} 行</span>
+                    </div>
+                    {stats.taskTotal > 0 && (
+                      <div className="flex items-center justify-between">
+                        <span className="text-ink-muted">待办完成进度</span>
+                        <span className="tabular-nums font-medium">
+                          {stats.taskDone} / {stats.taskTotal}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between">
+                      <span className="text-ink-muted">体积占用</span>
+                      <span className="tabular-nums font-medium">
+                        {stats.byteSize >= 1024
+                          ? `${(stats.byteSize / 1024).toFixed(1)} KB`
+                          : `${stats.byteSize} B`}
+                      </span>
+                    </div>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setStatsPopoverOpen((prev) => !prev)}
+                  title="点击查看字数、行数、待办进度与阅读耗时详情"
+                  className={`px-2 py-0.5 rounded-md text-[11px] tabular-nums transition-colors cursor-pointer ${
+                    statsPopoverOpen
+                      ? 'bg-subtle text-ink border border-hairline'
+                      : 'text-ink-muted/70 hover:text-ink hover:bg-subtle/80'
+                  }`}
+                >
+                  {stats.totalUnits} 字
+                </button>
               </div>
             )}
           </main>
@@ -1995,6 +2275,32 @@ export default function App() {
       <ShortcutsModal
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
+      />
+
+      {/* Cross-Document Global Search Palette */}
+      <GlobalSearchModal
+        open={globalSearchOpen}
+        documents={documents}
+        activeDocId={activeDoc.id}
+        onClose={() => setGlobalSearchOpen(false)}
+        onSelectHit={(hit: GlobalSearchHit) => {
+          setGlobalSearchOpen(false);
+          const switchedDoc = hit.docId !== activeDoc.id;
+          if (switchedDoc) {
+            void handleAutoSaveDoc(activeDoc.id);
+            setActiveDocId(hit.docId);
+          }
+          window.setTimeout(
+            () => {
+              if (mode === 'preview') {
+                directPreviewRef.current?.scrollToLineSilent(hit.line);
+              } else {
+                sourceEditorRef.current?.selectRange(hit.start, hit.end, true);
+              }
+            },
+            switchedDoc ? 40 : 0
+          );
+        }}
       />
 
       {/* Automatic Update Available Dialog */}
@@ -2044,6 +2350,59 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Confirmation Dialog when removing an opened folder from Sidebar */}
+      {(() => {
+        const targetFolder = pendingRemoveFolderId
+          ? workspaceFolders.find((f) => f.id === pendingRemoveFolderId) || null
+          : null;
+        if (!targetFolder) return null;
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/35 flex items-center justify-center p-4"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setPendingRemoveFolderId(null);
+              }
+            }}
+          >
+            <div
+              role="alertdialog"
+              aria-modal="true"
+              aria-labelledby="remove-folder-confirm-title"
+              className="w-full max-w-sm rounded-2xl bg-surface border border-hairline p-5 space-y-4 text-ink"
+            >
+              <div className="space-y-1.5">
+                <h2 id="remove-folder-confirm-title" className="text-sm font-semibold">
+                  移除文件夹“{targetFolder.folderName}”？
+                </h2>
+                <p className="text-xs text-ink-muted leading-relaxed">
+                  仅会从左侧项目列表移除，不会删除本地磁盘上的任何文件。
+                </p>
+              </div>
+              <div className="flex items-center justify-end gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setPendingRemoveFolderId(null)}
+                  className="px-3 py-1.5 rounded-lg border border-hairline text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleCloseWorkspaceFolder(targetFolder.id);
+                    setPendingRemoveFolderId(null);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-accent text-accent-fg font-medium hover:opacity-90 transition-opacity cursor-pointer"
+                >
+                  确认移除
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Unsaved Changes Confirmation Dialog when closing a dirty tab */}
       {pendingCloseDoc && (

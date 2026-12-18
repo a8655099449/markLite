@@ -1,0 +1,252 @@
+import React, { useEffect, useRef } from 'react';
+import {
+  Copy,
+  FileCode,
+  FolderOpen,
+  Pencil,
+  Pin,
+  PinOff,
+  Printer,
+  Save,
+  X,
+} from 'lucide-react';
+
+export interface DocContextMenuTarget {
+  docId?: string;
+  title: string;
+  filePath?: string;
+  isPinned: boolean;
+}
+
+interface DocContextMenuProps {
+  target: DocContextMenuTarget;
+  position: { x: number; y: number };
+  isNativeDesktop: boolean;
+  canCloseOthers?: boolean;
+  onClose: () => void;
+  onTogglePin: () => void;
+  onRename?: () => void;
+  onCopyPath: () => void;
+  onSave?: () => void;
+  onReveal?: () => void;
+  onExportHtml: () => void;
+  onPrintPdf: () => void;
+  onCopyRichText: () => void;
+  onCloseTab?: () => void;
+  onCloseOtherTabs?: () => void;
+}
+
+export const DocContextMenu: React.FC<DocContextMenuProps> = ({
+  target,
+  position,
+  isNativeDesktop,
+  canCloseOthers = false,
+  onClose,
+  onTogglePin,
+  onRename,
+  onCopyPath,
+  onSave,
+  onReveal,
+  onExportHtml,
+  onPrintPdf,
+  onCopyRichText,
+  onCloseTab,
+  onCloseOtherTabs,
+}) => {
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handlePointerDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        onClose();
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [onClose]);
+
+  return (
+    <div
+      ref={menuRef}
+      role="menu"
+      aria-label="文档操作菜单"
+      onContextMenu={(e) => e.preventDefault()}
+      style={{ left: position.x, top: position.y }}
+      className="fixed z-50 w-48 rounded-xl border border-hairline bg-surface p-1 shadow-lg text-xs text-ink select-none"
+    >
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          onClose();
+          onTogglePin();
+        }}
+        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+      >
+        {target.isPinned ? (
+          <>
+            <PinOff className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+            <span>取消置顶</span>
+          </>
+        ) : (
+          <>
+            <Pin className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+            <span>置顶文稿</span>
+          </>
+        )}
+      </button>
+
+      {onRename && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onClose();
+            onRename();
+          }}
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+        >
+          <Pencil className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+          <span>重命名</span>
+        </button>
+      )}
+
+      <button
+        type="button"
+        role="menuitem"
+        disabled={!target.filePath}
+        onClick={() => {
+          onClose();
+          onCopyPath();
+        }}
+        className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left transition-colors ${
+          target.filePath
+            ? 'hover:bg-subtle cursor-pointer'
+            : 'text-ink-muted/50 cursor-not-allowed'
+        }`}
+      >
+        <Copy className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+        <span>{target.filePath ? '复制路径' : '复制路径（未保存）'}</span>
+      </button>
+
+      {onSave && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onClose();
+            onSave();
+          }}
+          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+        >
+          <span className="flex items-center gap-2">
+            <Save className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+            <span>保存</span>
+          </span>
+          <span className="text-[10px] text-ink-muted">Ctrl+S</span>
+        </button>
+      )}
+
+      {isNativeDesktop && target.filePath && onReveal && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onClose();
+            onReveal();
+          }}
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+        >
+          <FolderOpen className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+          <span>打开所在文件夹</span>
+        </button>
+      )}
+
+      <div className="my-1 h-px bg-hairline" aria-hidden="true" />
+
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          onClose();
+          onExportHtml();
+        }}
+        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+      >
+        <FileCode className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+        <span>导出独立 HTML</span>
+      </button>
+
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          onClose();
+          onPrintPdf();
+        }}
+        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+      >
+        <Printer className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+        <span>打印 / 导出 PDF</span>
+      </button>
+
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          onClose();
+          onCopyRichText();
+        }}
+        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+      >
+        <Copy className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+        <span>复制为富文本格式</span>
+      </button>
+
+      {(onCloseTab || canCloseOthers) && (
+        <>
+          <div className="my-1 h-px bg-hairline" aria-hidden="true" />
+
+          {onCloseTab && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onClose();
+                onCloseTab();
+              }}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+              <span>关闭标签</span>
+            </button>
+          )}
+
+          {canCloseOthers && onCloseOtherTabs && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onClose();
+                onCloseOtherTabs();
+              }}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+            >
+              <span className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>关闭其他标签</span>
+            </button>
+          )}
+        </>
+      )}
+    </div>
+  );
+};

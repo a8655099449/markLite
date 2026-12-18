@@ -1,4 +1,5 @@
 import type {
+  CalloutVariant,
   CodeToken,
   DocumentStats,
   FormatActionType,
@@ -9,6 +10,14 @@ import type {
   ParsedBlock,
   TableAlign,
 } from '../types/editor';
+
+const DEFAULT_CALLOUT_TITLES: Record<CalloutVariant, string> = {
+  note: '注释',
+  tip: '提示',
+  important: '重要',
+  warning: '注意',
+  caution: '警告',
+};
 
 export function slugifyHeading(text: string, index: number): string {
   const cleaned = text
@@ -83,8 +92,10 @@ export function extractImageSources(markdown: string): string[] {
       collectTokens(block.tokens);
     } else if (block.type === 'paragraph') {
       block.lines.forEach(collectTokens);
-    } else if (block.type === 'blockquote') {
+    } else if (block.type === 'blockquote' || block.type === 'callout' || block.type === 'details') {
       block.paragraphs.forEach(collectTokens);
+    } else if (block.type === 'footnoteDef') {
+      collectTokens(block.tokens);
     } else if (block.type === 'list') {
       block.items.forEach((item) => collectTokens(item.tokens));
     } else if (block.type === 'table') {
@@ -127,6 +138,28 @@ export function parseInlineTokens(input: string): InlineToken[] {
       }
     }
 
+    // Inline math $...$ (single dollar, non-empty, no edge spaces, no newline)
+    if (input[i] === '$' && input[i + 1] !== '$' && input[i + 1] !== ' ' && i + 1 < input.length) {
+      let closeIdx = -1;
+      for (let k = i + 1; k < input.length; k++) {
+        if (input[k] === '\n') break;
+        if (input[k] === '\\') {
+          k += 1;
+          continue;
+        }
+        if (input[k] === '$' && input[k + 1] !== '$') {
+          closeIdx = k;
+          break;
+        }
+      }
+      if (closeIdx > i + 1 && input[closeIdx - 1] !== ' ') {
+        flushPlain();
+        tokens.push({ type: 'math', value: input.slice(i + 1, closeIdx) });
+        i = closeIdx + 1;
+        continue;
+      }
+    }
+
     // Image ![alt](src)
     if (input[i] === '!' && input[i + 1] === '[') {
       const closeBracket = input.indexOf(']', i + 2);
@@ -140,6 +173,17 @@ export function parseInlineTokens(input: string): InlineToken[] {
           i = closeParen + 1;
           continue;
         }
+      }
+    }
+
+    // Footnote reference [^id]
+    if (input[i] === '[' && input[i + 1] === '^') {
+      const fnMatch = input.slice(i).match(/^\[\^([A-Za-z0-9_-]+)\](?!:)/);
+      if (fnMatch) {
+        flushPlain();
+        tokens.push({ type: 'footnoteRef', id: fnMatch[1] });
+        i += fnMatch[0].length;
+        continue;
       }
     }
 
@@ -370,8 +414,12 @@ function isTableStart(lines: string[], idx: number): boolean {
 
 function startsSpecialBlock(lines: string[], idx: number): boolean {
   const line = lines[idx];
-  if (line.trim() === '') return true;
+  const trimmed = line.trim();
+  if (trimmed === '') return true;
   if (isFenceStart(line)) return true;
+  if (trimmed.startsWith('$$')) return true;
+  if (/^<details(?:\s+open)?\s*>/i.test(trimmed)) return true;
+  if (/^\[\^[A-Za-z0-9_-]+\]:/.test(trimmed)) return true;
   if (matchHeadingLine(line)) return true;
   if (isHrLine(line)) return true;
   if (isTableStart(lines, idx)) return true;
@@ -470,6 +518,152 @@ export function parseMarkdownBlocks(markdown: string): ParsedBlock[] {
       continue;
     }
 
+    // 1b. Block math $$...$$
+    if (line.trim().startsWith('$$')) {
+      const trimmed = line.trim();
+      const startLine = i;
+      if (trimmed.length > 4 && trimmed.endsWith('$$')) {
+        const formula = trimmed.slice(2, -2).trim();
+        blocks.push({
+          id: `blk-${startLine}`,
+          type: 'math',
+          formula,
+          raw: line,
+          startLine,
+          endLine: startLine,
+        });
+        i += 1;
+        continue;
+      }
+      i += 1;
+      const formulaLines: string[] = [];
+      const firstRest = trimmed.slice(2).trim();
+      if (firstRest) formulaLines.push(firstRest);
+      while (i < lines.length && !lines[i].trim().endsWith('$$')) {
+        formulaLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) {
+        const closingRest = lines[i].trim().slice(0, -2).trim();
+        if (closingRest) formulaLines.push(closingRest);
+      }
+      const endLine = i < lines.length ? i : lines.length - 1;
+      if (i < lines.length) {
+        i += 1;
+      }
+      blocks.push({
+        id: `blk-${startLine}`,
+        type: 'math',
+        formula: formulaLines.join('\n').trim(),
+        raw: lines.slice(startLine, endLine + 1).join('\n'),
+        startLine,
+        endLine,
+      });
+      continue;
+    }
+
+    // 1c. Collapsible <details><summary>...</summary>...</details> (single-line or multi-line)
+    if (/^<details(?:\s+open)?\s*>/i.test(line.trim())) {
+      const startLine = i;
+      const trimmedFirst = line.trim();
+      let summary = '展开查看详情';
+      const bodyLines: string[] = [];
+
+      const singleLineMatch = trimmedFirst.match(
+        /^<details(?:\s+open)?\s*>(.*)<\/details>\s*$/i
+      );
+      let endLine = startLine;
+      if (singleLineMatch) {
+        let rest = singleLineMatch[1];
+        const sumMatch = rest.match(/<summary>(.*?)<\/summary>/i);
+        if (sumMatch) {
+          summary = sumMatch[1].trim() || '展开查看详情';
+          rest = rest.replace(sumMatch[0], '');
+        }
+        if (rest.trim()) {
+          bodyLines.push(rest.trim());
+        }
+        i += 1;
+      } else {
+        const firstInner = trimmedFirst.replace(/^<details(?:\s+open)?\s*>/i, '');
+        const innerLines: string[] = [];
+        if (firstInner.trim()) innerLines.push(firstInner);
+        i += 1;
+        while (i < lines.length && !/<\/details>\s*$/i.test(lines[i].trim())) {
+          innerLines.push(lines[i]);
+          i += 1;
+        }
+        if (i < lines.length) {
+          const closingBefore = lines[i].trim().replace(/<\/details>\s*$/i, '').trim();
+          if (closingBefore) innerLines.push(closingBefore);
+          endLine = i;
+          i += 1;
+        } else {
+          endLine = lines.length - 1;
+        }
+        for (const rawInner of innerLines) {
+          const sumMatch = rawInner.trim().match(/^<summary>(.*?)<\/summary>(.*)$/i);
+          if (sumMatch && summary === '展开查看详情') {
+            summary = sumMatch[1].trim() || '展开查看详情';
+            if (sumMatch[2].trim()) bodyLines.push(sumMatch[2].trim());
+          } else {
+            bodyLines.push(rawInner);
+          }
+        }
+      }
+      const paragraphs: InlineToken[][] = [];
+      let paraBuf: string[] = [];
+      for (const bl of bodyLines) {
+        if (bl.trim() === '') {
+          if (paraBuf.length > 0) {
+            paragraphs.push(parseInlineTokens(paraBuf.join(' ')));
+            paraBuf = [];
+          }
+        } else {
+          paraBuf.push(bl.trim());
+        }
+      }
+      if (paraBuf.length > 0) {
+        paragraphs.push(parseInlineTokens(paraBuf.join(' ')));
+      }
+      blocks.push({
+        id: `blk-${startLine}`,
+        type: 'details',
+        summary,
+        body: bodyLines.join('\n').trim(),
+        paragraphs,
+        raw: lines.slice(startLine, endLine + 1).join('\n'),
+        startLine,
+        endLine,
+      });
+      continue;
+    }
+
+    // 1d. Footnote definition [^id]: text
+    const fnDefMatch = line.trim().match(/^\[\^([A-Za-z0-9_-]+)\]:\s*(.*)$/);
+    if (fnDefMatch) {
+      const startLine = i;
+      const footnoteId = fnDefMatch[1];
+      const parts = [fnDefMatch[2].trim()];
+      i += 1;
+      while (i < lines.length && /^(?:  +|\t)\S/.test(lines[i])) {
+        parts.push(lines[i].trim());
+        i += 1;
+      }
+      const endLine = i - 1;
+      const text = parts.filter(Boolean).join(' ');
+      blocks.push({
+        id: `blk-${startLine}`,
+        type: 'footnoteDef',
+        footnoteId,
+        tokens: parseInlineTokens(text),
+        raw: lines.slice(startLine, endLine + 1).join('\n'),
+        startLine,
+        endLine,
+      });
+      continue;
+    }
+
     // 2. ATX Heading # .. ###### (including empty "# " / "## " while typing)
     const headingMatch = matchHeadingLine(line);
     if (headingMatch) {
@@ -533,7 +727,7 @@ export function parseMarkdownBlocks(markdown: string): ParsedBlock[] {
       continue;
     }
 
-    // 5. Blockquote > ...
+    // 5. Blockquote > ... or GFM Callout > [!NOTE] ...
     if (line.trimStart().startsWith('>')) {
       const startLine = i;
       const quoteLines: string[] = [];
@@ -542,6 +736,41 @@ export function parseMarkdownBlocks(markdown: string): ParsedBlock[] {
         i += 1;
       }
       const endLine = i - 1;
+
+      const calloutHeader = quoteLines[0]?.trim().match(
+        /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+(.*))?$/i
+      );
+      if (calloutHeader) {
+        const variant = calloutHeader[1].toLowerCase() as CalloutVariant;
+        const customTitle = calloutHeader[2]?.trim() || '';
+        const paragraphs: InlineToken[][] = [];
+        let currentPara: string[] = [];
+        for (const qLine of quoteLines.slice(1)) {
+          if (qLine.trim() === '') {
+            if (currentPara.length > 0) {
+              paragraphs.push(parseInlineTokens(currentPara.join(' ')));
+              currentPara = [];
+            }
+          } else {
+            currentPara.push(qLine.trim());
+          }
+        }
+        if (currentPara.length > 0) {
+          paragraphs.push(parseInlineTokens(currentPara.join(' ')));
+        }
+        blocks.push({
+          id: `blk-${startLine}`,
+          type: 'callout',
+          variant,
+          title: customTitle || DEFAULT_CALLOUT_TITLES[variant],
+          paragraphs,
+          raw: lines.slice(startLine, endLine + 1).join('\n'),
+          startLine,
+          endLine,
+        });
+        continue;
+      }
+
       const paragraphs: InlineToken[][] = [];
       let currentPara: string[] = [];
       for (const qLine of quoteLines) {
@@ -1098,6 +1327,10 @@ function inlineTokensToSafeHtml(
           return escapeHtml(tok.value);
         case 'code':
           return `<code>${escapeHtml(tok.value)}</code>`;
+        case 'math':
+          return `<code class="md-math">${escapeHtml(tok.value)}</code>`;
+        case 'footnoteRef':
+          return `<sup><a href="#fn-${escapeHtml(tok.id)}" id="fnref-${escapeHtml(tok.id)}">[${escapeHtml(tok.id)}]</a></sup>`;
         case 'bold':
           return `<strong>${inlineTokensToSafeHtml(tok.children, assets, docFilePath)}</strong>`;
         case 'italic':
@@ -1229,6 +1462,25 @@ function renderMarkdownToBodyHtml(
           return `<pre${preStyle}><code>${escapeHtml(blk.code)}</code></pre>`;
         case 'blockquote':
           return `<blockquote${quoteStyle}>${blk.paragraphs.map((p) => `<p>${inlineTokensToSafeHtml(p, assets, docFilePath)}</p>`).join('')}</blockquote>`;
+        case 'callout': {
+          const calloutBody = blk.paragraphs
+            .map((p) => `<p>${inlineTokensToSafeHtml(p, assets, docFilePath)}</p>`)
+            .join('');
+          if (inlineStyled) {
+            return `<blockquote${quoteStyle}><p><strong>${escapeHtml(blk.title)}</strong></p>${calloutBody}</blockquote>`;
+          }
+          return `<div class="callout callout-${blk.variant}"><div class="callout-title">${escapeHtml(blk.title)}</div>${calloutBody}</div>`;
+        }
+        case 'details': {
+          const body = blk.paragraphs
+            .map((p) => `<p>${inlineTokensToSafeHtml(p, assets, docFilePath)}</p>`)
+            .join('');
+          return `<details><summary>${escapeHtml(blk.summary)}</summary>${body}</details>`;
+        }
+        case 'math':
+          return `<pre${preStyle}><code>${escapeHtml(blk.formula)}</code></pre>`;
+        case 'footnoteDef':
+          return `<p id="fn-${escapeHtml(blk.footnoteId)}"><sup>[${escapeHtml(blk.footnoteId)}]</sup> ${inlineTokensToSafeHtml(blk.tokens, assets, docFilePath)}</p>`;
         case 'hr':
           return '<hr />';
         case 'list': {
@@ -1306,6 +1558,15 @@ export function exportStandaloneHtml(
   th { background: #f3f4f6; }
   .md-export-img { max-width: 100%; border-radius: 10px; margin: 12px 0; }
   .task-li { list-style: none; }
+  .callout { margin: 16px 0; padding: 12px 16px; border: 1px solid #e4e4e7; border-left: 4px solid #71717a; border-radius: 10px; background: #f4f4f5; }
+  .callout-title { font-weight: 600; margin-bottom: 4px; }
+  .callout-note { border-left-color: #2563eb; background: #eff6ff; }
+  .callout-tip { border-left-color: #16a34a; background: #f0fdf4; }
+  .callout-important { border-left-color: #7c3aed; background: #f5f3ff; }
+  .callout-warning { border-left-color: #d97706; background: #fffbeb; }
+  .callout-caution { border-left-color: #dc2626; background: #fef2f2; }
+  details { margin: 14px 0; padding: 10px 14px; border: 1px solid #e4e4e7; border-radius: 10px; background: #ffffff; }
+  details summary { cursor: pointer; font-weight: 600; }
   .align-left { text-align: left; }
   .align-center { text-align: center; }
   .align-right { text-align: right; }
@@ -1344,8 +1605,10 @@ export function findPreviewBlockMatches(
 
   const scanTokens = (blockId: string, tokens: InlineToken[]) => {
     for (const tok of tokens) {
-      if (tok.type === 'text' || tok.type === 'code') {
+      if (tok.type === 'text' || tok.type === 'code' || tok.type === 'math') {
         pushMatchesForText(blockId, tok.value);
+      } else if (tok.type === 'footnoteRef') {
+        pushMatchesForText(blockId, tok.id);
       } else if (
         tok.type === 'bold' ||
         tok.type === 'italic' ||
@@ -1371,7 +1634,22 @@ export function findPreviewBlockMatches(
         blk.codeTokens.forEach((ct) => pushMatchesForText(blk.id, ct.value));
         break;
       case 'blockquote':
+      case 'callout':
+        if (blk.type === 'callout') {
+          pushMatchesForText(blk.id, blk.title);
+        }
         blk.paragraphs.forEach((p) => scanTokens(blk.id, p));
+        break;
+      case 'details':
+        pushMatchesForText(blk.id, blk.summary);
+        blk.paragraphs.forEach((p) => scanTokens(blk.id, p));
+        break;
+      case 'math':
+        pushMatchesForText(blk.id, blk.formula);
+        break;
+      case 'footnoteDef':
+        pushMatchesForText(blk.id, blk.footnoteId);
+        scanTokens(blk.id, blk.tokens);
         break;
       case 'list':
         blk.items.forEach((it) => scanTokens(blk.id, it.tokens));

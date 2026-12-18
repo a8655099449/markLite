@@ -51,6 +51,7 @@ interface SourceEditorProps {
   onEditorBlur?: () => void;
   enableMultiCursorSelectWord?: boolean;
   typewriterScroll?: boolean;
+  showLineNumbers?: boolean;
   canvasWidth?: CanvasWidthMode;
   isSplitPane?: boolean;
   onScrollRatio?: (ratio: number) => void;
@@ -78,6 +79,7 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
       onEditorBlur,
       enableMultiCursorSelectWord = true,
       typewriterScroll = false,
+      showLineNumbers = false,
       canvasWidth = 'standard',
       isSplitPane = false,
       onScrollRatio,
@@ -89,8 +91,10 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
   ) => {
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const mirrorRef = useRef<HTMLDivElement>(null);
+    const gutterInnerRef = useRef<HTMLDivElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
     const slashAnchorRef = useRef<HTMLSpanElement>(null);
+    const [lineOffsets, setLineOffsets] = useState<number[]>([]);
 
     const [selections, setSelections] = useState<CursorSelection[]>([
       { anchor: 0, focus: 0 },
@@ -190,6 +194,9 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
       if (el && mirror) {
         mirror.scrollTop = el.scrollTop;
         mirror.scrollLeft = el.scrollLeft;
+      }
+      if (el && gutterInnerRef.current) {
+        gutterInnerRef.current.style.transform = `translateY(${-el.scrollTop}px)`;
       }
     }, []);
 
@@ -1034,6 +1041,43 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
       }
     };
 
+    const primaryFocusOffset = useMemo(() => {
+      const sel = selections[Math.min(primaryIndex, selections.length - 1)];
+      return sel ? sel.focus : 0;
+    }, [primaryIndex, selections]);
+
+    const activeLineIndex = useMemo(() => {
+      let lineIdx = 0;
+      const limit = Math.min(primaryFocusOffset, value.length);
+      for (let k = 0; k < limit; k++) {
+        if (value[k] === '\n') lineIdx += 1;
+      }
+      return lineIdx;
+    }, [primaryFocusOffset, value]);
+
+    useLayoutEffect(() => {
+      if (!showLineNumbers) {
+        setLineOffsets([]);
+        return;
+      }
+      const measure = () => {
+        const mirror = mirrorRef.current;
+        if (!mirror) return;
+        const els = mirror.querySelectorAll<HTMLElement>('[data-line-idx]');
+        const offsets = Array.from(els).map((node) => node.offsetTop);
+        setLineOffsets(offsets);
+        if (textareaRef.current && gutterInnerRef.current) {
+          gutterInnerRef.current.style.transform = `translateY(${-textareaRef.current.scrollTop}px)`;
+        }
+      };
+      measure();
+      const mirror = mirrorRef.current;
+      if (!mirror || typeof ResizeObserver === 'undefined') return;
+      const observer = new ResizeObserver(measure);
+      observer.observe(mirror);
+      return () => observer.disconnect();
+    }, [canvasWidth, isSplitPane, showLineNumbers, value]);
+
     // Build mirror lines with selection highlights, search highlights, carets, and slash anchor
     const renderedMirrorLines = useMemo(() => {
       const rawLines = value.split('\n');
@@ -1161,12 +1205,15 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
           );
         }
 
+        const isActiveLine = showLineNumbers && li === activeLineIndex;
+
         out.push(
           <div
             key={li}
             data-line-idx={li}
             data-line-start={lineStart}
             data-line-len={lineText.length}
+            className={isActiveLine ? 'bg-ink/[0.035] rounded-[3px]' : undefined}
           >
             {nodes}
           </div>
@@ -1177,10 +1224,12 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
 
       return out;
     }, [
+      activeLineIndex,
       activeSearchMatchIndex,
       isMulti,
       searchMatches,
       selections,
+      showLineNumbers,
       slashTrigger,
       value,
     ]);
@@ -1193,17 +1242,45 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
           ? 'max-w-[920px]'
           : 'max-w-[740px]';
 
+    const editorPadClass = showLineNumbers
+      ? 'pl-12 sm:pl-14 md:pl-16 pr-6 sm:pr-10 md:pr-12'
+      : 'px-6 sm:px-10 md:px-12';
+
     return (
       <div
         ref={containerRef}
         className="h-full min-h-0 min-w-0 bg-canvas flex justify-center overflow-hidden relative"
       >
         <div className={`relative w-full ${maxWidthClass} h-full min-h-0`}>
+          {/* Optional Line Number Gutter */}
+          {showLineNumbers && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute left-1 sm:left-2 md:left-3 top-0 bottom-0 w-9 overflow-hidden select-none z-10 font-code text-[11px]"
+            >
+              <div ref={gutterInnerRef} className="relative">
+                {lineOffsets.map((top, idx) => (
+                  <span
+                    key={idx}
+                    style={{ top: `${top}px`, lineHeight: '27.75px' }}
+                    className={`absolute right-1 tabular-nums transition-colors ${
+                      idx === activeLineIndex
+                        ? 'text-ink-secondary font-semibold'
+                        : 'text-ink-muted/55'
+                    }`}
+                  >
+                    {idx + 1}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Mirror Layer for Multi-Cursor Carets, Selections, Search Highlights & Slash Anchor */}
           <div
             ref={mirrorRef}
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 px-6 sm:px-10 md:px-12 pt-10 md:pt-12 pb-[38vh] font-code text-[15px] leading-[1.85] text-transparent whitespace-pre-wrap break-words overflow-y-auto [&::-webkit-scrollbar]:opacity-0 select-none"
+            className={`pointer-events-none absolute inset-0 ${editorPadClass} pt-10 md:pt-12 pb-[38vh] font-code text-[15px] leading-[1.85] text-transparent whitespace-pre-wrap break-words overflow-y-auto [&::-webkit-scrollbar]:opacity-0 select-none`}
           >
             {renderedMirrorLines}
           </div>
@@ -1250,7 +1327,7 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
             }}
             spellCheck={false}
             placeholder="开始输入 Markdown，输入 / 唤起快捷菜单，Alt+点击 添加多光标..."
-            className={`relative z-10 w-full h-full resize-none bg-transparent text-ink px-6 sm:px-10 md:px-12 pt-10 md:pt-12 pb-[38vh] font-code text-[15px] leading-[1.85] whitespace-pre-wrap break-words focus:outline-none overflow-y-auto ${
+            className={`relative z-10 w-full h-full resize-none bg-transparent text-ink ${editorPadClass} pt-10 md:pt-12 pb-[38vh] font-code text-[15px] leading-[1.85] whitespace-pre-wrap break-words focus:outline-none overflow-y-auto ${
               isMulti ? 'caret-transparent multi-cursor-textarea' : 'caret-accent'
             }`}
           />
