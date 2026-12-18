@@ -378,6 +378,16 @@ function collectLiteArtifacts(version) {
     copied.push(dest);
   }
 
+  // Also include the standalone green single-file executable on Windows (~1.5 MB, no installer needed)
+  if (process.platform === 'win32') {
+    const standaloneExe = path.join(ROOT_DIR, 'src-tauri', 'target', 'release', 'marklite.exe');
+    if (fs.existsSync(standaloneExe)) {
+      const portableDest = path.join(RELEASE_DIR, `MarkLite_${version}_x64_portable.exe`);
+      fs.copyFileSync(standaloneExe, portableDest);
+      copied.push(portableDest);
+    }
+  }
+
   if (copied.length === 0) {
     throw new Error('Lite 引擎构建完成但未在 src-tauri/target/release/bundle 下找到安装包产物。');
   }

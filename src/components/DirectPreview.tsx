@@ -17,6 +17,7 @@ interface DirectPreviewProps {
   markdown: string;
   onChange: (nextMarkdown: string) => void;
   imageAssets?: Record<string, string>;
+  docFilePath?: string;
   interactive: boolean;
   proseFontClass: string;
   canvasWidth?: CanvasWidthMode;
@@ -37,8 +38,9 @@ const SafeMarkdownImage: React.FC<{
   src: string;
   alt: string;
   imageAssets?: Record<string, string>;
-}> = ({ src, alt, imageAssets }) => {
-  const resolvedSrc = resolveImageSrc(src, imageAssets);
+  docFilePath?: string;
+}> = ({ src, alt, imageAssets, docFilePath }) => {
+  const resolvedSrc = resolveImageSrc(src, imageAssets, docFilePath);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -68,7 +70,8 @@ const SafeMarkdownImage: React.FC<{
 const InlineTokensView: React.FC<{
   tokens: InlineToken[];
   imageAssets?: Record<string, string>;
-}> = ({ tokens, imageAssets }) => {
+  docFilePath?: string;
+}> = ({ tokens, imageAssets, docFilePath }) => {
   return (
     <>
       {tokens.map((tok, idx) => {
@@ -80,25 +83,41 @@ const InlineTokensView: React.FC<{
           case 'bold':
             return (
               <strong key={idx}>
-                <InlineTokensView tokens={tok.children} imageAssets={imageAssets} />
+                <InlineTokensView
+                  tokens={tok.children}
+                  imageAssets={imageAssets}
+                  docFilePath={docFilePath}
+                />
               </strong>
             );
           case 'italic':
             return (
               <em key={idx}>
-                <InlineTokensView tokens={tok.children} imageAssets={imageAssets} />
+                <InlineTokensView
+                  tokens={tok.children}
+                  imageAssets={imageAssets}
+                  docFilePath={docFilePath}
+                />
               </em>
             );
           case 'strike':
             return (
               <del key={idx}>
-                <InlineTokensView tokens={tok.children} imageAssets={imageAssets} />
+                <InlineTokensView
+                  tokens={tok.children}
+                  imageAssets={imageAssets}
+                  docFilePath={docFilePath}
+                />
               </del>
             );
           case 'highlight':
             return (
               <mark key={idx}>
-                <InlineTokensView tokens={tok.children} imageAssets={imageAssets} />
+                <InlineTokensView
+                  tokens={tok.children}
+                  imageAssets={imageAssets}
+                  docFilePath={docFilePath}
+                />
               </mark>
             );
           case 'link':
@@ -110,7 +129,11 @@ const InlineTokensView: React.FC<{
                 rel="noopener noreferrer"
                 onClick={(e) => e.stopPropagation()}
               >
-                <InlineTokensView tokens={tok.label} imageAssets={imageAssets} />
+                <InlineTokensView
+                  tokens={tok.label}
+                  imageAssets={imageAssets}
+                  docFilePath={docFilePath}
+                />
               </a>
             );
           case 'image':
@@ -120,6 +143,7 @@ const InlineTokensView: React.FC<{
                 src={tok.src}
                 alt={tok.alt}
                 imageAssets={imageAssets}
+                docFilePath={docFilePath}
               />
             );
         }
@@ -195,6 +219,7 @@ export const DirectPreview: React.FC<DirectPreviewProps> = ({
   markdown,
   onChange,
   imageAssets,
+  docFilePath,
   interactive,
   proseFontClass,
   canvasWidth = 'standard',
@@ -270,7 +295,11 @@ export const DirectPreview: React.FC<DirectPreviewProps> = ({
         return (
           <HeadingTag id={block.headingId}>
             {block.tokens.length > 0 ? (
-              <InlineTokensView tokens={block.tokens} imageAssets={imageAssets} />
+              <InlineTokensView
+                tokens={block.tokens}
+                imageAssets={imageAssets}
+                docFilePath={docFilePath}
+              />
             ) : (
               <span className="text-ink-muted/40 font-normal select-none">
                 标题
@@ -286,7 +315,11 @@ export const DirectPreview: React.FC<DirectPreviewProps> = ({
             {block.lines.map((lineTokens, idx) => (
               <React.Fragment key={idx}>
                 {idx > 0 && <br />}
-                <InlineTokensView tokens={lineTokens} imageAssets={imageAssets} />
+                <InlineTokensView
+                  tokens={lineTokens}
+                  imageAssets={imageAssets}
+                  docFilePath={docFilePath}
+                />
               </React.Fragment>
             ))}
           </p>
@@ -300,7 +333,11 @@ export const DirectPreview: React.FC<DirectPreviewProps> = ({
           <blockquote>
             {block.paragraphs.map((p, idx) => (
               <p key={idx}>
-                <InlineTokensView tokens={p} imageAssets={imageAssets} />
+                <InlineTokensView
+                  tokens={p}
+                  imageAssets={imageAssets}
+                  docFilePath={docFilePath}
+                />
               </p>
             ))}
           </blockquote>
@@ -331,7 +368,11 @@ export const DirectPreview: React.FC<DirectPreviewProps> = ({
                         item.checked ? 'line-through text-ink-muted' : 'text-ink'
                       }
                     >
-                      <InlineTokensView tokens={item.tokens} imageAssets={imageAssets} />
+                      <InlineTokensView
+                        tokens={item.tokens}
+                        imageAssets={imageAssets}
+                        docFilePath={docFilePath}
+                      />
                     </span>
                   </li>
                 );
@@ -340,7 +381,11 @@ export const DirectPreview: React.FC<DirectPreviewProps> = ({
               const marginCls = LIST_MARGIN_CLASSES[Math.min(item.indent, 3)];
               return (
                 <li key={item.lineIndex} className={marginCls}>
-                  <InlineTokensView tokens={item.tokens} imageAssets={imageAssets} />
+                  <InlineTokensView
+                    tokens={item.tokens}
+                    imageAssets={imageAssets}
+                    docFilePath={docFilePath}
+                  />
                 </li>
               );
             })}
@@ -359,6 +404,7 @@ export const DirectPreview: React.FC<DirectPreviewProps> = ({
                       <InlineTokensView
                         tokens={headerTokens}
                         imageAssets={imageAssets}
+                        docFilePath={docFilePath}
                       />
                     </th>
                   ))}
@@ -375,6 +421,7 @@ export const DirectPreview: React.FC<DirectPreviewProps> = ({
                         <InlineTokensView
                           tokens={cellTokens}
                           imageAssets={imageAssets}
+                          docFilePath={docFilePath}
                         />
                       </td>
                     ))}

@@ -1,0 +1,556 @@
+import type { MarkdownDocument } from '../types/editor';
+import {
+  clearBrowserImageDirHandle,
+  loadBrowserImageDirHandle,
+  saveBrowserImageDirHandle,
+  saveImageAssetToDb,
+  type CompressedImageResult,
+} from './imageStore';
+
+interface TauriInvokeGlobal {
+  core?: {
+    invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+  };
+  invoke?: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+}
+
+interface TauriInternalsGlobal {
+  invoke?: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+}
+
+export interface OpenedLocalFile {
+  path?: string;
+  name: string;
+  content: string;
+  browserHandle?: FileSystemFileHandle;
+}
+
+export interface SavedLocalFileResult {
+  saved: boolean;
+  path?: string;
+  name?: string;
+  content?: string;
+}
+
+export interface PersistedImageOutcome {
+  markdownSrc: string;
+  cacheKey: string;
+  previewDataUrl: string;
+  savedToDisk: boolean;
+}
+
+interface TauriLocalFilePayload {
+  path: string;
+  name: string;
+  content: string;
+}
+
+interface TauriSavedImageResult {
+  filePath: string;
+  markdownSrc: string;
+}
+
+interface BrowserFileSystemWritableFileStream {
+  write(data: Blob | BufferSource | string): Promise<void>;
+  close(): Promise<void>;
+}
+
+interface BrowserFileHandleLike {
+  name: string;
+  getFile(): Promise<File>;
+  createWritable(): Promise<BrowserFileSystemWritableFileStream>;
+  isSameEntry?(other: BrowserFileHandleLike): Promise<boolean>;
+}
+
+interface BrowserDirectoryHandleLike {
+  name: string;
+  getFileHandle(name: string, options?: { create?: boolean }): Promise<BrowserFileHandleLike>;
+  queryPermission?(desc?: { mode?: 'read' | 'readwrite' }): Promise<'granted' | 'denied' | 'prompt'>;
+  requestPermission?(desc?: { mode?: 'read' | 'readwrite' }): Promise<'granted' | 'denied' | 'prompt'>;
+}
+
+type BrowserPickerWindow = Window & {
+  showOpenFilePicker?: (options?: Record<string, unknown>) => Promise<BrowserFileHandleLike[]>;
+  showSaveFilePicker?: (options?: Record<string, unknown>) => Promise<BrowserFileHandleLike>;
+  showDirectoryPicker?: (options?: Record<string, unknown>) => Promise<BrowserDirectoryHandleLike>;
+};
+
+const browserDocFileHandles = new Map<string, BrowserFileHandleLike>();
+let cachedBrowserImageDirHandle: BrowserDirectoryHandleLike | null = null;
+
+function getTauriInvoke(): (<T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>) | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as unknown as {
+    __TAURI__?: TauriInvokeGlobal;
+    __TAURI_INTERNALS__?: TauriInternalsGlobal;
+  };
+  if (win.__TAURI__?.core?.invoke) {
+    return win.__TAURI__.core.invoke.bind(win.__TAURI__.core);
+  }
+  if (win.__TAURI__?.invoke) {
+    return win.__TAURI__.invoke.bind(win.__TAURI__);
+  }
+  if (win.__TAURI_INTERNALS__?.invoke) {
+    return win.__TAURI_INTERNALS__.invoke.bind(win.__TAURI_INTERNALS__);
+  }
+  return null;
+}
+
+export function isTauriNativeClient(): boolean {
+  return getTauriInvoke() !== null;
+}
+
+export function hasBrowserFsAccess(): boolean {
+  if (typeof window === 'undefined') return false;
+  const win = window as BrowserPickerWindow;
+  return typeof win.showOpenFilePicker === 'function' && typeof win.showSaveFilePicker === 'function';
+}
+
+export function hasBrowserDirectoryPicker(): boolean {
+  if (typeof window === 'undefined') return false;
+  const win = window as BrowserPickerWindow;
+  return typeof win.showDirectoryPicker === 'function';
+}
+
+export function bindBrowserFileHandle(docId: string, handle: unknown): void {
+  if (handle && typeof (handle as BrowserFileHandleLike).createWritable === 'function') {
+    browserDocFileHandles.set(docId, handle as BrowserFileHandleLike);
+  }
+}
+
+export function releaseBrowserFileHandle(docId: string): void {
+  browserDocFileHandles.delete(docId);
+}
+
+export function hasBoundLocalTarget(doc: MarkdownDocument): boolean {
+  if (isTauriNativeClient()) {
+    return Boolean(doc.filePath);
+  }
+  return browserDocFileHandles.has(doc.id);
+}
+
+export async function hydrateBrowserImageDirHandle(): Promise<string | null> {
+  if (isTauriNativeClient()) return null;
+  const stored = (await loadBrowserImageDirHandle()) as BrowserDirectoryHandleLike | null;
+  if (stored && typeof stored.getFileHandle === 'function') {
+    cachedBrowserImageDirHandle = stored;
+    return stored.name || '已选择本地目录';
+  }
+  return null;
+}
+
+export async function clearCustomImageDirectory(): Promise<void> {
+  cachedBrowserImageDirHandle = null;
+  if (!isTauriNativeClient()) {
+    await clearBrowserImageDirHandle();
+  }
+}
+
+export async function pickCustomImageDirectory(
+  currentDir?: string
+): Promise<string | null> {
+  const invoke = getTauriInvoke();
+  if (invoke) {
+    const selected = await invoke<string | null>('pick_image_directory', {
+      defaultDir: currentDir || null,
+    });
+    return selected || null;
+  }
+
+  const win = window as BrowserPickerWindow;
+  if (typeof win.showDirectoryPicker === 'function') {
+    try {
+      const dirHandle = await win.showDirectoryPicker({ mode: 'readwrite' });
+      cachedBrowserImageDirHandle = dirHandle;
+      await saveBrowserImageDirHandle(dirHandle);
+      return dirHandle.name || '本地图片目录';
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        return null;
+      }
+      throw err;
+    }
+  }
+  return null;
+}
+
+export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'unsupported-browser' | null> {
+  const invoke = getTauriInvoke();
+  if (invoke) {
+    const res = await invoke<TauriLocalFilePayload | null>('pick_open_markdown_file');
+    if (!res) return null;
+    return {
+      path: res.path,
+      name: res.name,
+      content: res.content,
+    };
+  }
+
+  const win = window as BrowserPickerWindow;
+  if (typeof win.showOpenFilePicker === 'function') {
+    try {
+      const [handle] = await win.showOpenFilePicker({
+        multiple: false,
+        types: [
+          {
+            description: 'Markdown 文档',
+            accept: {
+              'text/markdown': ['.md', '.markdown'],
+              'text/plain': ['.txt'],
+            },
+          },
+        ],
+      });
+      if (!handle) return null;
+      const file = await handle.getFile();
+      const content = await file.text();
+      const name = file.name.replace(/\.(md|markdown|txt)$/i, '') || '无标题';
+      return {
+        path: file.name,
+        name,
+        content,
+        browserHandle: handle as unknown as FileSystemFileHandle,
+      };
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  return 'unsupported-browser';
+}
+
+export async function readLocalFileContent(path: string): Promise<string | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke || !path) return null;
+  try {
+    return await invoke<string>('read_local_text_file', { path });
+  } catch {
+    return null;
+  }
+}
+
+function dataUrlToBlob(dataUrl: string): Blob {
+  const [header, b64] = dataUrl.split(',');
+  const mimeMatch = header.match(/data:([^;]+);base64/i);
+  const mime = mimeMatch ? mimeMatch[1] : 'image/png';
+  const binary = atob(b64 || '');
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
+
+function extractAssetIdsFromMarkdown(markdown: string): string[] {
+  const ids = new Set<string>();
+  const regex = /asset:\/\/([a-zA-Z0-9_-]+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(markdown)) !== null) {
+    ids.add(match[1]);
+  }
+  return Array.from(ids);
+}
+
+function inferExtFromDataUrl(dataUrl: string): string {
+  const lower = dataUrl.slice(0, 40).toLowerCase();
+  if (lower.startsWith('data:image/webp')) return 'webp';
+  if (lower.startsWith('data:image/jpeg') || lower.startsWith('data:image/jpg')) return 'jpg';
+  if (lower.startsWith('data:image/gif')) return 'gif';
+  return 'png';
+}
+
+/**
+ * When an unsaved desktop document containing temporary `asset://` images is saved
+ * to a real disk path for the first time, materialize those images into the sibling
+ * `/images` directory (or custom image dir) and rewrite the markdown links cleanly.
+ */
+async function materializePendingAssetImagesForDesktop(
+  docFilePath: string,
+  content: string,
+  customImageDir: string,
+  imageAssets: Record<string, string>
+): Promise<{
+  nextContent: string;
+  migratedPreviewMap: Record<string, string>;
+}> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    return { nextContent: content, migratedPreviewMap: {} };
+  }
+
+  const assetIds = extractAssetIdsFromMarkdown(content);
+  if (assetIds.length === 0) {
+    return { nextContent: content, migratedPreviewMap: {} };
+  }
+
+  let nextContent = content;
+  const migratedPreviewMap: Record<string, string> = {};
+
+  for (const assetId of assetIds) {
+    const dataUrl = imageAssets[assetId];
+    if (!dataUrl || !dataUrl.startsWith('data:image/')) continue;
+
+    const ext = inferExtFromDataUrl(dataUrl);
+    const saved = await invoke<TauriSavedImageResult>('save_local_image', {
+      docFilePath,
+      customImageDir: customImageDir.trim() || null,
+      fileName: `${assetId}.${ext}`,
+      base64Data: dataUrl,
+    });
+    const oldUri = `asset://${assetId}`;
+    nextContent = nextContent.split(oldUri).join(saved.markdownSrc);
+    migratedPreviewMap[`${docFilePath}::${saved.markdownSrc}`] = dataUrl;
+  }
+
+  return { nextContent, migratedPreviewMap };
+}
+
+export async function saveMarkdownDocumentToLocal(
+  doc: MarkdownDocument,
+  options: {
+    forceSaveAs?: boolean;
+    customImageDir: string;
+    imageAssets: Record<string, string>;
+    onDownloadFallback: (filename: string, content: string) => void;
+  }
+): Promise<{
+  result: SavedLocalFileResult;
+  migratedPreviewMap: Record<string, string>;
+}> {
+  const invoke = getTauriInvoke();
+
+  if (invoke) {
+    let targetPath = !options.forceSaveAs ? doc.filePath : undefined;
+    let targetName = doc.title;
+    let finalContent = doc.content;
+    let migratedPreviewMap: Record<string, string> = {};
+
+    if (targetPath) {
+      const migrated = await materializePendingAssetImagesForDesktop(
+        targetPath,
+        finalContent,
+        options.customImageDir,
+        options.imageAssets
+      );
+      finalContent = migrated.nextContent;
+      migratedPreviewMap = migrated.migratedPreviewMap;
+
+      await invoke('write_local_text_file', {
+        path: targetPath,
+        content: finalContent,
+      });
+
+      return {
+        result: {
+          saved: true,
+          path: targetPath,
+          name: targetName,
+          content: finalContent,
+        },
+        migratedPreviewMap,
+      };
+    }
+
+    const picked = await invoke<TauriLocalFilePayload | null>('pick_save_markdown_file', {
+      defaultName: doc.title || '新文稿',
+      defaultDir: doc.filePath || null,
+      content: finalContent,
+    });
+
+    if (!picked) {
+      return { result: { saved: false }, migratedPreviewMap: {} };
+    }
+
+    targetPath = picked.path;
+    targetName = picked.name;
+
+    const migrated = await materializePendingAssetImagesForDesktop(
+      targetPath,
+      finalContent,
+      options.customImageDir,
+      options.imageAssets
+    );
+    if (migrated.nextContent !== finalContent) {
+      finalContent = migrated.nextContent;
+      migratedPreviewMap = migrated.migratedPreviewMap;
+      await invoke('write_local_text_file', {
+        path: targetPath,
+        content: finalContent,
+      });
+    }
+
+    return {
+      result: {
+        saved: true,
+        path: targetPath,
+        name: targetName,
+        content: finalContent,
+      },
+      migratedPreviewMap,
+    };
+  }
+
+  // Browser Mode: File System Access API -> fallback to direct download
+  const win = window as BrowserPickerWindow;
+  const existingHandle = !options.forceSaveAs ? browserDocFileHandles.get(doc.id) : undefined;
+
+  if (existingHandle) {
+    const writable = await existingHandle.createWritable();
+    await writable.write(doc.content);
+    await writable.close();
+    return {
+      result: {
+        saved: true,
+        path: existingHandle.name,
+        name: existingHandle.name.replace(/\.(md|markdown|txt)$/i, ''),
+        content: doc.content,
+      },
+      migratedPreviewMap: {},
+    };
+  }
+
+  if (typeof win.showSaveFilePicker === 'function') {
+    try {
+      const safeName = (doc.title || '新文稿').replace(/[\\/:*?"<>|]/g, '_');
+      const suggested = /\.(md|markdown|txt)$/i.test(safeName)
+        ? safeName
+        : `${safeName}.md`;
+      const handle = await win.showSaveFilePicker({
+        suggestedName: suggested,
+        types: [
+          {
+            description: 'Markdown 文档',
+            accept: {
+              'text/markdown': ['.md', '.markdown'],
+              'text/plain': ['.txt'],
+            },
+          },
+        ],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(doc.content);
+      await writable.close();
+      browserDocFileHandles.set(doc.id, handle);
+      return {
+        result: {
+          saved: true,
+          path: handle.name,
+          name: handle.name.replace(/\.(md|markdown|txt)$/i, ''),
+          content: doc.content,
+        },
+        migratedPreviewMap: {},
+      };
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        return { result: { saved: false }, migratedPreviewMap: {} };
+      }
+      throw err;
+    }
+  }
+
+  const safeName = (doc.title || '无标题').replace(/[\\/:*?"<>|]/g, '_');
+  options.onDownloadFallback(`${safeName}.md`, doc.content);
+  return {
+    result: {
+      saved: true,
+      name: doc.title,
+      content: doc.content,
+    },
+    migratedPreviewMap: {},
+  };
+}
+
+async function ensureDirectoryWritePermission(
+  handle: BrowserDirectoryHandleLike
+): Promise<boolean> {
+  if (!handle.queryPermission || !handle.requestPermission) return true;
+  const status = await handle.queryPermission({ mode: 'readwrite' });
+  if (status === 'granted') return true;
+  const next = await handle.requestPermission({ mode: 'readwrite' });
+  return next === 'granted';
+}
+
+export async function persistImageForDocument(params: {
+  doc: MarkdownDocument;
+  customImageDir: string;
+  compressed: CompressedImageResult;
+}): Promise<PersistedImageOutcome> {
+  const { doc, customImageDir, compressed } = params;
+  const invoke = getTauriInvoke();
+  const fileName = `${compressed.assetId}.${compressed.extension}`;
+
+  if (invoke) {
+    // Save directly to disk when customImageDir is set OR doc already has a local path
+    if (customImageDir.trim() || doc.filePath) {
+      const saved = await invoke<TauriSavedImageResult>('save_local_image', {
+        docFilePath: doc.filePath || null,
+        customImageDir: customImageDir.trim() || null,
+        fileName,
+        base64Data: compressed.dataUrl,
+      });
+
+      return {
+        markdownSrc: saved.markdownSrc,
+        cacheKey: doc.filePath
+          ? `${doc.filePath}::${saved.markdownSrc}`
+          : saved.markdownSrc,
+        previewDataUrl: compressed.dataUrl,
+        savedToDisk: true,
+      };
+    }
+
+    // Unsaved new tab without customImageDir: keep temporary asset:// until first Save
+    await saveImageAssetToDb(compressed.assetId, compressed.dataUrl);
+    return {
+      markdownSrc: compressed.assetUri,
+      cacheKey: compressed.assetId,
+      previewDataUrl: compressed.dataUrl,
+      savedToDisk: false,
+    };
+  }
+
+  // Browser mode: write into user-selected directory handle if available, and also cache in IndexedDB
+  await saveImageAssetToDb(compressed.assetId, compressed.dataUrl);
+  if (cachedBrowserImageDirHandle && customImageDir.trim()) {
+    try {
+      const granted = await ensureDirectoryWritePermission(cachedBrowserImageDirHandle);
+      if (granted) {
+        const fileHandle = await cachedBrowserImageDirHandle.getFileHandle(fileName, {
+          create: true,
+        });
+        const writable = await fileHandle.createWritable();
+        await writable.write(dataUrlToBlob(compressed.dataUrl));
+        await writable.close();
+      }
+    } catch {
+      // Keep IndexedDB preview functional even if folder permission was revoked
+    }
+  }
+
+  return {
+    markdownSrc: compressed.assetUri,
+    cacheKey: compressed.assetId,
+    previewDataUrl: compressed.dataUrl,
+    savedToDisk: false,
+  };
+}
+
+export async function readLocalImageForDocument(
+  docFilePath: string | undefined,
+  imageSrc: string
+): Promise<string | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  try {
+    return await invoke<string | null>('read_local_image', {
+      docFilePath: docFilePath || null,
+      imageSrc,
+    });
+  } catch {
+    return null;
+  }
+}

@@ -3,7 +3,9 @@ import {
   ArrowUpRight,
   Check,
   Download,
+  FolderOpen,
   RefreshCw,
+  RotateCcw,
   X,
 } from 'lucide-react';
 import { MINIMALIST_THEMES } from '../constants/themes';
@@ -22,6 +24,10 @@ import type {
   ThemeId,
 } from '../types/editor';
 import {
+  hasBrowserDirectoryPicker,
+  isTauriNativeClient,
+} from '../utils/localFileBridge';
+import {
   formatByteSize,
   parseGitHubRepo,
   type ReleaseUpdateResult,
@@ -35,11 +41,11 @@ interface SettingsModalProps {
   onThemeChange: (nextTheme: ThemeId) => void;
   settings: EditorSettings;
   onUpdateSettings: (patch: Partial<EditorSettings>) => void;
+  onPickCustomImageDir: () => void;
+  onResetCustomImageDir: () => void;
   checkingUpdate: boolean;
   updateResult: ReleaseUpdateResult | null;
   onCheckUpdates: () => void;
-  onExportMarkdown: () => void;
-  onExportHtml: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -49,11 +55,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onThemeChange,
   settings,
   onUpdateSettings,
+  onPickCustomImageDir,
+  onResetCustomImageDir,
   checkingUpdate,
   updateResult,
   onCheckUpdates,
-  onExportMarkdown,
-  onExportHtml,
 }) => {
   const updateResultRef = useRef<HTMLDivElement>(null);
 
@@ -253,7 +259,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
 
-            {/* Quiet Word Count Toggle & Export Actions */}
+            {/* Quiet Word Count Toggle */}
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer select-none">
                 <input
@@ -266,27 +272,68 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 />
                 <span>显示右下角字数统计</span>
               </label>
-
-              <div className="flex items-center gap-3 text-xs">
-                <button
-                  type="button"
-                  onClick={onExportMarkdown}
-                  className="text-ink-secondary hover:text-ink underline underline-offset-4 cursor-pointer whitespace-nowrap"
-                >
-                  导出 .md
-                </button>
-                <span className="text-ink-muted" aria-hidden="true">
-                  ·
-                </span>
-                <button
-                  type="button"
-                  onClick={onExportHtml}
-                  className="text-ink-secondary hover:text-ink underline underline-offset-4 cursor-pointer whitespace-nowrap"
-                >
-                  导出独立 .html
-                </button>
-              </div>
             </div>
+          </section>
+
+          {/* Section 1.5: Local Image Storage Directory */}
+          <section
+            aria-labelledby="settings-image-dir-heading"
+            className="pt-4 border-t border-hairline space-y-2.5"
+          >
+            <div className="flex items-baseline justify-between gap-2">
+              <h3
+                id="settings-image-dir-heading"
+                className="text-xs font-semibold text-ink-secondary"
+              >
+                本地图片存储路径
+              </h3>
+              <span className="text-[11px] text-ink-muted">
+                {settings.customImageDir
+                  ? '已启用自定义专用目录'
+                  : '默认：文稿同级 /images 目录'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                title={settings.customImageDir || '默认：保存在当前文稿同级 /images 目录'}
+                className="flex-1 min-w-0 px-3 py-2 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink-secondary truncate"
+              >
+                {settings.customImageDir
+                  ? settings.customImageDir
+                  : isTauriNativeClient()
+                    ? '默认（当前打开/保存文稿的同级 /images 文件夹）'
+                    : '默认（浏览器本地存储，可选择本地文件夹同步保存）'}
+              </div>
+
+              {(isTauriNativeClient() || hasBrowserDirectoryPicker()) && (
+                <button
+                  type="button"
+                  onClick={onPickCustomImageDir}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>选择目录</span>
+                </button>
+              )}
+
+              {settings.customImageDir && (
+                <button
+                  type="button"
+                  onClick={onResetCustomImageDir}
+                  className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs text-ink-secondary hover:text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>恢复默认</span>
+                </button>
+              )}
+            </div>
+
+            <p className="text-[11px] text-ink-muted leading-relaxed">
+              {isTauriNativeClient()
+                ? '插入、粘贴或拖拽图片时：若未指定专门路径，图片将自动保存在当前 .md 文稿同级的 images 文件夹中（未保存的新文稿在首次保存时自动归档至同级 /images）；若指定了专用路径，则统一保存至该目录。'
+                : '浏览器模式下默认保存在本地 IndexedDB；在支持的浏览器中选择本地目录后，插入图片也会同步写入你指定的文件夹。'}
+            </p>
           </section>
 
           {/* Section 2: Dual-Engine Packaging Channel */}

@@ -1,6 +1,8 @@
 const DB_NAME = 'marklite_assets_db';
 const STORE_NAME = 'images';
-const DB_VERSION = 1;
+const HANDLE_STORE_NAME = 'dir_handles';
+const BROWSER_IMAGE_DIR_KEY = 'custom_image_dir_handle';
+const DB_VERSION = 2;
 
 function openAssetDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -9,6 +11,9 @@ function openAssetDb(): Promise<IDBDatabase> {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         db.createObjectStore(STORE_NAME);
+      }
+      if (!db.objectStoreNames.contains(HANDLE_STORE_NAME)) {
+        db.createObjectStore(HANDLE_STORE_NAME);
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -59,12 +64,72 @@ export async function loadAllImageAssetsFromDb(): Promise<Record<string, string>
   }
 }
 
-export async function compressImageFile(file: File): Promise<{
+export async function saveBrowserImageDirHandle(handle: unknown): Promise<void> {
+  try {
+    const db = await openAssetDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(HANDLE_STORE_NAME, 'readwrite');
+      tx.objectStore(HANDLE_STORE_NAME).put(handle, BROWSER_IMAGE_DIR_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // Ignore when IndexedDB or structured clone is unsupported
+  }
+}
+
+export async function loadBrowserImageDirHandle(): Promise<unknown | null> {
+  try {
+    const db = await openAssetDb();
+    const result = await new Promise<unknown>((resolve, reject) => {
+      const tx = db.transaction(HANDLE_STORE_NAME, 'readonly');
+      const req = tx.objectStore(HANDLE_STORE_NAME).get(BROWSER_IMAGE_DIR_KEY);
+      req.onsuccess = () => resolve(req.result ?? null);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+export async function clearBrowserImageDirHandle(): Promise<void> {
+  try {
+    const db = await openAssetDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(HANDLE_STORE_NAME, 'readwrite');
+      tx.objectStore(HANDLE_STORE_NAME).delete(BROWSER_IMAGE_DIR_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // Ignore
+  }
+}
+
+export interface CompressedImageResult {
   assetId: string;
   assetUri: string;
   altText: string;
   dataUrl: string;
-}> {
+  extension: 'webp' | 'png' | 'jpg' | 'gif';
+}
+
+function inferExtensionFromDataUrl(dataUrl: string): CompressedImageResult['extension'] {
+  const lower = dataUrl.slice(0, 40).toLowerCase();
+  if (lower.startsWith('data:image/webp')) return 'webp';
+  if (lower.startsWith('data:image/jpeg') || lower.startsWith('data:image/jpg')) return 'jpg';
+  if (lower.startsWith('data:image/gif')) return 'gif';
+  return 'png';
+}
+
+export async function compressImageFile(
+  file: File,
+  options?: { persistToDb?: boolean }
+): Promise<CompressedImageResult> {
   const cleanAlt =
     file.name
       .replace(/\.[^.]+$/, '')
@@ -84,48 +149,54 @@ export async function compressImageFile(file: File): Promise<{
     reader.readAsDataURL(file);
   });
 
-  // Optimize dimensions via offscreen canvas (max 1400px) so storage stays ultra-light
-  const optimizedDataUrl = await new Promise<string>((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      const maxDim = 1400;
-      let { width, height } = img;
-      if (width > maxDim || height > maxDim) {
-        const ratio = Math.min(maxDim / width, maxDim / height);
-        width = Math.round(width * ratio);
-        height = Math.round(height * ratio);
-      }
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, width);
-      canvas.height = Math.max(1, height);
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        resolve(rawDataUrl);
-        return;
-      }
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      // Prefer WebP for minimal footprint, fallback to PNG
-      const webp = canvas.toDataURL('image/webp', 0.86);
-      if (webp.startsWith('data:image/webp')) {
-        resolve(webp);
-      } else {
-        resolve(canvas.toDataURL('image/png'));
-      }
-    };
-    img.onerror = () => resolve(rawDataUrl);
-    img.src = rawDataUrl;
-  });
+  // Preserve animated GIF as-is; optimize other raster images via offscreen canvas (max 1400px)
+  const optimizedDataUrl =
+    file.type === 'image/gif'
+      ? rawDataUrl
+      : await new Promise<string>((resolve) => {
+          const img = new Image();
+          img.onload = () => {
+            const maxDim = 1400;
+            let { width, height } = img;
+            if (width > maxDim || height > maxDim) {
+              const ratio = Math.min(maxDim / width, maxDim / height);
+              width = Math.round(width * ratio);
+              height = Math.round(height * ratio);
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, width);
+            canvas.height = Math.max(1, height);
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              resolve(rawDataUrl);
+              return;
+            }
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            const webp = canvas.toDataURL('image/webp', 0.86);
+            if (webp.startsWith('data:image/webp')) {
+              resolve(webp);
+            } else {
+              resolve(canvas.toDataURL('image/png'));
+            }
+          };
+          img.onerror = () => resolve(rawDataUrl);
+          img.src = rawDataUrl;
+        });
 
   const shortHash = Math.random().toString(36).slice(2, 7);
   const assetId = `img-${Date.now().toString(36)}-${shortHash}`;
   const assetUri = `asset://${assetId}`;
+  const extension = inferExtensionFromDataUrl(optimizedDataUrl);
 
-  await saveImageAssetToDb(assetId, optimizedDataUrl);
+  if (options?.persistToDb !== false) {
+    await saveImageAssetToDb(assetId, optimizedDataUrl);
+  }
 
   return {
     assetId,
     assetUri,
     altText: cleanAlt,
     dataUrl: optimizedDataUrl,
+    extension,
   };
 }

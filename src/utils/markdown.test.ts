@@ -181,4 +181,24 @@ test('image assets resolve asset:// URIs safely, block svg/html data URIs, and e
   assert.ok(exported.includes('alt="示意图"'));
 });
 
+test('local relative image paths resolve per document filePath and extractImageSources collects all image refs', async () => {
+  const { extractImageSources, resolveImageSrc } = await import('./markdown');
+  const samplePng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const assets = {
+    'D:\\Notes\\docA.md::images/pic.png': samplePng,
+  };
+
+  assert.equal(
+    resolveImageSrc('images/pic.png', assets, 'D:\\Notes\\docA.md'),
+    samplePng
+  );
+  assert.equal(
+    resolveImageSrc('images/pic.png', assets, 'D:\\Notes\\docB.md'),
+    'images/pic.png'
+  );
+
+  const md = '# 标题\n\n![a](images/pic.png)\n\n- 列表图 ![b](D:/Custom/b.webp)\n';
+  assert.deepEqual(extractImageSources(md), ['images/pic.png', 'D:/Custom/b.webp']);
+});
+
 

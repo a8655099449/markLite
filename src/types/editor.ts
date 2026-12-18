@@ -15,6 +15,7 @@ export interface EditorSettings {
   preferredEngine: EngineChannel;
   githubRepo: string;
   autoCheckUpdates: boolean;
+  customImageDir: string;
 }
 
 export interface ThemeConfig {
@@ -30,6 +31,8 @@ export interface MarkdownDocument {
   title: string;
   content: string;
   updatedAt: number;
+  filePath?: string;
+  isDirty?: boolean;
 }
 
 export interface HeadingItem {

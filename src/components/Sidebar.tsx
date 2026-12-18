@@ -1,5 +1,5 @@
-import React, { useRef, useState } from 'react';
-import { FileDown, FileUp, Plus, Trash2, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { FolderOpen, Plus, Trash2, X } from 'lucide-react';
 import type { HeadingItem, MarkdownDocument } from '../types/editor';
 
 interface SidebarProps {
@@ -12,8 +12,7 @@ interface SidebarProps {
   onDeleteDoc: (id: string) => void;
   headings: HeadingItem[];
   onJumpToHeading: (heading: HeadingItem) => void;
-  onImportFile: (file: File) => void;
-  onExportHtml: () => void;
+  onOpenLocalFile: () => void;
 }
 
 const HEADING_INDENT_CLASSES = ['pl-2.5', 'pl-5', 'pl-8', 'pl-10'] as const;
@@ -28,18 +27,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDeleteDoc,
   headings,
   onJumpToHeading,
-  onImportFile,
-  onExportHtml,
+  onOpenLocalFile,
 }) => {
   const [activeTab, setActiveTab] = useState<'docs' | 'outline'>('docs');
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   if (!open) return null;
 
   return (
     <aside
       aria-label="文稿与大纲侧栏"
-      className="w-60 border-r border-hairline bg-surface flex flex-col shrink-0 h-full select-none z-20 fixed md:static inset-y-0 left-0"
+      className="w-60 border-r border-hairline bg-surface flex flex-col shrink-0 h-full select-none z-20 fixed md:static inset-y-0 left-12 md:left-0"
     >
       {/* Minimalist Drawer Header */}
       <div className="h-11 px-3.5 border-b border-hairline flex items-center justify-between">
@@ -78,7 +75,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               onClick={onCreateDoc}
               aria-label="新建文稿"
-              title="新建文稿"
+              title="新建文稿 (Ctrl+N)"
               className="p-1.5 rounded-md text-ink-secondary hover:text-ink hover:bg-hover transition-colors cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
@@ -104,6 +101,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               return (
                 <div
                   key={doc.id}
+                  title={doc.filePath || doc.title || '无标题'}
                   className={`group flex items-center justify-between gap-1 rounded-md px-2.5 py-1.5 transition-colors ${
                     isActive ? 'bg-subtle text-ink' : 'text-ink-secondary hover:bg-hover/70'
                   }`}
@@ -111,23 +109,38 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <button
                     type="button"
                     onClick={() => onSelectDoc(doc.id)}
-                    className={`flex-1 min-w-0 text-left text-xs truncate cursor-pointer focus-visible:outline-2 focus-visible:outline-accent rounded ${
-                      isActive ? 'font-semibold text-ink' : 'font-normal'
-                    }`}
+                    className="flex-1 min-w-0 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-accent rounded"
                   >
-                    {doc.title || '无标题'}
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`text-xs truncate ${
+                          isActive ? 'font-semibold text-ink' : 'font-normal'
+                        }`}
+                      >
+                        {doc.title || '无标题'}
+                      </span>
+                      {doc.isDirty && (
+                        <span
+                          aria-label="未保存"
+                          className="w-1.5 h-1.5 rounded-full bg-accent shrink-0"
+                        />
+                      )}
+                    </div>
+                    {doc.filePath && (
+                      <div className="text-[10px] text-ink-muted truncate mt-0.5">
+                        {doc.filePath}
+                      </div>
+                    )}
                   </button>
 
-                  {documents.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => onDeleteDoc(doc.id)}
-                      aria-label={`删除文稿 ${doc.title || '无标题'}`}
-                      className="opacity-60 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 p-1 rounded text-ink-muted hover:text-ink transition-opacity cursor-pointer shrink-0"
-                    >
-                      <Trash2 className="w-3 h-3" aria-hidden="true" />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => onDeleteDoc(doc.id)}
+                    aria-label={`关闭文稿 ${doc.title || '无标题'}`}
+                    className="opacity-60 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 p-1 rounded text-ink-muted hover:text-ink transition-opacity cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-3 h-3" aria-hidden="true" />
+                  </button>
                 </div>
               );
             })}
@@ -160,38 +173,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      {/* Quiet Drawer Footer: Open local .md & Export HTML */}
+      {/* Quiet Drawer Footer: Open local .md & New doc (Export hidden) */}
       <div className="p-2.5 border-t border-hairline flex items-center justify-between gap-2 text-xs">
         <button
           type="button"
-          onClick={() => fileInputRef.current?.click()}
+          onClick={onOpenLocalFile}
           className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded-md text-ink-secondary hover:text-ink hover:bg-hover transition-colors whitespace-nowrap cursor-pointer"
         >
-          <FileUp className="w-3.5 h-3.5" aria-hidden="true" />
-          <span>打开 .md</span>
+          <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>打开本地</span>
         </button>
         <button
           type="button"
-          onClick={onExportHtml}
+          onClick={onCreateDoc}
           className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded-md text-ink-secondary hover:text-ink hover:bg-hover transition-colors whitespace-nowrap cursor-pointer"
         >
-          <FileDown className="w-3.5 h-3.5" aria-hidden="true" />
-          <span>导出 HTML</span>
+          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>新建文件</span>
         </button>
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".md,.markdown,.txt"
-          aria-label="导入本地 Markdown 文件"
-          className="hidden"
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (file) {
-              onImportFile(file);
-              e.target.value = '';
-            }
-          }}
-        />
       </div>
     </aside>
   );

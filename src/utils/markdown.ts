@@ -37,15 +37,62 @@ export function sanitizeUrl(rawUrl: string): string {
 
 export function resolveImageSrc(
   rawSrc: string,
-  assets?: Record<string, string>
+  assets?: Record<string, string>,
+  docFilePath?: string
 ): string {
   const safe = sanitizeUrl(rawSrc);
+  if (docFilePath) {
+    const scoped = assets?.[`${docFilePath}::${safe}`];
+    if (scoped) return sanitizeUrl(scoped);
+  }
+  const directMapped = assets?.[safe];
+  if (directMapped) return sanitizeUrl(directMapped);
+
   if (safe.startsWith('asset://')) {
     const assetId = safe.slice('asset://'.length);
     const mapped = assets?.[assetId];
     return mapped ? sanitizeUrl(mapped) : '';
   }
   return safe;
+}
+
+export function extractImageSources(markdown: string): string[] {
+  const sources = new Set<string>();
+  const blocks = parseMarkdownBlocks(markdown);
+
+  const collectTokens = (tokens: InlineToken[]) => {
+    for (const tok of tokens) {
+      if (tok.type === 'image' && tok.src) {
+        sources.add(tok.src);
+      } else if (
+        tok.type === 'bold' ||
+        tok.type === 'italic' ||
+        tok.type === 'strike' ||
+        tok.type === 'highlight'
+      ) {
+        collectTokens(tok.children);
+      } else if (tok.type === 'link') {
+        collectTokens(tok.label);
+      }
+    }
+  };
+
+  for (const block of blocks) {
+    if (block.type === 'heading') {
+      collectTokens(block.tokens);
+    } else if (block.type === 'paragraph') {
+      block.lines.forEach(collectTokens);
+    } else if (block.type === 'blockquote') {
+      block.paragraphs.forEach(collectTokens);
+    } else if (block.type === 'list') {
+      block.items.forEach((item) => collectTokens(item.tokens));
+    } else if (block.type === 'table') {
+      block.headers.forEach(collectTokens);
+      block.rows.forEach((row) => row.forEach(collectTokens));
+    }
+  }
+
+  return Array.from(sources);
 }
 
 export function parseInlineTokens(input: string): InlineToken[] {
@@ -863,7 +910,8 @@ function escapeHtml(str: string): string {
 
 function inlineTokensToSafeHtml(
   tokens: InlineToken[],
-  assets?: Record<string, string>
+  assets?: Record<string, string>,
+  docFilePath?: string
 ): string {
   return tokens
     .map((tok) => {
@@ -873,17 +921,17 @@ function inlineTokensToSafeHtml(
         case 'code':
           return `<code>${escapeHtml(tok.value)}</code>`;
         case 'bold':
-          return `<strong>${inlineTokensToSafeHtml(tok.children, assets)}</strong>`;
+          return `<strong>${inlineTokensToSafeHtml(tok.children, assets, docFilePath)}</strong>`;
         case 'italic':
-          return `<em>${inlineTokensToSafeHtml(tok.children, assets)}</em>`;
+          return `<em>${inlineTokensToSafeHtml(tok.children, assets, docFilePath)}</em>`;
         case 'strike':
-          return `<del>${inlineTokensToSafeHtml(tok.children, assets)}</del>`;
+          return `<del>${inlineTokensToSafeHtml(tok.children, assets, docFilePath)}</del>`;
         case 'highlight':
-          return `<mark>${inlineTokensToSafeHtml(tok.children, assets)}</mark>`;
+          return `<mark>${inlineTokensToSafeHtml(tok.children, assets, docFilePath)}</mark>`;
         case 'link':
-          return `<a href="${escapeHtml(sanitizeUrl(tok.href))}" target="_blank" rel="noopener noreferrer">${inlineTokensToSafeHtml(tok.label, assets)}</a>`;
+          return `<a href="${escapeHtml(sanitizeUrl(tok.href))}" target="_blank" rel="noopener noreferrer">${inlineTokensToSafeHtml(tok.label, assets, docFilePath)}</a>`;
         case 'image': {
-          const resolved = resolveImageSrc(tok.src, assets) || '#';
+          const resolved = resolveImageSrc(tok.src, assets, docFilePath) || '#';
           return `<img src="${escapeHtml(resolved)}" alt="${escapeHtml(tok.alt)}" class="md-export-img" />`;
         }
       }
@@ -894,20 +942,21 @@ function inlineTokensToSafeHtml(
 export function exportStandaloneHtml(
   title: string,
   markdown: string,
-  assets?: Record<string, string>
+  assets?: Record<string, string>,
+  docFilePath?: string
 ): string {
   const blocks = parseMarkdownBlocks(markdown);
   const bodyHtml = blocks
     .map((blk) => {
       switch (blk.type) {
         case 'heading':
-          return `<h${blk.level} id="${escapeHtml(blk.headingId)}">${inlineTokensToSafeHtml(blk.tokens, assets)}</h${blk.level}>`;
+          return `<h${blk.level} id="${escapeHtml(blk.headingId)}">${inlineTokensToSafeHtml(blk.tokens, assets, docFilePath)}</h${blk.level}>`;
         case 'paragraph':
-          return `<p>${blk.lines.map((l) => inlineTokensToSafeHtml(l, assets)).join('<br />')}</p>`;
+          return `<p>${blk.lines.map((l) => inlineTokensToSafeHtml(l, assets, docFilePath)).join('<br />')}</p>`;
         case 'code':
           return `<pre><code>${escapeHtml(blk.code)}</code></pre>`;
         case 'blockquote':
-          return `<blockquote>${blk.paragraphs.map((p) => `<p>${inlineTokensToSafeHtml(p, assets)}</p>`).join('')}</blockquote>`;
+          return `<blockquote>${blk.paragraphs.map((p) => `<p>${inlineTokensToSafeHtml(p, assets, docFilePath)}</p>`).join('')}</blockquote>`;
         case 'hr':
           return '<hr />';
         case 'list': {
@@ -916,9 +965,9 @@ export function exportStandaloneHtml(
             .map((item) => {
               if (item.isTask) {
                 const checkedAttr = item.checked ? ' checked disabled' : ' disabled';
-                return `<li class="task-li"><input type="checkbox"${checkedAttr} /> ${inlineTokensToSafeHtml(item.tokens, assets)}</li>`;
+                return `<li class="task-li"><input type="checkbox"${checkedAttr} /> ${inlineTokensToSafeHtml(item.tokens, assets, docFilePath)}</li>`;
               }
-              return `<li>${inlineTokensToSafeHtml(item.tokens, assets)}</li>`;
+              return `<li>${inlineTokensToSafeHtml(item.tokens, assets, docFilePath)}</li>`;
             })
             .join('');
           return `<${tag}>${items}</${tag}>`;
@@ -927,7 +976,7 @@ export function exportStandaloneHtml(
           const ths = blk.headers
             .map(
               (h, idx) =>
-                `<th class="align-${blk.alignments[idx] || 'left'}">${inlineTokensToSafeHtml(h, assets)}</th>`
+                `<th class="align-${blk.alignments[idx] || 'left'}">${inlineTokensToSafeHtml(h, assets, docFilePath)}</th>`
             )
             .join('');
           const trs = blk.rows
@@ -936,7 +985,7 @@ export function exportStandaloneHtml(
                 `<tr>${row
                   .map(
                     (cell, idx) =>
-                      `<td class="align-${blk.alignments[idx] || 'left'}">${inlineTokensToSafeHtml(cell, assets)}</td>`
+                      `<td class="align-${blk.alignments[idx] || 'left'}">${inlineTokensToSafeHtml(cell, assets, docFilePath)}</td>`
                   )
                   .join('')}</tr>`
             )
