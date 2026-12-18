@@ -411,7 +411,7 @@ function buildLiteEngine(version) {
   try {
     runCommandOrThrow('npx', [
       '--yes',
-      '@tauri-apps/cli@2',
+      '@tauri-apps/cli@2.13.1',
       'build',
       '--no-sign',
       '--bundles',
