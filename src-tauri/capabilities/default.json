@@ -1,9 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for MarkLite main window",
+  "description": "Default capability for MarkLite main and standalone image viewer windows",
   "windows": [
-    "main"
+    "main",
+    "img-viewer-*"
   ],
   "permissions": [
     "core:default",

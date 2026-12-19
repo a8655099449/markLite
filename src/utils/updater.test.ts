@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   checkGitHubLatestRelease,
   compareSemver,
+  DESKTOP_UPDATE_CHECK_COOLDOWN_MS,
   extractSha256Digest,
   formatByteSize,
   parseGitHubRepo,
@@ -217,4 +218,8 @@ test('selectMatchingReleaseAsset prefers setup installer over portable exe and e
   });
   assert.equal(res.status, 'update-available');
   assert.equal(res.matchedAsset?.sha256, sampleHash);
+});
+
+test('DESKTOP_UPDATE_CHECK_COOLDOWN_MS enforces at least a 24-hour auto-check cooldown', () => {
+  assert.equal(DESKTOP_UPDATE_CHECK_COOLDOWN_MS, 24 * 60 * 60_000);
 });

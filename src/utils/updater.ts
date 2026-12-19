@@ -45,7 +45,7 @@ export type DesktopInstallerState =
   | { status: 'installing'; version: string }
   | { status: 'error'; message: string };
 
-export const DESKTOP_UPDATE_POLL_INTERVAL_MS = 30 * 60_000;
+export const DESKTOP_UPDATE_CHECK_COOLDOWN_MS = 24 * 60 * 60_000;
 const RELEASE_CACHE_TTL_MS = 5 * 60_000;
 const VALID_SEGMENT_RE = /^[A-Za-z0-9_.-]{1,100}$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;

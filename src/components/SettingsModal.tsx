@@ -1530,7 +1530,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div>
                   <SettingToggleRow
                     title="启动时自动检查新版本"
-                    description="在后台静默对比 GitHub 最新 Release，有更新时温和提醒"
+                    description="仅在启动时最多静默检查一次（24 小时冷却，不后台轮询），避免频繁请求触发 GitHub 限流"
                     checked={settings.autoCheckUpdates}
                     onChange={(next) =>
                       onUpdateSettings({ autoCheckUpdates: next })

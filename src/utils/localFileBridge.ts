@@ -43,6 +43,7 @@ interface TauriInvokeGlobal {
       toggleMaximize: () => Promise<void>;
       close: () => Promise<void>;
       isMaximized?: () => Promise<boolean>;
+      setTitle?: (title: string) => Promise<void>;
       onResized?: (cb: () => void) => Promise<() => void>;
     };
   };
@@ -2190,6 +2191,44 @@ export async function listSiblingImagePathsNative(filePath: string): Promise<str
   } catch {
     return [];
   }
+}
+
+export async function setNativeWindowTitle(title: string): Promise<void> {
+  const win = (window as unknown as { __TAURI__?: TauriInvokeGlobal })?.__TAURI__?.window?.getCurrentWindow?.();
+  try {
+    await win?.setTitle?.(title);
+  } catch {
+    // Ignore if unsupported
+  }
+}
+
+export async function getStandaloneImagePathNative(): Promise<string | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  try {
+    const res = await invoke<string | null>('get_standalone_image_path');
+    return typeof res === 'string' && res.trim() ? res.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function setStandaloneImagePathNative(filePath: string): Promise<boolean> {
+  const invoke = getTauriInvoke();
+  if (!invoke || !filePath) return false;
+  try {
+    return Boolean(await invoke<boolean>('set_standalone_image_path', { filePath }));
+  } catch {
+    return false;
+  }
+}
+
+export async function openInMainEditorNative(filePath: string): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    throw new Error('仅桌面客户端支持从独立图片窗口切换至主编辑器');
+  }
+  await invoke('open_in_main_editor', { filePath });
 }
 
 export async function setImageContextMenu(enabled: boolean): Promise<boolean> {

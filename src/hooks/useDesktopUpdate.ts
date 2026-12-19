@@ -13,7 +13,7 @@ import {
 } from '../utils/localFileBridge';
 import {
   checkGitHubLatestRelease,
-  DESKTOP_UPDATE_POLL_INTERVAL_MS,
+  DESKTOP_UPDATE_CHECK_COOLDOWN_MS,
   detectClientOs,
   parseGitHubRepo,
   type DesktopInstallerState,
@@ -22,6 +22,8 @@ import {
 import { safeLocalStorage } from '../utils/safeStorage';
 
 const SKIPPED_VERSIONS_STORAGE_KEY = 'marklite_skipped_update_versions_v1';
+const LAST_AUTO_CHECK_STORAGE_KEY = 'marklite_last_auto_update_check_v1';
+const AUTO_CHECK_STARTUP_DELAY_MS = 3_000;
 
 export interface DesktopUpdateController {
   updateResult: ReleaseUpdateResult | null;
@@ -155,18 +157,28 @@ export function useDesktopUpdate(options: {
     [applyResult, githubRepo, preferredEngine]
   );
 
-  // Startup auto-check & 30-minute background polling when enabled
+  // Startup auto-check only (no background polling) with a 24h cooldown to avoid GitHub rate limits
   useEffect(() => {
     if (!autoCheckUpdates) return;
     if (!parseGitHubRepo(githubRepo)) return;
 
-    void check(false, false);
-    const pollId = window.setInterval(() => {
-      void check(false, true);
-    }, DESKTOP_UPDATE_POLL_INTERVAL_MS);
+    const lastRaw = safeLocalStorage.getItem(LAST_AUTO_CHECK_STORAGE_KEY);
+    const lastCheckedAt = lastRaw ? Number(lastRaw) : 0;
+    if (
+      Number.isFinite(lastCheckedAt) &&
+      lastCheckedAt > 0 &&
+      Date.now() - lastCheckedAt < DESKTOP_UPDATE_CHECK_COOLDOWN_MS
+    ) {
+      return;
+    }
+
+    const timerId = window.setTimeout(() => {
+      safeLocalStorage.setItem(LAST_AUTO_CHECK_STORAGE_KEY, String(Date.now()));
+      void check(false, false);
+    }, AUTO_CHECK_STARTUP_DELAY_MS);
 
     return () => {
-      window.clearInterval(pollId);
+      window.clearTimeout(timerId);
     };
   }, [autoCheckUpdates, check, githubRepo]);
 
