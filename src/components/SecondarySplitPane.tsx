@@ -1,34 +1,9 @@
-import React, { Suspense, lazy, useMemo, useState } from 'react';
-import { Eye, GitBranch, Pencil, RefreshCw, X } from './ThemedIcons';
-import type { InlineToken, MarkdownDocument } from '../types/editor';
+import React, { Suspense, lazy, useState } from 'react';
+import { Code2, Eye, Plus, RefreshCw, X } from './ThemedIcons';
+import type { MarkdownDocument } from '../types/editor';
 import { getDocumentKind } from '../utils/docType';
-import { computeLineDiff } from '../utils/diffAndLinks';
-import { parseMarkdownBlocks } from '../utils/markdown';
 import { FileTypeIcon } from './FileTypeIcon';
-
-function inlineTokensToPlainText(tokens: InlineToken[]): string {
-  return tokens
-    .map((t) => {
-      switch (t.type) {
-        case 'text':
-        case 'code':
-        case 'math':
-          return t.value;
-        case 'footnoteRef':
-          return `[^${t.id}]`;
-        case 'image':
-          return t.alt || '';
-        case 'link':
-          return inlineTokensToPlainText(t.label);
-        case 'bold':
-        case 'italic':
-        case 'strike':
-        case 'highlight':
-          return inlineTokensToPlainText(t.children);
-      }
-    })
-    .join('');
-}
+import { DirectPreview } from './DirectPreview';
 
 const LazyWordEditor = lazy(() => import('./WordEditor'));
 const LazyPdfViewer = lazy(() => import('./PdfViewer'));
@@ -38,10 +13,11 @@ const LazyEpubViewer = lazy(() => import('./EpubViewer'));
 
 interface SecondarySplitPaneProps {
   documents: MarkdownDocument[];
-  primaryDoc: MarkdownDocument;
+  primaryDocId: string;
   secondaryDoc: MarkdownDocument;
   proseFontClass: string;
   widthPercent?: number;
+  imageAssets?: Record<string, string>;
   onSelectSecondaryDoc: (docId: string) => void;
   onSwapWithPrimary: () => void;
   onClose: () => void;
@@ -51,12 +27,9 @@ interface SecondarySplitPaneProps {
   onConvertToMarkdown: (markdown: string, suggestedTitle: string) => void;
   onConvertToWord: (wordHtml: string, suggestedTitle: string) => void;
   onInsertExcerptToNote: (markdownExcerpt: string) => void;
-  onInsertImageIntoDoc?: (file: File) => void;
-  onOpenWikiLink?: (target: string) => void;
+  onOpenRelativeDoc?: (href: string) => void;
   onNotify: (msg: string) => void;
 }
-
-type SecondaryTextMode = 'edit' | 'preview' | 'diff';
 
 const PaneFallback: React.FC = () => (
   <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
@@ -64,155 +37,13 @@ const PaneFallback: React.FC = () => (
   </div>
 );
 
-/**
- * Lightweight, zero-dangerouslySetInnerHTML Markdown preview for the companion pane.
- */
-const CompactMarkdownPreview: React.FC<{
-  markdown: string;
-  proseFontClass: string;
-  onOpenWikiLink?: (target: string) => void;
-}> = ({ markdown, proseFontClass, onOpenWikiLink }) => {
-  const blocks = useMemo(() => parseMarkdownBlocks(markdown), [markdown]);
-
-  const renderInline = (text: string) => {
-    const parts = text.split(/(\[\[[^\]]+\]\]|\*\*[^*]+\*\*|`[^`]+`)/g);
-    return parts.map((part, idx) => {
-      if (part.startsWith('[[') && part.endsWith(']]')) {
-        const rawTarget = part.slice(2, -2);
-        const display = rawTarget.includes('|')
-          ? rawTarget.split('|')[1]?.trim() || rawTarget
-          : rawTarget;
-        return (
-          <button
-            key={idx}
-            type="button"
-            onClick={() => onOpenWikiLink?.(rawTarget)}
-            className="text-accent underline underline-offset-2 hover:opacity-80 cursor-pointer font-medium"
-          >
-            {display}
-          </button>
-        );
-      }
-      if (part.startsWith('**') && part.endsWith('**')) {
-        return <strong key={idx}>{part.slice(2, -2)}</strong>;
-      }
-      if (part.startsWith('`') && part.endsWith('`')) {
-        return (
-          <code
-            key={idx}
-            className="px-1 py-0.5 rounded bg-subtle font-mono text-[0.88em] text-ink"
-          >
-            {part.slice(1, -1)}
-          </code>
-        );
-      }
-      return <React.Fragment key={idx}>{part}</React.Fragment>;
-    });
-  };
-
-  return (
-    <article
-      className={`flex-1 min-w-0 overflow-y-auto px-6 py-5 text-sm leading-relaxed text-ink space-y-3 ${proseFontClass}`}
-    >
-      {blocks.length === 0 ? (
-        <p className="text-xs text-ink-muted">暂无内容，点击顶部「编辑」开始书写...</p>
-      ) : (
-        blocks.map((block, idx) => {
-          if (block.type === 'heading') {
-            const cls =
-              block.level === 1
-                ? 'text-xl font-bold mt-2'
-                : block.level === 2
-                  ? 'text-lg font-semibold mt-2'
-                  : 'text-base font-semibold mt-1.5';
-            return (
-              <div key={idx} className={cls}>
-                {renderInline(block.text)}
-              </div>
-            );
-          }
-          if (block.type === 'blockquote') {
-            return (
-              <blockquote
-                key={idx}
-                className="border-l-2 border-accent/60 pl-3 py-0.5 text-ink-secondary bg-subtle/40 rounded-r space-y-1"
-              >
-                {block.paragraphs.map((p, pIdx) => (
-                  <p key={pIdx}>{renderInline(inlineTokensToPlainText(p))}</p>
-                ))}
-              </blockquote>
-            );
-          }
-          if (block.type === 'code') {
-            return (
-              <pre
-                key={idx}
-                className="rounded-lg bg-subtle border border-hairline p-3 font-mono text-xs overflow-x-auto"
-              >
-                <code>{block.code}</code>
-              </pre>
-            );
-          }
-          if (block.type === 'list') {
-            return (
-              <ul key={idx} className="list-disc pl-5 space-y-1">
-                {block.items.map((item, i) => (
-                  <li key={i}>{renderInline(inlineTokensToPlainText(item.tokens))}</li>
-                ))}
-              </ul>
-            );
-          }
-          if (block.type === 'hr') {
-            return <hr key={idx} className="border-hairline my-3" />;
-          }
-          if (block.type === 'table') {
-            return (
-              <div key={idx} className="overflow-x-auto">
-                <table className="w-full border-collapse text-xs">
-                  <thead>
-                    <tr className="bg-subtle">
-                      {block.headers.map((h, i) => (
-                        <th
-                          key={i}
-                          className="border border-hairline px-2 py-1 text-left font-medium"
-                        >
-                          {renderInline(inlineTokensToPlainText(h))}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {block.rows.map((r, rIdx) => (
-                      <tr key={rIdx}>
-                        {r.map((cell, cIdx) => (
-                          <td key={cIdx} className="border border-hairline px-2 py-1">
-                            {renderInline(inlineTokensToPlainText(cell))}
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            );
-          }
-          return (
-            <p key={idx} className="whitespace-pre-wrap">
-              {renderInline(block.raw)}
-            </p>
-          );
-        })
-      )}
-    </article>
-  );
-};
-
 export const SecondarySplitPane: React.FC<SecondarySplitPaneProps> = ({
   documents,
-  primaryDoc,
+  primaryDocId,
   secondaryDoc,
   proseFontClass,
   widthPercent,
+  imageAssets = {},
   onSelectSecondaryDoc,
   onSwapWithPrimary,
   onClose,
@@ -222,32 +53,22 @@ export const SecondarySplitPane: React.FC<SecondarySplitPaneProps> = ({
   onConvertToMarkdown,
   onConvertToWord,
   onInsertExcerptToNote,
-  onInsertImageIntoDoc,
-  onOpenWikiLink,
+  onOpenRelativeDoc,
   onNotify,
 }) => {
   const kind = getDocumentKind(secondaryDoc);
-  const primaryKind = getDocumentKind(primaryDoc);
-  const canDiff = kind === 'markdown' && primaryKind === 'markdown';
-  const [textMode, setTextMode] = useState<SecondaryTextMode>('edit');
+  const [mdViewMode, setMdViewMode] = useState<'preview' | 'edit'>('preview');
 
-  const effectiveTextMode: SecondaryTextMode =
-    textMode === 'diff' && !canDiff ? 'edit' : textMode;
-
-  const diffResult = useMemo(() => {
-    if (effectiveTextMode !== 'diff' || !canDiff) return null;
-    return computeLineDiff(primaryDoc.content, secondaryDoc.content);
-  }, [canDiff, effectiveTextMode, primaryDoc.content, secondaryDoc.content]);
+  const widthStyle: React.CSSProperties =
+    typeof widthPercent === 'number'
+      ? { width: `${widthPercent}%`, flex: '0 0 auto' }
+      : { flex: '1 1 50%' };
 
   return (
     <section
       aria-label={`对照分栏：${secondaryDoc.title || '无标题'}`}
-      style={
-        widthPercent !== undefined
-          ? { flexBasis: `${widthPercent}%`, maxWidth: `${widthPercent}%` }
-          : undefined
-      }
-      className="no-print flex-1 min-w-[260px] min-h-0 flex flex-col border-l border-hairline bg-canvas overflow-hidden"
+      style={widthStyle}
+      className="no-print min-w-[260px] max-w-[75%] min-h-0 flex flex-col border-l border-hairline bg-canvas"
     >
       {/* Compact Dual-Doc Control Header */}
       <div className="h-9 px-3 border-b border-hairline bg-surface flex items-center justify-between gap-2 shrink-0">
@@ -261,74 +82,72 @@ export const SecondarySplitPane: React.FC<SecondarySplitPaneProps> = ({
             aria-label="选择对照分栏文档"
             value={secondaryDoc.id}
             onChange={(e) => onSelectSecondaryDoc(e.target.value)}
-            className="h-6 max-w-[180px] min-w-0 flex-1 px-1.5 rounded border border-hairline bg-canvas text-xs text-ink font-medium focus:outline-none focus:border-accent cursor-pointer truncate"
+            className="h-6 max-w-[200px] min-w-0 flex-1 px-1.5 rounded border border-hairline bg-canvas text-xs text-ink font-medium focus:outline-none focus:border-accent cursor-pointer truncate"
           >
             {documents.map((d) => (
               <option key={d.id} value={d.id}>
                 {d.title || '无标题'}
-                {d.id === primaryDoc.id ? '（主栏）' : ''}
+                {d.id === primaryDocId ? '（主栏）' : ''}
               </option>
             ))}
           </select>
-
-          {kind === 'markdown' && (
-            <div
-              role="tablist"
-              aria-label="对照分栏视图模式"
-              className="inline-flex items-center rounded border border-hairline bg-canvas p-0.5 text-[10px] shrink-0"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={effectiveTextMode === 'edit'}
-                onClick={() => setTextMode('edit')}
-                title="编辑文本"
-                className={`px-1.5 py-0.5 rounded inline-flex items-center gap-0.5 transition-colors cursor-pointer ${
-                  effectiveTextMode === 'edit'
-                    ? 'bg-subtle text-ink font-medium'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                <Pencil className="w-2.5 h-2.5" aria-hidden="true" />
-                <span>编辑</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={effectiveTextMode === 'preview'}
-                onClick={() => setTextMode('preview')}
-                title="预览排版"
-                className={`px-1.5 py-0.5 rounded inline-flex items-center gap-0.5 transition-colors cursor-pointer ${
-                  effectiveTextMode === 'preview'
-                    ? 'bg-subtle text-ink font-medium'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                <Eye className="w-2.5 h-2.5" aria-hidden="true" />
-                <span>预览</span>
-              </button>
-              {canDiff && (
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={effectiveTextMode === 'diff'}
-                  onClick={() => setTextMode('diff')}
-                  title="对比主栏与对照栏的行级差异"
-                  className={`px-1.5 py-0.5 rounded inline-flex items-center gap-0.5 transition-colors cursor-pointer ${
-                    effectiveTextMode === 'diff'
-                      ? 'bg-subtle text-accent font-medium'
-                      : 'text-ink-muted hover:text-ink'
-                  }`}
-                >
-                  <GitBranch className="w-2.5 h-2.5" aria-hidden="true" />
-                  <span>对比差异</span>
-                </button>
-              )}
-            </div>
-          )}
+          <span className="hidden sm:inline-block text-[10px] px-1.5 py-0.5 rounded bg-subtle text-ink-muted whitespace-nowrap shrink-0">
+            对照分栏
+          </span>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {kind === 'markdown' && (
+            <div
+              role="group"
+              aria-label="对照分栏显示模式"
+              className="flex items-center p-0.5 rounded bg-subtle border border-hairline"
+            >
+              <button
+                type="button"
+                aria-pressed={mdViewMode === 'preview'}
+                onClick={() => setMdViewMode('preview')}
+                title="预览模式"
+                className={`h-5 px-1.5 rounded inline-flex items-center justify-center transition-colors cursor-pointer ${
+                  mdViewMode === 'preview'
+                    ? 'bg-surface text-ink'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                <Eye className="w-3 h-3" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                aria-pressed={mdViewMode === 'edit'}
+                onClick={() => setMdViewMode('edit')}
+                title="编辑源码"
+                className={`h-5 px-1.5 rounded inline-flex items-center justify-center transition-colors cursor-pointer ${
+                  mdViewMode === 'edit'
+                    ? 'bg-surface text-ink'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                <Code2 className="w-3 h-3" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+          {kind === 'image' && (
+            <button
+              type="button"
+              onClick={() => {
+                const refTarget = secondaryDoc.filePath || secondaryDoc.title || 'image';
+                onInsertExcerptToNote(`![${secondaryDoc.title || '图片'}](${refTarget})`);
+                onNotify('已插入图片引用到主文档');
+              }}
+              title="将图片引用插入左侧主文档"
+              className="h-6 px-2 rounded bg-subtle hover:bg-hover text-[11px] text-ink inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-3 h-3" aria-hidden="true" />
+              <span>插图</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onSwapWithPrimary}
@@ -351,70 +170,35 @@ export const SecondarySplitPane: React.FC<SecondarySplitPaneProps> = ({
       </div>
 
       {/* Document Body */}
-      <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
-        {kind === 'markdown' && effectiveTextMode === 'edit' && (
-          <textarea
-            aria-label={`对照分栏编辑 ${secondaryDoc.title || '无标题'}`}
-            value={secondaryDoc.content}
-            onChange={(e) =>
-              onUpdateSecondaryContent(secondaryDoc.id, e.target.value)
-            }
-            placeholder="在此对照记录笔记，支持任意类型文档左右同屏对照..."
-            className={`flex-1 w-full h-full resize-none bg-canvas text-ink p-6 text-sm leading-relaxed focus:outline-none ${proseFontClass}`}
-          />
-        )}
-
-        {kind === 'markdown' && effectiveTextMode === 'preview' && (
-          <CompactMarkdownPreview
-            markdown={secondaryDoc.content}
-            proseFontClass={proseFontClass}
-            onOpenWikiLink={onOpenWikiLink}
-          />
-        )}
-
-        {kind === 'markdown' && effectiveTextMode === 'diff' && diffResult && (
-          <div className="flex-1 min-w-0 flex flex-col overflow-hidden bg-canvas">
-            <div className="px-4 py-1.5 border-b border-hairline bg-surface/60 text-[11px] text-ink-secondary flex items-center justify-between gap-2 shrink-0">
-              <span className="truncate">
-                主栏「{primaryDoc.title || '无标题'}」 → 对照栏「
-                {secondaryDoc.title || '无标题'}」
-              </span>
-              <span className="flex items-center gap-2 font-mono shrink-0 tabular-nums">
-                <span className="text-emerald-600 dark:text-emerald-400">
-                  +{diffResult.addedCount}
-                </span>
-                <span className="text-rose-600 dark:text-rose-400">
-                  -{diffResult.removedCount}
-                </span>
-              </span>
+      <div className="flex-1 min-w-0 min-h-0 flex">
+        {kind === 'markdown' &&
+          (mdViewMode === 'preview' ? (
+            <div className="flex-1 min-w-0 overflow-y-auto px-6 py-5 bg-canvas">
+              <DirectPreview
+                markdown={secondaryDoc.content}
+                onChange={(next) =>
+                  onUpdateSecondaryContent(secondaryDoc.id, next)
+                }
+                onOpenRelativeDoc={onOpenRelativeDoc}
+                interactive={!secondaryDoc.readOnly}
+                proseFontClass={proseFontClass}
+                canvasWidth="wide"
+                isSplitPane
+                imageAssets={imageAssets}
+                docFilePath={secondaryDoc.filePath}
+              />
             </div>
-            <div className="flex-1 overflow-y-auto p-3 font-mono text-xs leading-relaxed">
-              {diffResult.lines.slice(0, 1500).map((line, idx) => (
-                <div
-                  key={idx}
-                  className={`flex items-start gap-2 px-2 py-0.5 rounded-[3px] whitespace-pre-wrap break-all ${
-                    line.kind === 'add'
-                      ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                      : line.kind === 'remove'
-                        ? 'bg-rose-500/12 text-rose-700 dark:text-rose-300'
-                        : 'text-ink-secondary'
-                  }`}
-                >
-                  <span className="w-6 text-right text-[10px] opacity-45 select-none shrink-0 tabular-nums">
-                    {line.oldLineNumber ?? ''}
-                  </span>
-                  <span className="w-6 text-right text-[10px] opacity-45 select-none shrink-0 tabular-nums">
-                    {line.newLineNumber ?? ''}
-                  </span>
-                  <span className="w-3 select-none opacity-70 shrink-0">
-                    {line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : ' '}
-                  </span>
-                  <span className="flex-1 min-w-0">{line.text || ' '}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
+          ) : (
+            <textarea
+              aria-label={`对照分栏编辑 ${secondaryDoc.title || '无标题'}`}
+              value={secondaryDoc.content}
+              onChange={(e) =>
+                onUpdateSecondaryContent(secondaryDoc.id, e.target.value)
+              }
+              placeholder="在此对照记录笔记，支持任意类型文档左右同屏对照..."
+              className={`flex-1 w-full h-full resize-none bg-canvas text-ink p-6 text-sm leading-relaxed focus:outline-none ${proseFontClass}`}
+            />
+          ))}
 
         {kind === 'docx' && (
           <Suspense fallback={<PaneFallback />}>
@@ -476,7 +260,6 @@ export const SecondarySplitPane: React.FC<SecondarySplitPaneProps> = ({
               docId={secondaryDoc.id}
               title={secondaryDoc.title}
               filePath={secondaryDoc.filePath}
-              onInsertIntoDocument={onInsertImageIntoDoc}
               onNotify={onNotify}
             />
           </Suspense>

@@ -5,6 +5,7 @@ interface ErrorBoundaryProps {
   children: React.ReactNode;
   /** Changing this key automatically clears any previous caught error (e.g. switching tabs). */
   resetKey?: string | number;
+  scopeLabel?: string;
   label?: string;
   onFallbackAction?: () => void;
   fallbackActionLabel?: string;
@@ -30,7 +31,8 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
 
   componentDidCatch(error: Error): void {
     // Keep console warning for diagnostics while isolating the crash to this pane
-    console.error(`[MarkLite ErrorBoundary:${this.props.label || 'pane'}]`, error);
+    const displayLabel = this.props.scopeLabel || this.props.label || 'pane';
+    console.error(`[MarkLite ErrorBoundary:${displayLabel}]`, error);
   }
 
   componentDidUpdate(prevProps: ErrorBoundaryProps): void {
@@ -57,7 +59,9 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
           <div className="flex items-center gap-2 text-rose-600 dark:text-rose-400">
             <AlertCircle className="w-5 h-5 shrink-0" aria-hidden="true" />
             <h2 className="text-sm font-semibold">
-              {this.props.label ? `${this.props.label}加载异常` : '当前文档视图出现异常'}
+              {this.props.scopeLabel || this.props.label
+                ? `${this.props.scopeLabel || this.props.label}加载异常`
+                : '当前文档视图出现异常'}
             </h2>
           </div>
           <p className="text-xs text-ink-secondary leading-relaxed">
@@ -95,3 +99,5 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     );
   }
 }
+
+export default ErrorBoundary;

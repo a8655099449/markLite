@@ -279,7 +279,7 @@ export const StandaloneImageViewer: React.FC = () => {
       </header>
 
       {/* Main image viewer canvas */}
-      <main className="relative flex-1 min-h-0 overflow-hidden bg-canvas">
+      <main className="relative flex-1 min-h-0 flex flex-col overflow-hidden bg-canvas">
         {loadingPath ? (
           <div className="h-full w-full flex items-center justify-center text-xs text-ink-muted">
             正在打开图片…
