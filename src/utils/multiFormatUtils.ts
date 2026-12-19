@@ -1,6 +1,5 @@
 import type { DocKind, MarkdownDocument } from '../types/editor';
 import { getDocumentKind } from './docType';
-import { extractPlainTextFromHtml } from './docxCodec';
 import { findTextMatches, type FindTextOptions } from './markdown';
 import {
   colIndexToLetters,
@@ -8,6 +7,18 @@ import {
   deserializeWorkbookState,
   parseDelimitedRows,
 } from './sheetCodec';
+
+function extractPlainTextFromHtmlLite(html: string): string {
+  return html
+    .replace(/<(?:br|\/p|\/div|\/h[1-6]|\/li|\/tr)\b[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'");
+}
 
 /* ============================================================================
  * 1. Spreadsheet Formula Evaluator, Numeric Stats, Column Sort & Clipboard Grid
@@ -712,7 +723,7 @@ export function searchOpenDocumentClean(
   }
 
   if (kind === 'docx') {
-    const plain = extractPlainTextFromHtml(doc.content);
+    const plain = extractPlainTextFromHtmlLite(doc.content);
     const matches = findTextMatches(plain, query, options);
     const hits: UnifiedDocSearchHit[] = [];
     for (const m of matches.slice(0, maxHits)) {

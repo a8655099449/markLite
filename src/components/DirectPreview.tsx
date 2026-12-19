@@ -71,6 +71,7 @@ export interface PastedImageMarkdownItem {
 export interface DirectPreviewHandle {
   scrollToLineSilent: (lineOneBased: number) => void;
   getTopVisibleLine: () => number;
+  selectAll: () => void;
 }
 
 interface DirectPreviewProps {
@@ -80,6 +81,7 @@ interface DirectPreviewProps {
   onEditorBlur?: () => void;
   onOpenRelativeDoc?: (href: string) => void;
   onScrollLine?: (lineOneBased: number) => void;
+  onContextMenu?: (e: React.MouseEvent<HTMLDivElement>) => void;
   imageAssets?: Record<string, string>;
   docFilePath?: string;
   interactive: boolean;
@@ -1556,6 +1558,7 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
       onEditorBlur,
       onOpenRelativeDoc,
       onScrollLine,
+      onContextMenu,
       imageAssets,
       docFilePath,
       interactive,
@@ -1641,6 +1644,7 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
     };
 
     const scrollContainerRef = useRef<HTMLDivElement>(null);
+    const articleRef = useRef<HTMLElement>(null);
     const blockTextareaRef = useRef<HTMLTextAreaElement>(null);
     const appendTextareaRef = useRef<HTMLTextAreaElement>(null);
     const skipNextBlurRef = useRef(false);
@@ -1702,6 +1706,24 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
           }
         }
         return 1;
+      },
+      selectAll: () => {
+        const activeEl = document.activeElement;
+        if (
+          activeEl instanceof HTMLTextAreaElement ||
+          activeEl instanceof HTMLInputElement
+        ) {
+          activeEl.select();
+          return;
+        }
+        const article = articleRef.current;
+        if (!article) return;
+        const selection = window.getSelection();
+        if (!selection) return;
+        const range = document.createRange();
+        range.selectNodeContents(article);
+        selection.removeAllRanges();
+        selection.addRange(range);
       },
     }));
 
@@ -2116,6 +2138,7 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
       <>
         <div
           ref={scrollContainerRef}
+          onContextMenu={onContextMenu}
           onScroll={() => {
             if (!onScrollLine || !scrollContainerRef.current) return;
             const container = scrollContainerRef.current;
@@ -2132,6 +2155,7 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
           className="print-canvas h-full min-h-0 min-w-0 bg-canvas overflow-y-auto flex justify-center"
         >
           <article
+            ref={articleRef}
             className={`w-full ${maxWidthClass} px-6 sm:px-10 md:px-12 pt-10 md:pt-12 pb-[38vh] md-prose ${proseFontClass}`}
           >
             {blocks.slice(0, visibleBlockLimit).map((block, blockIdx) => {

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Camera, Clock, History, RotateCcw, Trash2, X } from './ThemedIcons';
 import type { MarkdownDocument } from '../types/editor';
 import { getDocumentKind } from '../utils/docType';
+import { computeLineDiff } from '../utils/diffAndLinks';
 import {
   clearDocumentSnapshots,
   deleteDocumentSnapshot,
@@ -9,7 +10,6 @@ import {
   recordDocumentSnapshot,
   type DocumentSnapshot,
 } from '../utils/localHistory';
-import { computeLcsLineDiff } from '../utils/diffEngine';
 
 interface HistoryModalProps {
   open: boolean;
@@ -17,6 +17,8 @@ interface HistoryModalProps {
   onClose: () => void;
   onRestoreContent: (docId: string, content: string, snapshotTime: number) => void;
 }
+
+type HistoryViewMode = 'diff' | 'changes' | 'raw';
 
 function formatTime(ts: number): string {
   const d = new Date(ts);
@@ -32,7 +34,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
 }) => {
   const [snapshots, setSnapshots] = useState<DocumentSnapshot[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<'diff' | 'raw'>('diff');
+  const [viewMode, setViewMode] = useState<HistoryViewMode>('diff');
 
   const reload = () => {
     if (!doc) {
@@ -60,10 +62,18 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
     [selectedId, snapshots]
   );
 
-  const diffStats = useMemo(() => {
+  const lineDiff = useMemo(() => {
     if (!selectedSnap || !doc) return null;
-    return computeLcsLineDiff(selectedSnap.content, doc.content, { contextLines: 2, maxLines: 500 });
+    return computeLineDiff(selectedSnap.content, doc.content);
   }, [doc, selectedSnap]);
+
+  const displayedDiffLines = useMemo(() => {
+    if (!lineDiff) return [];
+    if (viewMode === 'changes') {
+      return lineDiff.lines.filter((l) => l.kind !== 'equal');
+    }
+    return lineDiff.lines;
+  }, [lineDiff, viewMode]);
 
   if (!open || !doc) return null;
 
@@ -91,7 +101,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-3xl h-[74vh] max-h-[620px] rounded-2xl border border-hairline bg-surface shadow-2xl overflow-hidden flex flex-col"
+        className="w-full max-w-4xl h-[78vh] max-h-[680px] rounded-2xl border border-hairline bg-surface shadow-2xl overflow-hidden flex flex-col"
       >
         <div className="px-4 py-3 border-b border-hairline flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
@@ -137,7 +147,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
 
         <div className="flex-1 min-h-0 flex">
           {/* Left Timeline */}
-          <div className="w-56 sm:w-64 shrink-0 border-r border-hairline overflow-y-auto p-2 space-y-1 bg-canvas/35">
+          <div className="w-52 sm:w-60 shrink-0 border-r border-hairline overflow-y-auto p-2 space-y-1 bg-canvas/35">
             {snapshots.length === 0 ? (
               <div className="px-3 py-10 text-center text-xs text-ink-muted leading-relaxed">
                 暂无历史快照。保存文档时会自动记录，也可以点击右上角「立即存快照」。
@@ -180,6 +190,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                         reload();
                       }}
                       title="删除此快照"
+                      aria-label="删除此快照"
                       className="opacity-0 group-hover:opacity-100 p-1 rounded text-ink-muted hover:text-rose-600 cursor-pointer"
                     >
                       <Trash2 className="w-3 h-3" aria-hidden="true" />
@@ -192,41 +203,52 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
 
           {/* Right Diff Preview */}
           <div className="flex-1 min-w-0 flex flex-col bg-canvas">
-            {selectedSnap && diffStats ? (
+            {selectedSnap && lineDiff ? (
               <>
-                <div className="px-4 py-2.5 border-b border-hairline bg-surface/60 flex items-center justify-between gap-2 shrink-0">
-                  <div className="text-xs text-ink-secondary flex items-center gap-2 min-w-0">
-                    <div className="flex items-center p-0.5 rounded-lg bg-subtle border border-hairline shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setViewMode('diff')}
-                        className={`px-2 py-0.5 rounded text-[11px] transition-colors cursor-pointer ${
-                          viewMode === 'diff'
-                            ? 'bg-surface text-ink font-semibold'
-                            : 'text-ink-muted hover:text-ink'
-                        }`}
-                      >
-                        差异对比
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setViewMode('raw')}
-                        className={`px-2 py-0.5 rounded text-[11px] transition-colors cursor-pointer ${
-                          viewMode === 'raw'
-                            ? 'bg-surface text-ink font-semibold'
-                            : 'text-ink-muted hover:text-ink'
-                        }`}
-                      >
-                        快照原文
-                      </button>
+                <div className="px-4 py-2 border-b border-hairline bg-surface/60 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <div
+                      role="tablist"
+                      aria-label="历史快照查看模式"
+                      className="inline-flex items-center rounded-lg border border-hairline bg-canvas p-0.5 text-[11px]"
+                    >
+                      {(
+                        [
+                          { id: 'diff', label: '差异对比' },
+                          { id: 'changes', label: '仅看改动' },
+                          { id: 'raw', label: '快照全文' },
+                        ] as const
+                      ).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={viewMode === tab.id}
+                          onClick={() => setViewMode(tab.id)}
+                          className={`px-2 py-0.5 rounded-md transition-colors cursor-pointer ${
+                            viewMode === tab.id
+                              ? 'bg-subtle text-ink font-medium'
+                              : 'text-ink-muted hover:text-ink'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
                     </div>
-                    <span className="text-emerald-600 dark:text-emerald-400 font-code shrink-0">
-                      +{diffStats.added}
-                    </span>
-                    <span className="text-rose-600 dark:text-rose-400 font-code shrink-0">
-                      -{diffStats.removed}
-                    </span>
+
+                    <div className="text-xs text-ink-secondary flex items-center gap-2 tabular-nums">
+                      <span className="text-emerald-600 dark:text-emerald-400 font-mono">
+                        +{lineDiff.addedCount}
+                      </span>
+                      <span className="text-rose-600 dark:text-rose-400 font-mono">
+                        -{lineDiff.removedCount}
+                      </span>
+                      {lineDiff.addedCount === 0 && lineDiff.removedCount === 0 && (
+                        <span className="text-[11px] text-ink-muted">与当前版本完全一致</span>
+                      )}
+                    </div>
                   </div>
+
                   <button
                     type="button"
                     onClick={() => {
@@ -241,7 +263,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                       onRestoreContent(doc.id, selectedSnap.content, selectedSnap.createdAt);
                       onClose();
                     }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-white text-xs font-medium hover:opacity-90 transition-opacity cursor-pointer shrink-0"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-white text-xs font-medium hover:opacity-90 transition-opacity cursor-pointer"
                   >
                     <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>恢复到此版本</span>
@@ -249,16 +271,16 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                 </div>
 
                 {viewMode === 'raw' ? (
-                  <pre className="flex-1 overflow-y-auto p-4 font-code text-xs leading-relaxed text-ink whitespace-pre-wrap break-all">
+                  <pre className="flex-1 overflow-y-auto p-4 font-mono text-xs leading-relaxed text-ink whitespace-pre-wrap break-words">
                     {selectedSnap.content}
                   </pre>
-                ) : diffStats.lines.length === 0 ? (
+                ) : displayedDiffLines.length === 0 ? (
                   <div className="flex-1 flex items-center justify-center text-xs text-ink-muted">
-                    此快照与当前文档内容完全一致，无行级差异。
+                    此快照与当前内容没有差异
                   </div>
                 ) : (
-                  <div className="flex-1 overflow-y-auto p-3 font-code text-xs leading-relaxed">
-                    {diffStats.lines.map((line, i) => (
+                  <div className="flex-1 overflow-y-auto p-3 font-mono text-xs leading-relaxed">
+                    {displayedDiffLines.slice(0, 1500).map((line, i) => (
                       <div
                         key={i}
                         className={`flex items-start gap-2 px-2 py-0.5 rounded-[3px] whitespace-pre-wrap break-all ${
@@ -266,34 +288,21 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                             ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
                             : line.kind === 'remove'
                               ? 'bg-rose-500/12 text-rose-700 dark:text-rose-300'
-                              : line.kind === 'hunk'
-                                ? 'bg-subtle/60 text-ink-muted justify-center my-1 select-none'
-                                : 'text-ink-secondary'
+                              : 'text-ink-secondary'
                         }`}
                       >
-                        {line.kind === 'hunk' ? (
-                          <span>··· 省略相同上下文 ···</span>
-                        ) : (
-                          <>
-                            <span className="w-8 shrink-0 text-right text-[10px] opacity-45 select-none tabular-nums">
-                              {line.oldLineNo ?? ''}
-                            </span>
-                            <span className="w-8 shrink-0 text-right text-[10px] opacity-45 select-none tabular-nums">
-                              {line.newLineNo ?? ''}
-                            </span>
-                            <span className="w-3 shrink-0 select-none opacity-70">
-                              {line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : ' '}
-                            </span>
-                            <span className="min-w-0 flex-1">{line.text || ' '}</span>
-                          </>
-                        )}
+                        <span className="w-7 text-right text-[10px] opacity-45 select-none shrink-0 tabular-nums">
+                          {line.oldLineNumber ?? ''}
+                        </span>
+                        <span className="w-7 text-right text-[10px] opacity-45 select-none shrink-0 tabular-nums">
+                          {line.newLineNumber ?? ''}
+                        </span>
+                        <span className="w-3 select-none opacity-70 shrink-0">
+                          {line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : ' '}
+                        </span>
+                        <span className="flex-1 min-w-0">{line.text || ' '}</span>
                       </div>
                     ))}
-                    {diffStats.truncated && (
-                      <div className="mt-2 text-center text-[11px] text-ink-muted">
-                        差异行数过多，已截断显示前部分改动。
-                      </div>
-                    )}
                   </div>
                 )}
               </>
@@ -308,3 +317,6 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
     </div>
   );
 };
+
+export default HistoryModal;
+

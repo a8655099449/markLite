@@ -353,6 +353,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
     const [searchOpen, setSearchOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [pageTexts, setPageTexts] = useState<string[]>([]);
+    const [selectedExcerpt, setSelectedExcerpt] = useState<string>('');
     const [indexingText, setIndexingText] = useState(false);
     const [activeHitIdx, setActiveHitIdx] = useState(0);
 
@@ -905,9 +906,45 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
           </div>
         )}
 
+        {/* Floating Selected-Text Excerpt Pill */}
+        {onInsertExcerptToNote && selectedExcerpt && (
+          <div className="no-print absolute bottom-5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-full border border-accent/40 bg-surface shadow-lg text-xs">
+            <span className="text-ink-muted max-w-[200px] truncate">
+              已选中 {selectedExcerpt.length} 字
+            </span>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                const docName = (title || 'PDF 文档').replace(/\.pdf$/i, '');
+                const snippet = `> ${selectedExcerpt.replace(/\n+/g, '\n> ')}\n>\n> — 摘录自 [[${docName}.pdf#page=${currentPage}]]（第 ${currentPage} 页）\n`;
+                onInsertExcerptToNote(snippet);
+                setSelectedExcerpt('');
+                window.getSelection()?.removeAllRanges();
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-accent text-white font-medium hover:opacity-90 transition-opacity cursor-pointer"
+            >
+              <Quote className="w-3 h-3" aria-hidden="true" />
+              <span>摘录到笔记</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedExcerpt('')}
+              aria-label="关闭选中摘录提示"
+              className="text-ink-muted hover:text-ink cursor-pointer"
+            >
+              <X className="w-3 h-3" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
         {/* Scrollable Page Canvas */}
         <div
           ref={scrollContainerRef}
+          onMouseUp={() => {
+            const text = window.getSelection()?.toString().trim() || '';
+            setSelectedExcerpt(text.length >= 2 ? text : '');
+          }}
           className="flex-1 overflow-auto p-6 space-y-5 bg-subtle/60"
         >
           {loading && (
@@ -919,6 +956,9 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
             <div className="max-w-md mx-auto my-16 p-5 rounded-xl border border-hairline bg-surface text-center space-y-3">
               <p className="text-sm font-medium text-ink">无法读取该 PDF 文档</p>
               <p className="text-xs text-ink-muted leading-relaxed">{errorMsg}</p>
+              <p className="text-[11px] text-ink-muted leading-relaxed">
+                若处于离线/内网环境，可确认网络连接后重试，或在桌面端一次联网缓存 PDF 运行时即可长期离线使用。
+              </p>
               <button
                 type="button"
                 onClick={() => setReloadSeed((s) => s + 1)}

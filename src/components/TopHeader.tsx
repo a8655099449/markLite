@@ -20,6 +20,7 @@ import {
 import { APP_VERSION } from '../constants/version';
 import type { EditorMode, MarkdownDocument } from '../types/editor';
 import { getDocumentKind } from '../utils/docType';
+import { isFormattableMarkdownDoc } from '../utils/markdownFormat';
 import { BrandMark } from './BrandMark';
 import { DocContextMenu } from './DocContextMenu';
 import { FileTypeIcon } from './FileTypeIcon';
@@ -52,6 +53,8 @@ interface TopHeaderProps {
   onCloseDoc: (id: string) => void;
   onCloseOtherDocs: (keepId: string) => void;
   onCloseRightDocs?: (fromId: string) => void;
+  canReopenClosedTab?: boolean;
+  onReopenClosedTab?: () => void;
   onTogglePinDoc: (id: string) => void;
   onRenameDoc: (id: string, nextTitle: string) => void;
   onSaveDoc: (id: string) => void;
@@ -65,9 +68,9 @@ interface TopHeaderProps {
   onConvertWordToMarkdown: (doc: MarkdownDocument) => void;
   onConvertSheetToMarkdown?: (doc: MarkdownDocument) => void;
   onPrintPdf: (docId: string) => void;
+  onFormatMarkdown?: (doc: MarkdownDocument) => void;
   onCopyRichText: (doc: MarkdownDocument) => void;
   onCopyWeChatHtml?: (doc: MarkdownDocument) => void;
-  onFormatMarkdown?: (doc: MarkdownDocument) => void;
   onOpenCommandPalette?: (mode: 'files' | 'commands') => void;
   onOpenHistory?: (doc: MarkdownDocument) => void;
   outlineOpen?: boolean;
@@ -107,6 +110,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onCloseDoc,
   onCloseOtherDocs,
   onCloseRightDocs,
+  canReopenClosedTab = false,
+  onReopenClosedTab,
   onTogglePinDoc,
   onRenameDoc,
   onSaveDoc,
@@ -120,9 +125,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onConvertWordToMarkdown,
   onConvertSheetToMarkdown,
   onPrintPdf,
+  onFormatMarkdown,
   onCopyRichText,
   onCopyWeChatHtml,
-  onFormatMarkdown,
   onOpenCommandPalette,
   onOpenHistory,
   outlineOpen = false,
@@ -335,6 +340,29 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   if (!activeDoc) return null;
                   return (
                     <>
+                      {onFormatMarkdown && isFormattableMarkdownDoc(activeDoc) && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={Boolean(activeDoc.readOnly)}
+                          onClick={() => {
+                            setLogoMenuOpen(false);
+                            onFormatMarkdown(activeDoc);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left transition-colors ${
+                            activeDoc.readOnly
+                              ? 'text-ink-muted/50 cursor-not-allowed'
+                              : 'hover:bg-subtle cursor-pointer'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2">
+                            <Sparkles className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
+                            <span>整理 Markdown 格式</span>
+                          </span>
+                          <span className="text-[10px] text-ink-muted">Shift+Alt+F</span>
+                        </button>
+                      )}
+
                       {getDocumentKind(activeDoc) !== 'pdf' &&
                         getDocumentKind(activeDoc) !== 'image' &&
                         getDocumentKind(activeDoc) !== 'sheet' &&
@@ -445,31 +473,6 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                         <Copy className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
                         <span>复制为富文本格式</span>
                       </button>
-
-                      {onFormatMarkdown &&
-                        getDocumentKind(activeDoc) === 'markdown' &&
-                        !activeDoc.readOnly && (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setLogoMenuOpen(false);
-                            onFormatMarkdown(activeDoc);
-                          }}
-                          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
-                        >
-                          <span className="flex items-center gap-2">
-                            <Sparkles
-                              className="w-3.5 h-3.5 text-ink-muted"
-                              aria-hidden="true"
-                            />
-                            <span>整理 Markdown 格式</span>
-                          </span>
-                          <span className="text-[10px] font-code text-ink-muted">
-                            Shift+Alt+F
-                          </span>
-                        </button>
-                      )}
 
                       {onCopyWeChatHtml &&
                         getDocumentKind(activeDoc) !== 'pdf' &&
@@ -1188,7 +1191,10 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           position={{ x: contextMenu.x, y: contextMenu.y }}
           isNativeDesktop={isNativeDesktop}
           canCloseOthers={documents.length > 1}
-          canCloseRight={documents.findIndex((d) => d.id === contextDoc.id) < documents.length - 1}
+          canCloseRight={
+            documents.findIndex((d) => d.id === contextDoc.id) < documents.length - 1
+          }
+          canReopenClosedTab={canReopenClosedTab}
           onClose={() => setContextMenu(null)}
           onTogglePin={() => onTogglePinDoc(contextDoc.id)}
           onRename={() => startRenameTab(contextDoc)}
@@ -1204,16 +1210,16 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               : undefined
           }
           onPrintPdf={() => onPrintPdf(contextDoc.id)}
-          onCopyRichText={() => onCopyRichText(contextDoc)}
-          onCopyWeChatHtml={
-            onCopyWeChatHtml ? () => onCopyWeChatHtml(contextDoc) : undefined
-          }
           onFormatMarkdown={
             onFormatMarkdown &&
-            getDocumentKind(contextDoc) === 'markdown' &&
+            isFormattableMarkdownDoc(contextDoc) &&
             !contextDoc.readOnly
               ? () => onFormatMarkdown(contextDoc)
               : undefined
+          }
+          onCopyRichText={() => onCopyRichText(contextDoc)}
+          onCopyWeChatHtml={
+            onCopyWeChatHtml ? () => onCopyWeChatHtml(contextDoc) : undefined
           }
           onOpenHistory={
             onOpenHistory ? () => onOpenHistory(contextDoc) : undefined
@@ -1223,6 +1229,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           onCloseRightTabs={
             onCloseRightDocs ? () => onCloseRightDocs(contextDoc.id) : undefined
           }
+          onReopenClosedTab={onReopenClosedTab}
         />
       )}
     </>

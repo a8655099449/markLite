@@ -1,4 +1,4 @@
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronRight,
   Copy,
@@ -8,7 +8,12 @@ import {
   X,
 } from './ThemedIcons';
 import type { MarkdownDocument, RecentFileEntry } from '../types/editor';
-import { detectDocKindFromName, getDocumentKind, stripDocExtension } from '../utils/docType';
+import { getDocumentKind, stripDocExtension } from '../utils/docType';
+import { isFormattableMarkdownDoc } from '../utils/markdownFormat';
+import {
+  filterWorkspaceTree,
+  type SidebarFileFilterType,
+} from '../utils/diffAndLinks';
 import { extractMarkdownTags } from '../utils/markdown';
 import {
   isTauriNativeClient,
@@ -45,9 +50,9 @@ interface SidebarProps {
   onExportHtml: (doc: MarkdownDocument) => void;
   onConvertWordToMarkdown?: (doc: MarkdownDocument) => void;
   onPrintPdf: (docId: string) => void;
+  onFormatMarkdown?: (doc: MarkdownDocument) => void;
   onCopyRichText: (doc: MarkdownDocument) => void;
   onCopyWeChatHtml?: (doc: MarkdownDocument) => void;
-  onFormatMarkdown?: (doc: MarkdownDocument) => void;
   onOpenHistory?: (doc: MarkdownDocument) => void;
   onSearchTag?: (tag: string) => void;
   recentFiles: RecentFileEntry[];
@@ -421,9 +426,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onExportHtml,
   onConvertWordToMarkdown,
   onPrintPdf,
+  onFormatMarkdown,
   onCopyRichText,
   onCopyWeChatHtml,
-  onFormatMarkdown,
   onOpenHistory,
   onSearchTag,
   recentFiles,
@@ -457,9 +462,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [renamingTarget, setRenamingTarget] = useState<RenameTargetState | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [dragOverRootFolderId, setDragOverRootFolderId] = useState<string | null>(null);
-  const [treeFilterQuery, setTreeFilterQuery] = useState('');
-  const [treeKindFilter, setTreeKindFilter] = useState<'all' | 'doc' | 'sheet' | 'book' | 'image'>('all');
-  const deferredTreeQuery = useDeferredValue(treeFilterQuery);
+  const [fileFilterQuery, setFileFilterQuery] = useState('');
+  const [fileFilterType, setFileFilterType] = useState<SidebarFileFilterType>('all');
 
   const folderMenuRef = useRef<HTMLDivElement>(null);
   const newFileInputRef = useRef<HTMLInputElement>(null);
@@ -471,46 +475,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const isNativeDesktop = isTauriNativeClient();
   const supportsFolderPicker = supportsWorkspaceFolderPicker();
-
-  const filteredWorkspaceEntriesByFolder = useMemo(() => {
-    const q = deferredTreeQuery.trim().toLowerCase();
-    const isFiltering = q.length > 0 || treeKindFilter !== 'all';
-    if (!isFiltering) return null;
-
-    const matchesKind = (fileName: string) => {
-      if (treeKindFilter === 'all') return true;
-      const k = detectDocKindFromName(fileName);
-      if (treeKindFilter === 'doc') return k === 'markdown' || k === 'docx' || k === 'pdf';
-      if (treeKindFilter === 'sheet') return k === 'sheet';
-      if (treeKindFilter === 'book') return k === 'epub';
-      if (treeKindFilter === 'image') return k === 'image';
-      return true;
-    };
-
-    const filterNodes = (nodes: WorkspaceTreeEntry[]): WorkspaceTreeEntry[] => {
-      const result: WorkspaceTreeEntry[] = [];
-      for (const node of nodes) {
-        if (node.isDir) {
-          const children = node.children ? filterNodes(node.children) : [];
-          if (children.length > 0) {
-            result.push({ ...node, children });
-          }
-        } else {
-          const nameOk = !q || node.name.toLowerCase().includes(q) || node.relativePath.toLowerCase().includes(q);
-          if (nameOk && matchesKind(node.name)) {
-            result.push(node);
-          }
-        }
-      }
-      return result;
-    };
-
-    const map: Record<string, WorkspaceTreeEntry[]> = {};
-    for (const folder of workspaceFolders) {
-      map[folder.id] = filterNodes(folder.entries);
-    }
-    return map;
-  }, [deferredTreeQuery, treeKindFilter, workspaceFolders]);
 
   const normActiveFilePath = useMemo(
     () => activeDocFilePath?.replace(/\\/g, '/').toLowerCase(),
@@ -822,49 +786,50 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   />
                   <input
                     type="text"
-                    value={treeFilterQuery}
-                    onChange={(e) => setTreeFilterQuery(e.target.value)}
+                    value={fileFilterQuery}
+                    onChange={(e) => setFileFilterQuery(e.target.value)}
+                    aria-label="筛选工作区文件名"
                     placeholder="筛选文件名..."
-                    aria-label="筛选工作区文件"
-                    className="w-full h-6 pl-6 pr-6 rounded-md border border-hairline bg-canvas text-[11px] text-ink placeholder:text-ink-muted/65 focus:outline-none focus:border-accent"
+                    className="w-full h-6.5 pl-6 pr-6 rounded-md border border-hairline bg-canvas text-[11px] text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
                   />
-                  {treeFilterQuery && (
+                  {fileFilterQuery && (
                     <button
                       type="button"
-                      onClick={() => setTreeFilterQuery('')}
-                      aria-label="清空文件筛选"
-                      className="absolute right-1 p-0.5 rounded text-ink-muted hover:text-ink cursor-pointer"
+                      onClick={() => setFileFilterQuery('')}
+                      aria-label="清除文件名筛选"
+                      className="absolute right-1.5 text-ink-muted hover:text-ink cursor-pointer"
                     >
                       <X className="w-3 h-3" aria-hidden="true" />
                     </button>
                   )}
                 </div>
+
                 <div
                   role="group"
-                  aria-label="文件类型筛选"
-                  className="flex items-center gap-0.5 p-0.5 rounded-md bg-subtle border border-hairline"
+                  aria-label="按文件类型筛选"
+                  className="flex items-center gap-1 flex-wrap"
                 >
                   {(
                     [
                       { id: 'all', label: '全部' },
-                      { id: 'doc', label: '文档' },
+                      { id: 'docs', label: '文档' },
                       { id: 'sheet', label: '表格' },
-                      { id: 'book', label: '书' },
-                      { id: 'image', label: '图' },
+                      { id: 'books', label: '书籍' },
+                      { id: 'image', label: '图片' },
                     ] as const
-                  ).map((opt) => (
+                  ).map((chip) => (
                     <button
-                      key={opt.id}
+                      key={chip.id}
                       type="button"
-                      aria-pressed={treeKindFilter === opt.id}
-                      onClick={() => setTreeKindFilter(opt.id)}
-                      className={`flex-1 py-0.5 rounded text-[10px] transition-colors cursor-pointer whitespace-nowrap ${
-                        treeKindFilter === opt.id
-                          ? 'bg-surface text-ink font-semibold'
-                          : 'text-ink-muted hover:text-ink'
+                      aria-pressed={fileFilterType === chip.id}
+                      onClick={() => setFileFilterType(chip.id)}
+                      className={`px-1.5 py-0.5 rounded text-[10px] transition-colors cursor-pointer ${
+                        fileFilterType === chip.id
+                          ? 'bg-accent/15 text-accent font-medium'
+                          : 'bg-subtle/70 text-ink-muted hover:text-ink'
                       }`}
                     >
-                      {opt.label}
+                      {chip.label}
                     </button>
                   ))}
                 </div>
@@ -884,7 +849,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
               )}
 
               {workspaceFolders.map((folder) => {
-                const isExpanded = !collapsedFolders[folder.id];
+                const isFiltering = Boolean(fileFilterQuery.trim() || fileFilterType !== 'all');
+                const filteredEntries = isFiltering
+                  ? filterWorkspaceTree(folder.entries, fileFilterQuery, fileFilterType)
+                  : folder.entries;
+                const isExpanded = isFiltering ? true : !collapsedFolders[folder.id];
                 const shouldMountTree =
                   isExpanded || Boolean(visitedRootFolders[folder.id]);
                 const isRootDropTarget = dragOverRootFolderId === folder.id;
@@ -1032,23 +1001,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               } as unknown as React.HTMLAttributes<HTMLDivElement>)
                             : {})}
                         >
-                          {(filteredWorkspaceEntriesByFolder
-                            ? filteredWorkspaceEntriesByFolder[folder.id] || []
-                            : folder.entries
-                          ).length === 0 ? (
+                          {filteredEntries.length === 0 ? (
                             <p className="pl-7 pr-2 py-1 text-[11px] text-ink-muted">
-                              {filteredWorkspaceEntriesByFolder
-                                ? '无匹配文件'
-                                : '暂无支持文档'}
+                              {isFiltering ? '无匹配文件' : '暂无支持文档'}
                             </p>
                           ) : (
                             <WorkspaceTreeList
                               folderId={folder.id}
-                              entries={
-                                filteredWorkspaceEntriesByFolder
-                                  ? filteredWorkspaceEntriesByFolder[folder.id] || []
-                                  : folder.entries
-                              }
+                              entries={filteredEntries}
                               normActiveFilePath={normActiveFilePath}
                               collapsedSubDirs={collapsedSubDirs}
                               visitedSubDirs={visitedSubDirs}
@@ -1358,6 +1318,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   onOpenRecentFile(fileContext.entry, { action: 'print-pdf' });
                 }
               }}
+              onFormatMarkdown={
+                doc &&
+                onFormatMarkdown &&
+                isFormattableMarkdownDoc(doc) &&
+                !doc.readOnly
+                  ? () => onFormatMarkdown(doc)
+                  : undefined
+              }
               onCopyRichText={() => {
                 if (doc) {
                   onCopyRichText(doc);
@@ -1369,14 +1337,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }}
               onCopyWeChatHtml={
                 doc && onCopyWeChatHtml ? () => onCopyWeChatHtml(doc) : undefined
-              }
-              onFormatMarkdown={
-                doc &&
-                onFormatMarkdown &&
-                getDocumentKind(doc) === 'markdown' &&
-                !doc.readOnly
-                  ? () => onFormatMarkdown(doc)
-                  : undefined
               }
               onOpenHistory={
                 doc && onOpenHistory ? () => onOpenHistory(doc) : undefined

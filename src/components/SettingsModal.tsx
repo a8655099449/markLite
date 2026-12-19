@@ -63,8 +63,16 @@ import { ReleaseNotes } from './ReleaseNotes';
 import { StyleIcon, type StyleIconName } from './StyleIcon';
 import { UpdateControls } from './UpdateControls';
 
+import {
+  resolveInitialSettingsCategory,
+  type SettingsCategoryId,
+} from '../utils/settingsCategory';
+
+export type { SettingsCategoryId };
+
 interface SettingsModalProps {
   open: boolean;
+  initialCategory?: SettingsCategoryId;
   onClose: () => void;
   theme: ThemeId;
   onThemeChange: (nextTheme: ThemeId) => void;
@@ -80,13 +88,6 @@ interface SettingsModalProps {
   onWebDavPull?: () => Promise<string>;
   updateController: DesktopUpdateController;
 }
-
-type SettingsCategoryId =
-  | 'appearance'
-  | 'editor'
-  | 'storage'
-  | 'sync'
-  | 'about';
 
 const SETTINGS_CATEGORIES: ReadonlyArray<{
   id: SettingsCategoryId;
@@ -206,6 +207,7 @@ ThemeSpecimenCard.displayName = 'ThemeSpecimenCard';
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
+  initialCategory = 'appearance',
   onClose,
   theme,
   onThemeChange,
@@ -229,8 +231,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const runtimeCarrier = detectRuntimeCarrier();
   const isWebCompat = runtimeCarrier === 'web-compat';
 
-  const [activeCategory, setActiveCategory] =
-    useState<SettingsCategoryId>('appearance');
+  const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>(() =>
+    resolveInitialSettingsCategory(initialCategory)
+  );
   const [extThemeFilter, setExtThemeFilter] = useState<
     'all' | Exclude<ThemeCategory, 'core'>
   >('all');
@@ -288,13 +291,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [open, onClose]);
 
   useEffect(() => {
-    if (open && updateResult && updateResultRef.current) {
+    if (!open) return;
+    setActiveCategory(resolveInitialSettingsCategory(initialCategory));
+  }, [open, initialCategory]);
+
+  useEffect(() => {
+    if (
+      open &&
+      activeCategory === 'about' &&
+      updateResult &&
+      updateResultRef.current
+    ) {
       updateResultRef.current.scrollIntoView({
         behavior: 'smooth',
         block: 'nearest',
       });
     }
-  }, [open, updateResult]);
+  }, [open, activeCategory, updateResult]);
 
   const categoryCounts = useMemo(() => {
     const counts: Record<string, number> = { all: EXTENDED_THEMES.length };
@@ -899,6 +912,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                 </div>
 
+                {/* Markdown Formatting Preferences */}
+                <div className="border-t border-hairline/70 pt-4 space-y-1">
+                  <div>
+                    <h4 className="text-xs font-semibold text-ink">
+                      Markdown 格式整理（正文右键或 Shift+Alt+F）
+                    </h4>
+                    <p className="text-[11px] text-ink-muted mt-0.5">
+                      离线一键规范标题、列表、空行与排版细节，仅作用于 Markdown 文稿且支持 Ctrl+Z 撤销
+                    </p>
+                  </div>
+
+                  <div className="pt-1">
+                    <SettingToggleRow
+                      title="自动对齐 Markdown 表格列宽"
+                      description="按中英文等宽视觉宽度对齐管道表格竖线，保留原有左/中/右对齐标记"
+                      checked={settings.formatAlignTables !== false}
+                      onChange={(next) =>
+                        onUpdateSettings({ formatAlignTables: next })
+                      }
+                    />
+                    <SettingToggleRow
+                      title="中英文与数字间自动加空格（盘古之白）"
+                      description="自动在中文与英文、数字之间补充清晰间距，跳过代码块、行内代码与链接地址"
+                      checked={settings.formatPanguSpacing !== false}
+                      onChange={(next) =>
+                        onUpdateSettings({ formatPanguSpacing: next })
+                      }
+                    />
+                  </div>
+                </div>
+
                 <div className="pt-2 border-t border-hairline/70 text-[11px] text-ink-muted leading-relaxed">
                   提示：在源码视图中按住 <span className="font-code text-ink">Alt</span> 并点击任意文字位置可添加多个并行光标，按 <span className="font-code text-ink">Ctrl+D</span> 可连续选中相同词组，按 <span className="font-code text-ink">Esc</span> 退出多光标。
                 </div>
@@ -1460,6 +1504,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       spellCheck={false}
                       className="w-full px-3 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
                     />
+                  </div>
+                )}
+
+                {checkingUpdate && !updateResult && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="rounded-xl border border-hairline bg-canvas p-3 text-xs text-ink-secondary flex items-center gap-2"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-accent shrink-0" aria-hidden="true" />
+                    <span>正在检查 GitHub 最新发行版本...</span>
                   </div>
                 )}
 

@@ -2,7 +2,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde::Serialize;
-use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 #[cfg(windows)]
@@ -16,8 +15,9 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Child;
 use std::process::{Command, Stdio};
 #[cfg(windows)]
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(windows)]
+use std::sync::Arc;
 use std::sync::Mutex;
 #[cfg(windows)]
 use std::time::Instant;
@@ -29,9 +29,6 @@ use tauri_plugin_dialog::DialogExt;
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 const UPDATE_STATE_EVENT: &str = "marklite-update:state";
 const OPEN_FILES_EVENT: &str = "marklite-open-files";
-const IMAGE_VIEWER_OPEN_EVENT: &str = "marklite-image-viewer-open";
-const IMAGE_VIEWER_RESET_EVENT: &str = "marklite-image-viewer-reset";
-const WARM_IMAGE_VIEWER_LABEL: &str = "img-viewer-1";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,28 +69,21 @@ fn clean_display_path(path: &Path) -> String {
         .unwrap_or(raw)
 }
 
-const MAX_WORKSPACE_DEPTH: usize = 8;
-const MAX_WORKSPACE_FILES: usize = 8000;
-const MAX_TEXT_STREAM_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_WORKSPACE_SCAN_DEPTH: usize = 8;
+const MAX_WORKSPACE_SCAN_ENTRIES: usize = 2_500;
 
-fn read_bytes_for_doc(path: &Path) -> std::io::Result<Vec<u8>> {
-    let doc_kind = infer_doc_kind_from_path(path);
-    if matches!(doc_kind, "docx" | "pdf" | "image" | "epub" | "sheet" | "zip") {
-        return fs::read(path);
-    }
-    let file = fs::File::open(path)?;
-    let mut buf = Vec::new();
-    file.take(MAX_TEXT_STREAM_BYTES + 1).read_to_end(&mut buf)?;
-    Ok(buf)
+fn scan_workspace_dir(dir: &Path, prefix: &str, depth: usize) -> Vec<WorkspaceTreeItem> {
+    let mut budget = MAX_WORKSPACE_SCAN_ENTRIES;
+    scan_workspace_dir_bounded(dir, prefix, depth, &mut budget)
 }
 
-fn scan_workspace_dir(
+fn scan_workspace_dir_bounded(
     dir: &Path,
     prefix: &str,
     depth: usize,
-    file_count: &mut usize,
+    budget: &mut usize,
 ) -> Vec<WorkspaceTreeItem> {
-    if depth > MAX_WORKSPACE_DEPTH || *file_count >= MAX_WORKSPACE_FILES {
+    if depth > MAX_WORKSPACE_SCAN_DEPTH || *budget == 0 {
         return Vec::new();
     }
     let Ok(read_dir) = fs::read_dir(dir) else {
@@ -103,7 +93,7 @@ fn scan_workspace_dir(
     let mut files: Vec<WorkspaceTreeItem> = Vec::new();
 
     for entry in read_dir.flatten() {
-        if *file_count >= MAX_WORKSPACE_FILES {
+        if *budget == 0 {
             break;
         }
         let path = entry.path();
@@ -123,7 +113,8 @@ fn scan_workspace_dir(
             ) {
                 continue;
             }
-            let children = scan_workspace_dir(&path, &rel, depth + 1, file_count);
+            *budget = budget.saturating_sub(1);
+            let children = scan_workspace_dir_bounded(&path, &rel, depth + 1, budget);
             if !children.is_empty() || depth <= 2 {
                 dirs.push(WorkspaceTreeItem {
                     name,
@@ -134,7 +125,7 @@ fn scan_workspace_dir(
                 });
             }
         } else if is_supported_markdown_path(&path) {
-            *file_count += 1;
+            *budget = budget.saturating_sub(1);
             files.push(WorkspaceTreeItem {
                 name,
                 relative_path: rel,
@@ -152,300 +143,6 @@ fn scan_workspace_dir(
 }
 
 struct PendingOpenFiles(Mutex<Vec<LocalFilePayload>>);
-
-struct AppLifecycleState {
-    close_to_tray: AtomicBool,
-    is_quitting: AtomicBool,
-}
-
-impl Default for AppLifecycleState {
-    fn default() -> Self {
-        Self {
-            close_to_tray: AtomicBool::new(true),
-            is_quitting: AtomicBool::new(false),
-        }
-    }
-}
-
-#[tauri::command]
-fn set_close_to_tray(enabled: bool, state: tauri::State<'_, AppLifecycleState>) {
-    state.close_to_tray.store(enabled, Ordering::Relaxed);
-}
-
-#[tauri::command]
-fn quit_app(app: tauri::AppHandle) {
-    app.state::<AppLifecycleState>()
-        .is_quitting
-        .store(true, Ordering::Relaxed);
-    app.exit(0);
-}
-
-#[derive(Default)]
-struct StandaloneImageWindows {
-    next_id: u64,
-    by_label: HashMap<String, String>,
-}
-
-fn is_supported_image_path(path: &Path) -> bool {
-    path.is_file() && infer_doc_kind_from_path(path) == "image"
-}
-
-fn normalize_path_key(path: &str) -> String {
-    #[cfg(windows)]
-    {
-        path.replace('\\', "/").to_ascii_lowercase()
-    }
-    #[cfg(not(windows))]
-    {
-        path.to_string()
-    }
-}
-
-fn ensure_main_window(app: &tauri::AppHandle) -> (Option<tauri::WebviewWindow>, bool) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        if let Ok(true) = window.is_minimized() {
-            let _ = window.unminimize();
-        }
-        let _ = window.set_focus();
-        return (Some(window), false);
-    }
-
-    let built = tauri::WebviewWindowBuilder::new(
-        app,
-        "main",
-        tauri::WebviewUrl::App("index.html".into()),
-    )
-    .title("MarkLite")
-    .inner_size(1220.0, 800.0)
-    .min_inner_size(420.0, 480.0)
-    .resizable(true)
-    .decorations(false)
-    .build()
-    .ok();
-
-    if let Some(ref win) = built {
-        let app_handle = app.clone();
-        win.on_window_event(move |event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                let life = app_handle.state::<AppLifecycleState>();
-                if !life.is_quitting.load(Ordering::Relaxed)
-                    && life.close_to_tray.load(Ordering::Relaxed)
-                {
-                    api.prevent_close();
-                    if let Some(w) = app_handle.get_webview_window("main") {
-                        let _ = w.hide();
-                    }
-                } else if let Some(warm) = app_handle.get_webview_window(WARM_IMAGE_VIEWER_LABEL) {
-                    if !warm.is_visible().unwrap_or(false) {
-                        let _ = warm.destroy();
-                    }
-                }
-            }
-        });
-    }
-
-    (built, true)
-}
-
-fn open_standalone_image_window(app: &tauri::AppHandle, raw_path: &str) {
-    let target = PathBuf::from(raw_path.trim());
-    if !is_supported_image_path(&target) {
-        return;
-    }
-    let canonical = fs::canonicalize(&target).unwrap_or(target);
-    let display_path = clean_display_path(&canonical);
-    let target_key = normalize_path_key(&display_path);
-    let file_name = canonical
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("图片");
-    let win_title = format!("{file_name} - MarkLite 图片查看器");
-
-    enum Action {
-        Focus(String),
-        ReuseWarm,
-        Create(String),
-    }
-
-    let action = {
-        let state = app.state::<Mutex<StandaloneImageWindows>>();
-        let Ok(mut guard) = state.lock() else {
-            return;
-        };
-        let mut stale_labels = Vec::new();
-        let mut found = None;
-        for (lbl, opened_path) in &guard.by_label {
-            if app.get_webview_window(lbl).is_none() {
-                stale_labels.push(lbl.clone());
-                continue;
-            }
-            if !opened_path.is_empty() && normalize_path_key(opened_path) == target_key {
-                found = Some(lbl.clone());
-                break;
-            }
-        }
-        for lbl in stale_labels {
-            guard.by_label.remove(&lbl);
-        }
-        if let Some(lbl) = found {
-            Action::Focus(lbl)
-        } else if let Some(warm_win) = app.get_webview_window(WARM_IMAGE_VIEWER_LABEL) {
-            let warm_is_idle = guard
-                .by_label
-                .get(WARM_IMAGE_VIEWER_LABEL)
-                .map(|p| p.is_empty())
-                .unwrap_or(true)
-                || !warm_win.is_visible().unwrap_or(false);
-            if warm_is_idle {
-                guard
-                    .by_label
-                    .insert(WARM_IMAGE_VIEWER_LABEL.to_string(), display_path.clone());
-                Action::ReuseWarm
-            } else {
-                guard.next_id = guard.next_id.max(1) + 1;
-                let lbl = format!("img-viewer-{}", guard.next_id);
-                guard.by_label.insert(lbl.clone(), display_path.clone());
-                Action::Create(lbl)
-            }
-        } else {
-            guard.next_id = guard.next_id.max(1);
-            let lbl = WARM_IMAGE_VIEWER_LABEL.to_string();
-            guard.by_label.insert(lbl.clone(), display_path.clone());
-            Action::Create(lbl)
-        }
-    };
-
-    match action {
-        Action::Focus(lbl) => {
-            if let Some(win) = app.get_webview_window(&lbl) {
-                let _ = win.show();
-                if let Ok(true) = win.is_minimized() {
-                    let _ = win.unminimize();
-                }
-                let _ = win.set_focus();
-            }
-        }
-        Action::ReuseWarm => {
-            if let Some(win) = app.get_webview_window(WARM_IMAGE_VIEWER_LABEL) {
-                let _ = win.set_title(&win_title);
-                let _ = win.emit(IMAGE_VIEWER_OPEN_EVENT, display_path);
-                let _ = win.show();
-                if let Ok(true) = win.is_minimized() {
-                    let _ = win.unminimize();
-                }
-                let _ = win.set_focus();
-            }
-        }
-        Action::Create(label) => {
-            match tauri::WebviewWindowBuilder::new(
-                app,
-                label.clone(),
-                tauri::WebviewUrl::App("index.html".into()),
-            )
-            .initialization_script("window.__MARKLITE_WINDOW_MODE__ = 'image-viewer';")
-            .title(win_title)
-            .inner_size(1040.0, 720.0)
-            .min_inner_size(480.0, 360.0)
-            .resizable(true)
-            .decorations(false)
-            .center()
-            .build()
-            {
-                Ok(win) => {
-                    let app_handle = app.clone();
-                    let cleanup_label = label;
-                    let is_warm = cleanup_label == WARM_IMAGE_VIEWER_LABEL;
-                    win.on_window_event(move |event| match event {
-                        tauri::WindowEvent::CloseRequested { api, .. } if is_warm => {
-                            let life = app_handle.state::<AppLifecycleState>();
-                            if !life.is_quitting.load(Ordering::Relaxed)
-                                && life.close_to_tray.load(Ordering::Relaxed)
-                            {
-                                api.prevent_close();
-                                {
-                                    let state = app_handle.state::<Mutex<StandaloneImageWindows>>();
-                                    if let Ok(mut guard) = state.lock() {
-                                        guard.by_label.remove(&cleanup_label);
-                                    };
-                                }
-                                if let Some(w) = app_handle.get_webview_window(&cleanup_label) {
-                                    let _ = w.emit(IMAGE_VIEWER_RESET_EVENT, ());
-                                    let _ = w.hide();
-                                }
-                            }
-                        }
-                        tauri::WindowEvent::Destroyed => {
-                            let state = app_handle.state::<Mutex<StandaloneImageWindows>>();
-                            if let Ok(mut guard) = state.lock() {
-                                guard.by_label.remove(&cleanup_label);
-                            };
-                        }
-                        _ => {}
-                    });
-                }
-                Err(_) => {
-                    let state = app.state::<Mutex<StandaloneImageWindows>>();
-                    if let Ok(mut guard) = state.lock() {
-                        guard.by_label.remove(&label);
-                    };
-                }
-            }
-        }
-    }
-}
-
-#[tauri::command]
-fn get_standalone_image_path(
-    window: tauri::WebviewWindow,
-    state: tauri::State<'_, Mutex<StandaloneImageWindows>>,
-) -> Option<String> {
-    let label = window.label();
-    state
-        .lock()
-        .ok()
-        .and_then(|guard| guard.by_label.get(label).cloned())
-}
-
-#[tauri::command]
-fn set_standalone_image_path(
-    window: tauri::WebviewWindow,
-    file_path: String,
-    state: tauri::State<'_, Mutex<StandaloneImageWindows>>,
-) -> bool {
-    let target = PathBuf::from(file_path.trim());
-    if !is_supported_image_path(&target) {
-        return false;
-    }
-    let canonical = fs::canonicalize(&target).unwrap_or(target);
-    let display_path = clean_display_path(&canonical);
-    let label = window.label().to_string();
-    if let Ok(mut guard) = state.lock() {
-        guard.by_label.insert(label, display_path);
-        return true;
-    }
-    false
-}
-
-#[tauri::command]
-async fn open_in_main_editor(app: tauri::AppHandle, file_path: String) -> Result<(), String> {
-    let target = PathBuf::from(file_path.trim());
-    if !is_supported_markdown_path(&target) {
-        return Err("不支持的文件类型或文件不存在".to_string());
-    }
-    let payload = read_markdown_payload(&target).ok_or_else(|| "无法读取该文件".to_string())?;
-    let already_exists = app.get_webview_window("main").is_some();
-    if !already_exists {
-        if let Ok(mut guard) = app.state::<PendingOpenFiles>().0.lock() {
-            guard.push(payload.clone());
-        }
-    }
-    let (_win, created) = ensure_main_window(&app);
-    if !created {
-        let _ = app.emit(OPEN_FILES_EVENT, vec![payload]);
-    }
-    Ok(())
-}
 
 fn is_supported_markdown_path(path: &Path) -> bool {
     if !path.is_file() {
@@ -559,18 +256,30 @@ fn build_local_file_payload(display_path: String, path: &Path, bytes: Vec<u8>) -
     }
 }
 
+fn read_file_bytes_for_kind(path: &Path) -> Option<Vec<u8>> {
+    let doc_kind = infer_doc_kind_from_path(path);
+    if matches!(doc_kind, "docx" | "pdf" | "image" | "epub" | "sheet" | "zip") {
+        return fs::read(path).ok();
+    }
+    // Stream-cap giant text/log files (e.g. 200MB server logs) at 1.5MB + 1 byte
+    // so Rust never allocates the entire file into RAM before frontend truncation.
+    const STREAM_CAP_BYTES: u64 = 1_536_001;
+    let file = fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.take(STREAM_CAP_BYTES).read_to_end(&mut buf).ok()?;
+    Some(buf)
+}
+
 fn read_markdown_payload(path: &Path) -> Option<LocalFilePayload> {
     let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     // Strip Windows UNC verbatim prefix `\\?\` for clean display paths
     let display_path = clean_display_path(&canonical);
-    let bytes = read_bytes_for_doc(&canonical).ok()?;
+    let bytes = read_file_bytes_for_kind(&canonical)?;
     Some(build_local_file_payload(display_path, &canonical, bytes))
 }
 
-fn collect_paths_from_args(args: &[String], cwd: Option<&str>) -> (Vec<String>, Vec<LocalFilePayload>) {
-    let mut image_paths = Vec::new();
-    let mut seen_images = Vec::<String>::new();
-    let mut other_files = Vec::new();
+fn collect_markdown_files_from_args(args: &[String], cwd: Option<&str>) -> Vec<LocalFilePayload> {
+    let mut out = Vec::new();
     for raw in args.iter().skip(1) {
         let trimmed = raw.trim().trim_matches('"');
         if trimmed.is_empty() || trimmed.starts_with('-') {
@@ -586,22 +295,13 @@ fn collect_paths_from_args(args: &[String], cwd: Option<&str>) -> (Vec<String>, 
                 p.to_path_buf()
             }
         };
-        if !is_supported_markdown_path(&candidate) {
-            continue;
-        }
-        if is_supported_image_path(&candidate) {
-            let canonical = fs::canonicalize(&candidate).unwrap_or(candidate);
-            let display = clean_display_path(&canonical);
-            let key = normalize_path_key(&display);
-            if !seen_images.contains(&key) {
-                seen_images.push(key);
-                image_paths.push(display);
+        if is_supported_markdown_path(&candidate) {
+            if let Some(payload) = read_markdown_payload(&candidate) {
+                out.push(payload);
             }
-        } else if let Some(payload) = read_markdown_payload(&candidate) {
-            other_files.push(payload);
         }
     }
-    (image_paths, other_files)
+    out
 }
 
 #[derive(Serialize)]
@@ -794,7 +494,7 @@ async fn pick_open_markdown_file(
             return Ok(None);
         };
         let path = picked.into_path().map_err(|e| e.to_string())?;
-        let bytes = read_bytes_for_doc(&path).map_err(|e| format!("读取文件失败: {e}"))?;
+        let bytes = fs::read(&path).map_err(|e| format!("读取文件失败: {e}"))?;
         let display_path = clean_display_path(&path);
         Ok(Some(build_local_file_payload(display_path, &path, bytes)))
     })
@@ -1050,6 +750,12 @@ fn read_local_binary_file(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+fn read_local_binary_raw(path: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = fs::read(path.trim()).map_err(|e| format!("读取文件失败: {e}"))?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
 fn write_local_text_file(path: String, content: String) -> Result<(), String> {
     let target = PathBuf::from(path.trim());
     if let Some(parent) = target.parent() {
@@ -1060,7 +766,12 @@ fn write_local_text_file(path: String, content: String) -> Result<(), String> {
 
 #[tauri::command]
 fn read_local_text_file(path: String) -> Result<String, String> {
-    let bytes = fs::read(path.trim()).map_err(|e| format!("读取文件失败: {e}"))?;
+    const MAX_TEXT_READ_BYTES: u64 = 1_536_000;
+    let file = fs::File::open(path.trim()).map_err(|e| format!("读取文件失败: {e}"))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_TEXT_READ_BYTES)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("读取文件失败: {e}"))?;
     Ok(strip_utf8_bom(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
@@ -1108,8 +819,7 @@ async fn pick_workspace_markdown_dir(
             .filter(|s| !s.is_empty())
             .unwrap_or("工作区")
             .to_string();
-        let mut file_count = 0usize;
-        let entries = scan_workspace_dir(&path, "", 0, &mut file_count);
+        let entries = scan_workspace_dir(&path, "", 0);
         let root_path = clean_display_path(&path);
         Ok(Some(WorkspaceDirResult {
             folder_name,
@@ -1133,8 +843,7 @@ fn refresh_workspace_markdown_dir(dir_path: String) -> Result<WorkspaceDirResult
         .filter(|s| !s.is_empty())
         .unwrap_or("工作区")
         .to_string();
-    let mut file_count = 0usize;
-    let entries = scan_workspace_dir(&path, "", 0, &mut file_count);
+    let entries = scan_workspace_dir(&path, "", 0);
     Ok(WorkspaceDirResult {
         folder_name,
         root_path: clean_display_path(&path),
@@ -1149,7 +858,7 @@ fn accumulate_dir_fingerprint(
     total_bytes: &mut u64,
     max_mtime_ms: &mut u128,
 ) {
-    if depth > MAX_WORKSPACE_DEPTH || *file_count > MAX_WORKSPACE_FILES as u64 {
+    if depth > MAX_WORKSPACE_SCAN_DEPTH || *file_count > 5000 {
         return;
     }
     let Ok(read_dir) = fs::read_dir(dir) else {
@@ -3898,21 +3607,16 @@ fn main() {
 
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
-        let (image_paths, other_files) = collect_paths_from_args(&args, Some(cwd.as_str()));
-        for img_path in &image_paths {
-            open_standalone_image_window(app, img_path);
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.show();
+            if let Ok(true) = window.is_minimized() {
+                let _ = window.unminimize();
+            }
+            let _ = window.set_focus();
         }
-        if !other_files.is_empty() || image_paths.is_empty() {
-            let already_exists = app.get_webview_window("main").is_some();
-            if !already_exists && !other_files.is_empty() {
-                if let Ok(mut guard) = app.state::<PendingOpenFiles>().0.lock() {
-                    guard.extend(other_files.clone());
-                }
-            }
-            let (_win, created) = ensure_main_window(app);
-            if !created && !other_files.is_empty() {
-                let _ = app.emit(OPEN_FILES_EVENT, other_files);
-            }
+        let files = collect_markdown_files_from_args(&args, Some(cwd.as_str()));
+        if !files.is_empty() {
+            let _ = app.emit(OPEN_FILES_EVENT, files);
         }
     }));
 
@@ -3924,72 +3628,14 @@ fn main() {
                 .app_local_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("MarkLite"));
             app.manage(DesktopUpdaterState::new(data_dir));
-            app.manage(AppLifecycleState::default());
-            app.manage(Mutex::new(StandaloneImageWindows::default()));
-
-            #[cfg(desktop)]
-            {
-                use tauri::menu::{Menu, MenuItem};
-                use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-                if let (Ok(show_item), Ok(quit_item)) = (
-                    MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>),
-                    MenuItem::with_id(app, "quit", "退出 MarkLite", true, None::<&str>),
-                ) {
-                    if let Ok(menu) = Menu::with_items(app, &[&show_item, &quit_item]) {
-                        let mut builder = TrayIconBuilder::with_id("marklite-tray")
-                            .tooltip("MarkLite")
-                            .menu(&menu)
-                            .show_menu_on_left_click(false)
-                            .on_menu_event(|app_handle, event| match event.id().as_ref() {
-                                "show" => {
-                                    let _ = ensure_main_window(app_handle);
-                                }
-                                "quit" => {
-                                    app_handle
-                                        .state::<AppLifecycleState>()
-                                        .is_quitting
-                                        .store(true, Ordering::Relaxed);
-                                    app_handle.exit(0);
-                                }
-                                _ => {}
-                            })
-                            .on_tray_icon_event(|tray, event| {
-                                if let TrayIconEvent::Click {
-                                    button: MouseButton::Left,
-                                    button_state: MouseButtonState::Up,
-                                    ..
-                                } = event
-                                {
-                                    let _ = ensure_main_window(tray.app_handle());
-                                }
-                            });
-                        if let Some(icon) = app.default_window_icon() {
-                            builder = builder.icon(icon.clone());
-                        }
-                        let _ = builder.build(app);
-                    }
-                }
-            }
 
             let startup_args: Vec<String> = std::env::args().collect();
             let startup_cwd = std::env::current_dir()
                 .ok()
                 .map(|p| p.to_string_lossy().into_owned());
-            let (image_paths, other_files) =
-                collect_paths_from_args(&startup_args, startup_cwd.as_deref());
-            app.manage(PendingOpenFiles(Mutex::new(other_files.clone())));
-
-            if !image_paths.is_empty() && other_files.is_empty() {
-                // Image-only launch: open standalone viewer window(s) without creating the main editor
-                for img_path in &image_paths {
-                    open_standalone_image_window(app.handle(), img_path);
-                }
-            } else {
-                ensure_main_window(app.handle());
-                for img_path in &image_paths {
-                    open_standalone_image_window(app.handle(), img_path);
-                }
-            }
+            let initial_files =
+                collect_markdown_files_from_args(&startup_args, startup_cwd.as_deref());
+            app.manage(PendingOpenFiles(Mutex::new(initial_files)));
 
             #[cfg(target_os = "macos")]
             std::thread::spawn(cleanup_mounted_installers_if_installed);
@@ -4014,6 +3660,7 @@ fn main() {
             read_local_text_file,
             write_local_binary_file,
             read_local_binary_file,
+            read_local_binary_raw,
             pick_image_directory,
             save_local_image,
             read_local_image,
@@ -4034,11 +3681,6 @@ fn main() {
             compress_image_lossless,
             pick_save_image_file,
             list_sibling_images,
-            get_standalone_image_path,
-            set_standalone_image_path,
-            open_in_main_editor,
-            set_close_to_tray,
-            quit_app,
             get_pdf_runtime_status,
             install_pdf_runtime,
             read_pdf_runtime_asset,
@@ -4052,44 +3694,19 @@ fn main() {
         .expect("error while building MarkLite Lite Engine")
         .run(|app_handle, event| {
             #[cfg(target_os = "macos")]
-            match event {
-                tauri::RunEvent::Reopen { .. } => {
-                    let _ = ensure_main_window(app_handle);
+            if let tauri::RunEvent::Opened { urls } = event {
+                let files: Vec<LocalFilePayload> = urls
+                    .into_iter()
+                    .filter_map(|url| url.to_file_path().ok())
+                    .filter(|p| is_supported_markdown_path(p))
+                    .filter_map(|p| read_markdown_payload(&p))
+                    .collect();
+                if !files.is_empty() {
+                    if let Ok(mut guard) = app_handle.state::<PendingOpenFiles>().0.lock() {
+                        guard.extend(files.clone());
+                    }
+                    let _ = app_handle.emit(OPEN_FILES_EVENT, files);
                 }
-                tauri::RunEvent::Opened { urls } => {
-                    let mut image_paths = Vec::new();
-                    let mut other_files = Vec::new();
-                    for url in urls {
-                        let Ok(p) = url.to_file_path() else {
-                            continue;
-                        };
-                        if !is_supported_markdown_path(&p) {
-                            continue;
-                        }
-                        if is_supported_image_path(&p) {
-                            let canonical = fs::canonicalize(&p).unwrap_or(p);
-                            image_paths.push(clean_display_path(&canonical));
-                        } else if let Some(payload) = read_markdown_payload(&p) {
-                            other_files.push(payload);
-                        }
-                    }
-                    for img_path in &image_paths {
-                        open_standalone_image_window(app_handle, img_path);
-                    }
-                    if !other_files.is_empty() {
-                        let already_exists = app_handle.get_webview_window("main").is_some();
-                        if !already_exists {
-                            if let Ok(mut guard) = app_handle.state::<PendingOpenFiles>().0.lock() {
-                                guard.extend(other_files.clone());
-                            }
-                        }
-                        let (_win, created) = ensure_main_window(app_handle);
-                        if !created {
-                            let _ = app_handle.emit(OPEN_FILES_EVENT, other_files);
-                        }
-                    }
-                }
-                _ => {}
             }
             #[cfg(not(target_os = "macos"))]
             let _ = (app_handle, event);

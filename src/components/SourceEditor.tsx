@@ -39,6 +39,11 @@ import { SlashMenuPopup } from './SlashMenuPopup';
 export interface SourceEditorHandle {
   applyFormat: (action: FormatActionType) => void;
   insertImage: (alt: string, uri: string) => void;
+  replaceAllText: (nextValue: string) => void;
+  getSelectedText: () => string;
+  cutSelection: () => string;
+  pasteTextAtSelection: (text: string) => void;
+  selectAll: () => void;
   jumpToLine: (lineOneBased: number) => void;
   scrollToLineSilent: (lineOneBased: number) => void;
   getTopVisibleLine: () => number;
@@ -53,6 +58,7 @@ interface SourceEditorProps {
   onChange: (nextValue: string) => void;
   onPasteImages?: (files: File[]) => void;
   onEditorBlur?: () => void;
+  onContextMenu?: (e: React.MouseEvent<HTMLTextAreaElement>) => void;
   enableMultiCursorSelectWord?: boolean;
   typewriterScroll?: boolean;
   showLineNumbers?: boolean;
@@ -195,6 +201,7 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
       isSplitPane = false,
       onScrollRatio,
       onScrollLine,
+      onContextMenu,
       searchMatches = [],
       activeSearchMatchIndex = 0,
     },
@@ -562,6 +569,78 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
         }
         el.setSelectionRange(safeStart, safeEnd);
         scrollToCharOffset(el, safeStart);
+      },
+      replaceAllText: (nextValue: string) => {
+        if (nextValue === value) return;
+        const primary = selections[primaryIndex] || { anchor: 0, focus: 0 };
+        const clampedPos = Math.max(0, Math.min(primary.focus, nextValue.length));
+        commitEdit(
+          nextValue,
+          [{ anchor: clampedPos, focus: clampedPos }],
+          0,
+          { coalesce: false, focus: true }
+        );
+      },
+      getSelectedText: () => {
+        const el = textareaRef.current;
+        if (isMulti) {
+          return selections
+            .map((s) => {
+              const norm = normalizeSelection(s);
+              return value.slice(norm.start, norm.end);
+            })
+            .filter(Boolean)
+            .join('\n');
+        }
+        const s = el ? el.selectionStart : normalizeSelection(selections[primaryIndex] || { anchor: 0, focus: 0 }).start;
+        const e = el ? el.selectionEnd : normalizeSelection(selections[primaryIndex] || { anchor: 0, focus: 0 }).end;
+        return e > s ? value.slice(s, e) : '';
+      },
+      cutSelection: () => {
+        const el = textareaRef.current;
+        if (isMulti) {
+          const text = selections
+            .map((s) => {
+              const norm = normalizeSelection(s);
+              return value.slice(norm.start, norm.end);
+            })
+            .join('\n');
+          if (!text) return '';
+          const res = applyMultiReplace(value, selections, '', primaryIndex);
+          commitEdit(res.value, res.selections, res.primaryIndex, { coalesce: false });
+          return text;
+        }
+        const s = el ? el.selectionStart : 0;
+        const e = el ? el.selectionEnd : 0;
+        if (e <= s) return '';
+        const selected = value.slice(s, e);
+        const nextVal = value.slice(0, s) + value.slice(e);
+        commitEdit(nextVal, [{ anchor: s, focus: s }], 0, { coalesce: false });
+        return selected;
+      },
+      pasteTextAtSelection: (text: string) => {
+        if (!text) return;
+        const el = textareaRef.current;
+        if (isMulti) {
+          const res = applyMultiReplace(value, selections, text, primaryIndex);
+          commitEdit(res.value, res.selections, res.primaryIndex, { coalesce: false });
+          return;
+        }
+        const s = el ? el.selectionStart : value.length;
+        const e = el ? el.selectionEnd : value.length;
+        const nextVal = value.slice(0, s) + text + value.slice(e);
+        const nextPos = s + text.length;
+        commitEdit(nextVal, [{ anchor: nextPos, focus: nextPos }], 0, { coalesce: false });
+      },
+      selectAll: () => {
+        const el = textareaRef.current;
+        const nextSel = [{ anchor: 0, focus: value.length }];
+        setSelections(nextSel);
+        setPrimaryIndex(0);
+        if (el) {
+          el.focus();
+          el.setSelectionRange(0, value.length);
+        }
       },
       focus: () => {
         textareaRef.current?.focus();
@@ -1292,18 +1371,26 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
       let fenceLanguage = '';
       const activeLang = (language || '').trim().toLowerCase();
 
+      const isLongFile = rawLines.length > 400;
+      const tokenWindowStart = isLongFile ? Math.max(0, activeLineIndex - 140) : 0;
+      const tokenWindowEnd = isLongFile
+        ? Math.min(rawLines.length - 1, activeLineIndex + 140)
+        : rawLines.length - 1;
+
       for (let li = 0; li < rawLines.length; li++) {
         const lineText = rawLines[li];
         const lineEnd = lineStart + lineText.length;
+        const shouldTokenizeLine =
+          enableSyntaxColors && li >= tokenWindowStart && li <= tokenWindowEnd;
         let syntaxSpans: SyntaxSpan[] = [];
         if (isStructuredLanguage) {
-          syntaxSpans = enableSyntaxColors
+          syntaxSpans = shouldTokenizeLine
             ? tokenizeStructuredSourceLine(lineText, activeLang)
             : [];
         } else {
           const fenceMatch = lineText.match(/^\s*(?:```|~~~)\s*([A-Za-z0-9_+-]*)/);
           const isFenceToggle = Boolean(fenceMatch);
-          syntaxSpans = enableSyntaxColors
+          syntaxSpans = shouldTokenizeLine
             ? tokenizeMarkdownSourceLine(lineText, inCodeFence, fenceLanguage)
             : [];
           if (isFenceToggle) {
@@ -1555,6 +1642,7 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
             onPaste={handlePaste}
             onCopy={(e) => handleCopyOrCut(e, false)}
             onCut={(e) => handleCopyOrCut(e, true)}
+            onContextMenu={onContextMenu}
             onBlur={() => {
               onEditorBlur?.();
             }}

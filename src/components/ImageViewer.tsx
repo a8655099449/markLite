@@ -37,11 +37,11 @@ import {
   type NormalizedCropRect,
 } from '../utils/imageProcessor';
 import {
-  convertFileSrcNative,
   isTauriNativeClient,
   readLocalBinaryFile,
   saveImageBytesToLocal,
 } from '../utils/localFileBridge';
+import { computeImageFitScale } from '../utils/imageStageMath';
 import { FileTypeIcon } from './FileTypeIcon';
 
 interface ImageViewerProps {
@@ -117,7 +117,6 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
   const isSvg = mimeType === 'image/svg+xml';
 
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
-  const [fastAssetFailed, setFastAssetFailed] = useState<boolean>(false);
   const [previewOverrideUrl, setPreviewOverrideUrl] = useState<string | null>(null);
   const [previewPendingResult, setPreviewPendingResult] = useState<{
     bytes: Uint8Array;
@@ -126,6 +125,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
   const [holdingCompare, setHoldingCompare] = useState<boolean>(false);
 
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
+  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [fitMode, setFitMode] = useState<boolean>(true);
   const [scale, setScale] = useState<number>(1);
   const [rotation, setRotation] = useState<number>(0);
@@ -207,7 +207,6 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
 
     setLoading(true);
     setErrorMsg(null);
-    setFastAssetFailed(false);
     setHistory([]);
     setHistoryIdx(-1);
     setHasUnsavedEdit(false);
@@ -357,22 +356,50 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
     siblingCount,
   ]);
 
-  const computeFitScale = useCallback((natW: number, natH: number, rot: number) => {
+  const computeFitScale = useCallback((natW: number, natH: number, rot: number): number | null => {
     const stage = stageRef.current;
-    if (!stage || natW <= 0 || natH <= 0) return 1;
-    const availW = Math.max(200, stage.clientWidth - 64);
-    const availH = Math.max(200, stage.clientHeight - 64);
-    const swapped = rot % 180 !== 0;
-    const effW = swapped ? natH : natW;
-    const effH = swapped ? natW : natH;
-    return Math.min(1, Math.min(availW / effW, availH / effH));
+    if (!stage) return null;
+    return computeImageFitScale(stage.clientWidth, stage.clientHeight, natW, natH, rot, 48);
   }, []);
+
+  // Track stageRef dimensions and recompute fit scale & recenter whenever stage resizes, image loads, or rotation changes in fitMode
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+
+    const recalc = () => {
+      const w = stage.clientWidth;
+      const h = stage.clientHeight;
+      if (w > 0 && h > 0) {
+        setStageSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+      }
+      if (fitMode && naturalSize) {
+        const next = computeFitScale(naturalSize.w, naturalSize.h, rotation);
+        if (next !== null) {
+          setScale(next);
+          setOffset({ x: 0, y: 0 });
+        }
+      }
+    };
+
+    recalc();
+
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      recalc();
+    });
+    ro.observe(stage);
+    return () => ro.disconnect();
+  }, [computeFitScale, fitMode, naturalSize, rotation]);
 
   const handleResetFit = useCallback(() => {
     setFitMode(true);
     setOffset({ x: 0, y: 0 });
     if (naturalSize) {
-      setScale(computeFitScale(naturalSize.w, naturalSize.h, rotation));
+      const next = computeFitScale(naturalSize.w, naturalSize.h, rotation);
+      if (next !== null) {
+        setScale(next);
+      }
     } else {
       setScale(1);
     }
@@ -381,7 +408,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
   const handleZoomBy = useCallback((delta: number) => {
     setFitMode(false);
     setScale((prev) =>
-      Math.max(0.1, Math.min(8, Math.round((prev + delta) * 100) / 100))
+      Math.max(0.05, Math.min(8, Math.round((prev + delta) * 100) / 100))
     );
   }, []);
 
@@ -391,7 +418,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
     const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
     setFitMode(false);
     setScale((prev) =>
-      Math.max(0.1, Math.min(8, Math.round(prev * factor * 100) / 100))
+      Math.max(0.05, Math.min(8, Math.round(prev * factor * 100) / 100))
     );
   };
 
@@ -735,22 +762,13 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
     };
   }, [cropRect.h, cropRect.w, naturalSize, rotation]);
 
-  const fastAssetUrl = useMemo(() => {
-    if (!isNative || !filePath || fastAssetFailed) return null;
-    return convertFileSrcNative(filePath);
-  }, [fastAssetFailed, filePath, isNative]);
-
   const displayedSrc =
-    previewOverrideUrl && !holdingCompare
-      ? previewOverrideUrl
-      : objectUrl || (historyIdx <= 0 ? fastAssetUrl : null);
-
-  const showFastStage = Boolean(!errorMsg && displayedSrc);
+    previewOverrideUrl && !holdingCompare ? previewOverrideUrl : objectUrl;
 
   const isOverlayEditMode = activeTool === 'crop' || activeTool === 'watermark';
 
   return (
-    <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-canvas select-none">
+    <div className="w-full h-full flex-1 flex flex-col min-w-0 min-h-0 bg-canvas select-none">
       {/* Main Image Viewer Toolbar */}
       <div className="no-print h-10 px-3 border-b border-hairline bg-surface flex items-center justify-between gap-2 text-xs shrink-0 overflow-x-auto">
         <div className="flex items-center gap-2 shrink-0">
@@ -841,7 +859,17 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
           <button
             type="button"
             disabled={activeTool === 'watermark'}
-            onClick={() => setRotation((r) => (r + 90) % 360)}
+            onClick={() => {
+              const nextRot = (rotation + 90) % 360;
+              setRotation(nextRot);
+              if (fitMode) {
+                setOffset({ x: 0, y: 0 });
+                if (naturalSize) {
+                  const next = computeFitScale(naturalSize.w, naturalSize.h, nextRot);
+                  if (next !== null) setScale(next);
+                }
+              }
+            }}
             title="旋转 90°"
             className="p-1 rounded-md text-ink-secondary hover:text-ink hover:bg-subtle disabled:opacity-35 cursor-pointer"
           >
@@ -1330,7 +1358,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
         onDoubleClick={() => {
           if (!isOverlayEditMode) handleResetFit();
         }}
-        className={`flex-1 min-h-0 overflow-hidden flex items-center justify-center relative p-6 ${
+        className={`flex-1 min-w-0 min-h-0 overflow-hidden relative ${
           isOverlayEditMode
             ? 'cursor-default'
             : isDraggingStage
@@ -1343,36 +1371,43 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
           backgroundSize: '18px 18px',
         }}
       >
-        {loading && !showFastStage && (
-          <div className="text-xs text-ink-muted">正在加载图片...</div>
-        )}
-        {!loading && errorMsg && (
-          <div className="max-w-md mx-auto p-5 rounded-xl border border-hairline bg-surface text-center space-y-2">
-            <p className="text-sm font-medium text-ink">无法读取该图片文件</p>
-            <p className="text-xs text-ink-muted leading-relaxed">{errorMsg}</p>
+        {loading && (
+          <div className="absolute inset-0 flex items-center justify-center text-xs text-ink-muted">
+            正在加载图片...
           </div>
         )}
-        {showFastStage && !isOverlayEditMode && (
+        {!loading && errorMsg && (
+          <div className="absolute inset-0 flex items-center justify-center p-6">
+            <div className="max-w-md mx-auto p-5 rounded-xl border border-hairline bg-surface text-center space-y-2">
+              <p className="text-sm font-medium text-ink">无法读取该图片文件</p>
+              <p className="text-xs text-ink-muted leading-relaxed">{errorMsg}</p>
+            </div>
+          </div>
+        )}
+        {!loading && !errorMsg && displayedSrc && !isOverlayEditMode && (
           <img
-            src={displayedSrc!}
+            src={displayedSrc}
             alt={title || '图片预览'}
+            data-testid="image-viewer-img"
             draggable={false}
-            onError={() => {
-              if (!objectUrl && fastAssetUrl) {
-                setFastAssetFailed(true);
-              }
-            }}
             onLoad={(e) => {
               const img = e.currentTarget;
               const w = img.naturalWidth || img.width;
               const h = img.naturalHeight || img.height;
               setNaturalSize({ w, h });
               if (fitMode) {
-                setScale(computeFitScale(w, h, rotation));
+                const next = computeFitScale(w, h, rotation);
+                if (next !== null) {
+                  setScale(next);
+                  setOffset({ x: 0, y: 0 });
+                }
               }
             }}
             style={{
-              transform: `translate(${offset.x}px, ${offset.y}px) scale(${
+              position: 'absolute',
+              left: '50%',
+              top: '50%',
+              transform: `translate(-50%, -50%) translate(${offset.x}px, ${offset.y}px) scale(${
                 flipX ? -scale : scale
               }, ${scale}) rotate(${rotation}deg)`,
               transformOrigin: 'center center',
@@ -1383,6 +1418,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
 
         {/* Overlay Edit Container (Crop / Watermark Brush) */}
         {!loading && !errorMsg && displayedSrc && isOverlayEditMode && (
+          <div className="absolute inset-0 p-6 flex items-center justify-center overflow-hidden">
           <div
             ref={imgBoxRef}
             className="relative inline-flex items-center justify-center max-w-full max-h-full shadow-lg"
@@ -1392,14 +1428,16 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
               alt={title || '图片编辑预览'}
               draggable={false}
               style={{
-                maxWidth: 'calc(100vw - 320px)',
-                maxHeight: 'calc(100vh - 190px)',
+                maxWidth:
+                  stageSize.w > 0 ? `${Math.max(40, stageSize.w - 48)}px` : '100%',
+                maxHeight:
+                  stageSize.h > 0 ? `${Math.max(40, stageSize.h - 48)}px` : '100%',
                 transform:
                   activeTool === 'crop'
                     ? `scaleX(${flipX ? -1 : 1}) rotate(${rotation}deg)`
                     : undefined,
               }}
-              className="block object-contain select-none"
+              className="block max-w-full max-h-full object-contain select-none"
             />
 
             {/* Interactive Crop Box */}
@@ -1570,6 +1608,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
                 })}
               </svg>
             )}
+          </div>
           </div>
         )}
 

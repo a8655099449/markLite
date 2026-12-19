@@ -593,6 +593,16 @@ export async function readLocalBinaryFile(path: string): Promise<Uint8Array | nu
   const invoke = getTauriInvoke();
   if (!invoke || !path) return null;
   try {
+    const raw = await invoke<ArrayBuffer | Uint8Array | number[]>('read_local_binary_raw', {
+      path,
+    });
+    if (raw instanceof Uint8Array) return raw;
+    if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
+    if (Array.isArray(raw)) return new Uint8Array(raw);
+  } catch {
+    // Fallback to Base64 command on older desktop builds
+  }
+  try {
     const b64 = await invoke<string>('read_local_binary_file', { path });
     return b64 ? base64ToUint8Array(b64) : null;
   } catch {

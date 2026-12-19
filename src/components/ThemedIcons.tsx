@@ -19,6 +19,7 @@ import {
   ChevronDown as RawChevronDown,
   ChevronLeft as RawChevronLeft,
   ChevronRight as RawChevronRight,
+  ClipboardPaste as RawClipboardPaste,
   Clock as RawClock,
   CloudDownload as RawCloudDownload,
   CloudUpload as RawCloudUpload,
@@ -73,6 +74,7 @@ import {
   RotateCcw as RawRotateCcw,
   RotateCw as RawRotateCw,
   Save as RawSave,
+  Scissors as RawScissors,
   Search as RawSearch,
   SeparatorHorizontal as RawSeparatorHorizontal,
   SlidersHorizontal as RawSlidersHorizontal,
@@ -223,6 +225,7 @@ export const CheckSquare = wrapLucideIcon(RawCheckSquare, 'emerald');
 export const ChevronDown = wrapLucideIcon(RawChevronDown, 'slate');
 export const ChevronLeft = wrapLucideIcon(RawChevronLeft, 'slate');
 export const ChevronRight = wrapLucideIcon(RawChevronRight, 'slate');
+export const ClipboardPaste = wrapLucideIcon(RawClipboardPaste, 'sky');
 export const Clock = wrapLucideIcon(RawClock, 'orange', { coreName: 'clock' });
 export const CloudDownload = wrapLucideIcon(RawCloudDownload, 'sky');
 export const CloudUpload = wrapLucideIcon(RawCloudUpload, 'sky');
@@ -280,6 +283,7 @@ export const Replace = wrapLucideIcon(RawReplace, 'orange');
 export const RotateCcw = wrapLucideIcon(RawRotateCcw, 'sky');
 export const RotateCw = wrapLucideIcon(RawRotateCw, 'sky');
 export const Save = wrapLucideIcon(RawSave, 'emerald');
+export const Scissors = wrapLucideIcon(RawScissors, 'orange');
 export const Search = wrapLucideIcon(RawSearch, 'sky', { coreName: 'search' });
 export const SeparatorHorizontal = wrapLucideIcon(RawSeparatorHorizontal, 'slate');
 export const SlidersHorizontal = wrapLucideIcon(RawSlidersHorizontal, 'indigo');

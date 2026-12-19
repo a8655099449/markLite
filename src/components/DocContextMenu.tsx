@@ -10,6 +10,7 @@ import {
   Pin,
   PinOff,
   Printer,
+  RotateCcw,
   Save,
   Sparkles,
   Trash2,
@@ -31,6 +32,7 @@ interface DocContextMenuProps {
   isNativeDesktop: boolean;
   canCloseOthers?: boolean;
   canCloseRight?: boolean;
+  canReopenClosedTab?: boolean;
   onClose: () => void;
   onTogglePin: () => void;
   onRename?: () => void;
@@ -40,14 +42,15 @@ interface DocContextMenuProps {
   onExportHtml: () => void;
   onConvertToMarkdown?: () => void;
   onPrintPdf: () => void;
+  onFormatMarkdown?: () => void;
   onCopyRichText: () => void;
   onCopyWeChatHtml?: () => void;
-  onFormatMarkdown?: () => void;
   onOpenHistory?: () => void;
   onTrashFile?: () => void;
   onCloseTab?: () => void;
   onCloseOtherTabs?: () => void;
   onCloseRightTabs?: () => void;
+  onReopenClosedTab?: () => void;
 }
 
 export const DocContextMenu: React.FC<DocContextMenuProps> = ({
@@ -56,6 +59,7 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = ({
   isNativeDesktop,
   canCloseOthers = false,
   canCloseRight = false,
+  canReopenClosedTab = false,
   onClose,
   onTogglePin,
   onRename,
@@ -65,14 +69,15 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = ({
   onExportHtml,
   onConvertToMarkdown,
   onPrintPdf,
+  onFormatMarkdown,
   onCopyRichText,
   onCopyWeChatHtml,
-  onFormatMarkdown,
   onOpenHistory,
   onTrashFile,
   onCloseTab,
   onCloseOtherTabs,
   onCloseRightTabs,
+  onReopenClosedTab,
 }) => {
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -194,6 +199,24 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = ({
 
       <div className="my-1 h-px bg-hairline" aria-hidden="true" />
 
+      {onFormatMarkdown && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onClose();
+            onFormatMarkdown();
+          }}
+          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+        >
+          <span className="flex items-center gap-2">
+            <Sparkles className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
+            <span>整理 Markdown 格式</span>
+          </span>
+          <span className="text-[10px] text-ink-muted">Shift+Alt+F</span>
+        </button>
+      )}
+
       {target.docKind === 'docx' && onConvertToMarkdown && (
         <button
           type="button"
@@ -247,24 +270,6 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = ({
         <Copy className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
         <span>复制为富文本格式</span>
       </button>
-
-      {onFormatMarkdown && target.docKind === 'markdown' && (
-        <button
-          type="button"
-          role="menuitem"
-          onClick={() => {
-            onClose();
-            onFormatMarkdown();
-          }}
-          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
-        >
-          <span className="flex items-center gap-2">
-            <Sparkles className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-            <span>整理 Markdown 格式</span>
-          </span>
-          <span className="text-[10px] font-code text-ink-muted">Shift+Alt+F</span>
-        </button>
-      )}
 
       {onCopyWeChatHtml && target.docKind !== 'pdf' && target.docKind !== 'image' && (
         <button
@@ -333,6 +338,21 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = ({
             </button>
           )}
 
+          {canCloseRight && onCloseRightTabs && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onClose();
+                onCloseRightTabs();
+              }}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+            >
+              <span className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>关闭右侧标签</span>
+            </button>
+          )}
+
           {canCloseOthers && onCloseOtherTabs && (
             <button
               type="button"
@@ -348,18 +368,21 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = ({
             </button>
           )}
 
-          {canCloseRight && onCloseRightTabs && (
+          {canReopenClosedTab && onReopenClosedTab && (
             <button
               type="button"
               role="menuitem"
               onClick={() => {
                 onClose();
-                onCloseRightTabs();
+                onReopenClosedTab();
               }}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+              className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
             >
-              <span className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>关闭右侧标签</span>
+              <span className="flex items-center gap-2">
+                <RotateCcw className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                <span>恢复刚关闭标签</span>
+              </span>
+              <span className="text-[10px] text-ink-muted">Ctrl+Shift+T</span>
             </button>
           )}
         </>

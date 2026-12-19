@@ -31,6 +31,7 @@ const SHORTCUT_GROUPS: Array<{
       { keys: 'Ctrl/Cmd + B / I / E / K', desc: '加粗 / 斜体 / 行内代码 / 链接' },
       { keys: 'Shift + Alt + F', desc: '一键整理当前 Markdown 格式与表格对齐' },
       { keys: 'Tab / Shift + Tab', desc: '表格跳格 / 多行批量缩进与反缩进' },
+      { keys: 'Shift + Alt + F', desc: '整理当前 Markdown 文档格式（表格对齐 / 中英文空格）' },
       { keys: 'Ctrl/Cmd + Z / Y', desc: '撤销 / 重做（源码多光标与 Word 独立栈）' },
     ],
   },

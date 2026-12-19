@@ -16,12 +16,12 @@ import {
   CommandPaletteModal,
   type PaletteCommandItem,
 } from './components/CommandPaletteModal';
-import { ErrorBoundary } from './components/ErrorBoundary';
 import {
   DirectPreview,
   type DirectPreviewHandle,
   type PastedImageMarkdownItem,
 } from './components/DirectPreview';
+import { EditorContextMenu } from './components/EditorContextMenu';
 import { FindReplaceBar } from './components/FindReplaceBar';
 import type { GlobalSearchHit } from './components/GlobalSearchModal';
 import {
@@ -48,6 +48,7 @@ const ImageViewer = lazy(() => import('./components/ImageViewer'));
 const EpubViewer = lazy(() => import('./components/EpubViewer'));
 const SpreadsheetViewer = lazy(() => import('./components/SpreadsheetViewer'));
 const SecondarySplitPane = lazy(() => import('./components/SecondarySplitPane'));
+import type { SettingsCategoryId } from './components/SettingsModal';
 const SettingsModal = lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
 );
@@ -59,10 +60,6 @@ const GlobalSearchModal = lazy(() =>
     default: m.GlobalSearchModal,
   }))
 );
-import {
-  resolveProseFontClass,
-  VALID_PROSE_FONT_MODES,
-} from './constants/fonts';
 import {
   ensureThemeStylesheet,
   INITIAL_DOCUMENTS,
@@ -162,7 +159,6 @@ import {
   persistImageForDocument,
   pickCustomImageDirectory,
   pickDefaultDocDirectory,
-  setCloseToTrayNative,
   pickWorkspaceMarkdownFolder,
   readBrowserWorkspaceRelativeImage,
   readLocalBinaryFile,
@@ -185,9 +181,8 @@ import { uploadImageToHost } from './utils/imageHost';
 import { recordDocumentSnapshot } from './utils/localHistory';
 import {
   formatMarkdownDocument,
-  summarizeFormatStats,
+  isFormattableMarkdownDoc,
 } from './utils/markdownFormat';
-import { parseCrossFormatWikiLink } from './utils/crossFormatLink';
 import { isWebCompatibilityMode, safeLocalStorage } from './utils/safeStorage';
 import { exportWeChatHtml } from './utils/wechatExport';
 import { extractPdfContent, setPdfRuntimeRepoHint } from './utils/pdfReader';
@@ -275,13 +270,12 @@ function getDefaultSettings(): EditorSettings {
     focusMode: false,
     outlineOpen: false,
     formatAlignTables: true,
-    formatPanguSpacing: false,
+    formatPanguSpacing: true,
     saveMode: 'blur',
     defaultDocDir: '',
     preferredEngine: carrier === 'compat-electron' ? 'compat' : 'lite',
     githubRepo: DEFAULT_GITHUB_REPO,
     autoCheckUpdates: false,
-    closeToTray: true,
     customImageDir: '',
     imageHostEnabled: false,
     imageHostMode: 'picgo',
@@ -304,9 +298,10 @@ function loadInitialSettings(): EditorSettings {
       const parsed = JSON.parse(raw) as Partial<EditorSettings>;
       return {
         proseFont:
-          typeof parsed.proseFont === 'string' &&
-          VALID_PROSE_FONT_MODES.has(parsed.proseFont)
-            ? (parsed.proseFont as EditorSettings['proseFont'])
+          parsed.proseFont === 'sans' ||
+          parsed.proseFont === 'serif' ||
+          parsed.proseFont === 'auto'
+            ? parsed.proseFont
             : defaults.proseFont,
         canvasWidth:
           parsed.canvasWidth === 'narrow' ||
@@ -369,10 +364,6 @@ function loadInitialSettings(): EditorSettings {
           typeof parsed.autoCheckUpdates === 'boolean'
             ? parsed.autoCheckUpdates
             : defaults.autoCheckUpdates,
-        closeToTray:
-          typeof parsed.closeToTray === 'boolean'
-            ? parsed.closeToTray
-            : defaults.closeToTray,
         customImageDir:
           typeof parsed.customImageDir === 'string'
             ? parsed.customImageDir
@@ -497,6 +488,21 @@ export default function App() {
   const [isResizingSidebar, setIsResizingSidebar] = useState<boolean>(false);
   const [pendingRemoveFolderId, setPendingRemoveFolderId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [settingsInitialCategory, setSettingsInitialCategory] =
+    useState<SettingsCategoryId>('appearance');
+  const [editorContextMenu, setEditorContextMenu] = useState<{
+    x: number;
+    y: number;
+    pane: 'source' | 'preview';
+    editable: boolean;
+    hasSelection: boolean;
+    targetTextarea: HTMLTextAreaElement | null;
+  } | null>(null);
+  const lastFormatUndoRef = useRef<{
+    docId: string;
+    before: string;
+    after: string;
+  } | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
   const [settings, setSettings] = useState<EditorSettings>(loadInitialSettings);
   const [recentFiles, setRecentFiles] = useState<RecentFileEntry[]>(loadInitialRecentFiles);
@@ -552,22 +558,7 @@ export default function App() {
   const [activeEpubOutlineId, setActiveEpubOutlineId] = useState<string | null>(null);
   const [virtualNotesCache, setVirtualNotesCache] = useState<ScannableNoteSource[]>([]);
   const [statsPopoverOpen, setStatsPopoverOpen] = useState<boolean>(false);
-  const [secondaryDocId, setSecondaryDocId] = useState<string | null>(() => {
-    try {
-      return safeLocalStorage.getItem('marklite:secondaryDocId') || null;
-    } catch {
-      return null;
-    }
-  });
-  const [secondarySplitWidth, setSecondarySplitWidth] = useState<number>(() => {
-    try {
-      const n = Number(safeLocalStorage.getItem('marklite:secondarySplitWidth'));
-      return Number.isFinite(n) && n >= 25 && n <= 72 ? n : 46;
-    } catch {
-      return 46;
-    }
-  });
-  const [isResizingSecondary, setIsResizingSecondary] = useState(false);
+  const [secondaryDocId, setSecondaryDocId] = useState<string | null>(null);
 
   useEffect(() => {
     setPdfRuntimeRepoHint(settings.githubRepo);
@@ -1233,15 +1224,12 @@ export default function App() {
   }, [activeDoc.content, activeDoc.filePath, activeDoc.id, imageRetryTick]);
 
   const effectiveProseFontClass = useMemo(() => {
+    if (settings.proseFont === 'serif') return 'font-prose-serif';
+    if (settings.proseFont === 'sans') return 'font-prose-sans';
     const currentTheme = MINIMALIST_THEMES.find((t) => t.id === theme);
-    return resolveProseFontClass(settings.proseFont, currentTheme?.defaultFont);
+    if (currentTheme?.defaultFont === 'mono') return 'font-prose-mono';
+    return currentTheme?.defaultFont === 'serif' ? 'font-prose-serif' : 'font-prose-sans';
   }, [theme, settings.proseFont]);
-
-  // Sync close-to-tray preference with native Tauri Rust backend
-  useEffect(() => {
-    if (!isTauriNativeClient()) return;
-    void setCloseToTrayNative(settings.closeToTray !== false);
-  }, [settings.closeToTray]);
 
   const updateActiveContent = useCallback(
     (nextContent: string) => {
@@ -1557,6 +1545,19 @@ export default function App() {
     });
   }, []);
 
+  const openSettingsAt = useCallback(
+    (category: SettingsCategoryId = 'appearance') => {
+      setSettingsInitialCategory(category);
+      setSettingsOpen(true);
+    },
+    []
+  );
+
+  const handleCheckUpdatesFromMenu = useCallback(() => {
+    openSettingsAt('about');
+    void updateController.check(true, true);
+  }, [openSettingsAt, updateController]);
+
   const handleFormatActiveJson = useCallback(
     (minify: boolean) => {
       if (activeDocKind !== 'markdown') return;
@@ -1569,6 +1570,114 @@ export default function App() {
       }
     },
     [activeDoc.content, activeDocKind, showToast, updateActiveContent]
+  );
+
+  const handleFormatMarkdown = useCallback(
+    (targetDoc?: MarkdownDocument) => {
+      const doc = targetDoc ?? activeDoc;
+      if (!isFormattableMarkdownDoc(doc)) {
+        showToast('仅支持对 Markdown 文稿执行格式整理');
+        return;
+      }
+      if (doc.readOnly) {
+        showToast('当前文稿为只读状态，无法整理格式');
+        return;
+      }
+
+      const result = formatMarkdownDocument(doc.content, {
+        alignTables: settings.formatAlignTables !== false,
+        panguSpacing: settings.formatPanguSpacing !== false,
+      });
+
+      if (!result.changed) {
+        showToast(result.summary);
+        return;
+      }
+
+      recordDocumentSnapshot({
+        docId: doc.id,
+        title: doc.title || '无标题',
+        filePath: doc.filePath,
+        content: doc.content,
+        reason: 'auto',
+      });
+
+      lastFormatUndoRef.current = {
+        docId: doc.id,
+        before: doc.content,
+        after: result.formatted,
+      };
+
+      const isActiveDoc = doc.id === activeDoc.id;
+      if (isActiveDoc && (mode === 'source' || mode === 'split') && sourceEditorRef.current) {
+        sourceEditorRef.current.replaceAllText(result.formatted);
+      } else {
+        setDocuments((prev) =>
+          prev.map((d) =>
+            d.id === doc.id
+              ? {
+                  ...d,
+                  content: result.formatted,
+                  updatedAt: Date.now(),
+                  isDirty: true,
+                }
+              : d
+          )
+        );
+      }
+      showToast(result.summary);
+    },
+    [
+      activeDoc,
+      mode,
+      settings.formatAlignTables,
+      settings.formatPanguSpacing,
+      showToast,
+    ]
+  );
+
+  const handleOpenMarkdownBodyContextMenu = useCallback(
+    (
+      e: React.MouseEvent<HTMLElement>,
+      pane: 'source' | 'preview'
+    ) => {
+      if (!isFormattableMarkdownDoc(activeDoc)) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      const targetEl = e.target as HTMLElement | null;
+      const focusedEl = document.activeElement as HTMLElement | null;
+      const targetTextarea =
+        targetEl instanceof HTMLTextAreaElement
+          ? targetEl
+          : focusedEl instanceof HTMLTextAreaElement
+            ? focusedEl
+            : null;
+
+      let editable = pane === 'source' && !activeDoc.readOnly;
+      let hasSelection = false;
+
+      if (pane === 'source') {
+        hasSelection = Boolean(sourceEditorRef.current?.getSelectedText());
+      } else if (targetTextarea) {
+        editable = !activeDoc.readOnly && !targetTextarea.readOnly;
+        hasSelection = targetTextarea.selectionEnd > targetTextarea.selectionStart;
+      } else {
+        editable = false;
+        const sel = window.getSelection();
+        hasSelection = Boolean(sel && sel.toString().length > 0);
+      }
+
+      setEditorContextMenu({
+        x: e.clientX,
+        y: e.clientY,
+        pane,
+        editable,
+        hasSelection,
+        targetTextarea,
+      });
+    },
+    [activeDoc]
   );
 
   const handleConvertActiveEncodingToUtf8 = useCallback(() => {
@@ -1716,55 +1825,6 @@ export default function App() {
       focusSourceOnMatch(sourceSearchMatches[prevIdx]);
     }
   }, [activeMatchCount, focusSourceOnMatch, mode, safeMatchIndex, sourceSearchMatches]);
-
-  const handleFormatMarkdown = useCallback(
-    (doc: MarkdownDocument = activeDoc) => {
-      const kind = getDocumentKind(doc);
-      if (kind !== 'markdown') {
-        showToast('仅支持对 Markdown 文档执行格式整理');
-        return;
-      }
-      if (doc.readOnly) {
-        showToast('当前文档为只读模式，无法执行格式整理');
-        return;
-      }
-      const result = formatMarkdownDocument(doc.content, {
-        alignTables: settings.formatAlignTables !== false,
-        panguSpacing: Boolean(settings.formatPanguSpacing),
-      });
-      if (!result.changed) {
-        showToast('当前文档格式已很规整，无需调整');
-        return;
-      }
-      recordDocumentSnapshot({
-        docId: doc.id,
-        filePath: doc.filePath,
-        title: doc.title,
-        docKind: 'markdown',
-        content: doc.content,
-        reason: 'before-restore',
-      });
-      setDocuments((prev) =>
-        prev.map((item) =>
-          item.id === doc.id
-            ? {
-                ...item,
-                content: result.formatted,
-                updatedAt: Date.now(),
-                isDirty: true,
-              }
-            : item
-        )
-      );
-      showToast(summarizeFormatStats(result.stats));
-    },
-    [
-      activeDoc,
-      settings.formatAlignTables,
-      settings.formatPanguSpacing,
-      showToast,
-    ]
-  );
 
   const handleCopyWeChatHtml = useCallback(
     async (doc: MarkdownDocument = activeDoc) => {
@@ -3039,60 +3099,31 @@ export default function App() {
 
   const handleOpenRelativeDoc = useCallback(
     async (href: string) => {
-      // Wiki-style internal link [[Target]] or cross-format [[file.pdf#p5]] / [[sheet.xlsx#Sheet1!B4]]
+      // Wiki-style internal link [[Target]]
       if (href.startsWith('#wikilink:')) {
-        const rawTarget = decodeURIComponent(href.slice('#wikilink:'.length)).trim();
-        if (!rawTarget) return;
-        const parsedLink = parseCrossFormatWikiLink(rawTarget);
-        const target = parsedLink?.targetName || rawTarget;
+        const target = decodeURIComponent(href.slice('#wikilink:'.length)).trim();
+        if (!target) return;
         const targetLower = target.toLowerCase();
-        const targetStemLower = stripDocExtension(target).toLowerCase();
         const openMatch = documents.find((d) => {
           const tLower = (d.title || '').trim().toLowerCase();
-          const baseNameLower = d.filePath
-            ? (d.filePath.split(/[\\/]/).pop() || '').toLowerCase()
+          const stemLower = d.filePath
+            ? stripDocExtension(d.filePath.split(/[\\/]/).pop() || '').toLowerCase()
             : '';
-          const stemLower = baseNameLower ? stripDocExtension(baseNameLower).toLowerCase() : '';
-          return (
-            tLower === targetLower ||
-            tLower === targetStemLower ||
-            baseNameLower === targetLower ||
-            stemLower === targetLower ||
-            stemLower === targetStemLower
-          );
+          return tLower === targetLower || stemLower === targetLower;
         });
         if (openMatch) {
-          const isCrossFormatTarget =
-            parsedLink &&
-            parsedLink.docKind !== 'markdown' &&
-            openMatch.id !== activeDoc.id;
-          if (isCrossFormatTarget) {
-            setSecondaryDocId(openMatch.id);
-            const anchorHint =
-              parsedLink.anchorType === 'pdf-page' && parsedLink.pdfPage
-                ? `（第 ${parsedLink.pdfPage} 页）`
-                : parsedLink.anchorType === 'sheet-cell' && parsedLink.cellRef
-                  ? `（${parsedLink.sheetName ? `${parsedLink.sheetName}!` : ''}${parsedLink.cellRef}）`
-                  : parsedLink.anchorType === 'epub-chapter' && parsedLink.epubChapter
-                    ? `（第 ${parsedLink.epubChapter} 章）`
-                    : '';
-            showToast(`已在对照分栏打开「${openMatch.title || target}」${anchorHint}`);
-          } else {
-            setActiveDocId(openMatch.id);
-          }
+          setActiveDocId(openMatch.id);
           return;
         }
 
-        // Search across mounted workspace folders for matching file name or stem
+        // Search across mounted workspace folders for matching file stem
         const findEntry = (list: WorkspaceTreeEntry[]): WorkspaceTreeEntry | null => {
           for (const item of list) {
             if (item.isDir && item.children) {
               const found = findEntry(item.children);
               if (found) return found;
             } else if (!item.isDir) {
-              const nLower = item.name.toLowerCase();
-              const sLower = stripDocExtension(item.name).toLowerCase();
-              if (nLower === targetLower || sLower === targetLower || sLower === targetStemLower) {
+              if (stripDocExtension(item.name).toLowerCase() === targetLower) {
                 return item;
               }
             }
@@ -3107,22 +3138,18 @@ export default function App() {
           }
         }
 
-        // Create a fresh linked draft with the wiki target title (Markdown only)
-        if (!parsedLink || parsedLink.docKind === 'markdown') {
-          const newDoc: MarkdownDocument = {
-            id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            title: target,
-            docKind: 'markdown',
-            content: `# ${target}\n\n`,
-            updatedAt: Date.now(),
-            isDirty: true,
-          };
-          setDocuments((prev) => [newDoc, ...prev]);
-          setActiveDocId(newDoc.id);
-          showToast(`已新建双链文档「${target}」`);
-        } else {
-          showToast(`未找到引用文件「${target}」，请先在侧栏打开对应文件`);
-        }
+        // Create a fresh linked draft with the wiki target title
+        const newDoc: MarkdownDocument = {
+          id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title: target,
+          docKind: 'markdown',
+          content: `# ${target}\n\n`,
+          updatedAt: Date.now(),
+          isDirty: true,
+        };
+        setDocuments((prev) => [newDoc, ...prev]);
+        setActiveDocId(newDoc.id);
+        showToast(`已新建双链文档「${target}」`);
         return;
       }
 
@@ -3648,57 +3675,6 @@ export default function App() {
     [documents]
   );
 
-  const handleCloseRightDocs = useCallback(
-    (fromId: string) => {
-      const idx = documents.findIndex((d) => d.id === fromId);
-      if (idx === -1 || idx >= documents.length - 1) return;
-      const rightDocs = documents.slice(idx + 1);
-      const cleanIds = new Set(rightDocs.filter((d) => !d.isDirty).map((d) => d.id));
-      for (const d of rightDocs) {
-        if (cleanIds.has(d.id)) {
-          pushClosedDoc(d);
-          releaseBrowserFileHandle(d.id);
-        }
-      }
-      if (cleanIds.size > 0) {
-        setDocuments((prev) => prev.filter((d) => !cleanIds.has(d.id)));
-      }
-      if (cleanIds.has(activeDocId)) {
-        setActiveDocId(fromId);
-      }
-      const firstDirty = rightDocs.find((d) => d.isDirty);
-      if (firstDirty) {
-        setPendingCloseDocId(firstDirty.id);
-      }
-    },
-    [activeDocId, documents]
-  );
-
-  // Persist secondary split pairing & width
-  useEffect(() => {
-    if (secondaryDocId) {
-      safeLocalStorage.setItem('marklite:secondaryDocId', secondaryDocId);
-    } else {
-      safeLocalStorage.removeItem('marklite:secondaryDocId');
-    }
-  }, [secondaryDocId]);
-
-  useEffect(() => {
-    safeLocalStorage.setItem('marklite:secondarySplitWidth', String(Math.round(secondarySplitWidth)));
-  }, [secondarySplitWidth]);
-
-  // Warn before accidentally closing/refreshing tab with unsaved changes
-  useEffect(() => {
-    const hasDirty = documents.some((d) => Boolean(d.isDirty));
-    if (!hasDirty) return;
-    const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = '';
-    };
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [documents]);
-
   // Global keyboard shortcuts & global clipboard image paste
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -3769,11 +3745,41 @@ export default function App() {
           setPaletteState({ open: true, mode: 'commands' });
         } else if (!e.shiftKey && e.key === ',') {
           e.preventDefault();
-          setSettingsOpen((prev) => !prev);
+          if (settingsOpen) {
+            setSettingsOpen(false);
+          } else {
+            openSettingsAt('appearance');
+          }
+        } else if (!e.shiftKey && keyLower === 'z' && mode === 'preview') {
+          const target = e.target as HTMLElement | null;
+          const isEditingField =
+            target &&
+            (target.tagName === 'TEXTAREA' ||
+              target.tagName === 'INPUT' ||
+              target.isContentEditable);
+          const undoRec = lastFormatUndoRef.current;
+          if (
+            !isEditingField &&
+            undoRec &&
+            undoRec.docId === activeDoc.id &&
+            activeDoc.content === undoRec.after
+          ) {
+            e.preventDefault();
+            lastFormatUndoRef.current = null;
+            updateActiveContent(undoRec.before);
+            showToast('已撤销上次 Markdown 格式整理');
+          }
         }
-      } else if (e.altKey && !isMod && e.shiftKey && e.key.toLowerCase() === 'f') {
-        e.preventDefault();
-        handleFormatMarkdown(activeDoc);
+      } else if (
+        e.altKey &&
+        e.shiftKey &&
+        !isMod &&
+        e.key.toLowerCase() === 'f'
+      ) {
+        if (isFormattableMarkdownDoc(activeDoc)) {
+          e.preventDefault();
+          handleFormatMarkdown(activeDoc);
+        }
       } else if (e.altKey && !isMod && !e.shiftKey && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         setZenMode((prev) => !prev);
@@ -3818,7 +3824,6 @@ export default function App() {
     };
   }, [
     activeDoc,
-    activeDoc.id,
     activeDocKind,
     documents,
     handleAutoSaveDoc,
@@ -3831,8 +3836,13 @@ export default function App() {
     handleSwitchMode,
     handleUpdateSettings,
     handleUploadImages,
+    mode,
+    openSettingsAt,
     requestCloseDoc,
     settings.outlineOpen,
+    settingsOpen,
+    showToast,
+    updateActiveContent,
     zenMode,
   ]);
 
@@ -4130,6 +4140,14 @@ export default function App() {
         run: () => void handleExportZipBundle(),
       },
       {
+        id: 'format-markdown',
+        label: '整理当前 Markdown 文档格式',
+        description: '表格列宽对齐、中英文间距优化、标题与列表规范化（仅作用于 Markdown）',
+        shortcut: 'Shift+Alt+F',
+        keywords: ['format', 'markdown', 'prettier', 'pangu', 'table', '排版', '整理', '格式化'],
+        run: () => handleFormatMarkdown(activeDoc),
+      },
+      {
         id: 'format-json',
         label: '格式化当前 JSON 配置文件',
         keywords: ['json', 'format', 'prettify'],
@@ -4198,14 +4216,6 @@ export default function App() {
         },
       },
       {
-        id: 'format-markdown',
-        label: '整理 Markdown 格式',
-        shortcut: 'Shift+Alt+F',
-        description: '规范标题/列表/引用/空行与表格对齐（自动跳过代码与公式）',
-        keywords: ['format', 'prettier', 'beautify', 'tidy', '整理', '格式化', '排版', '表格'],
-        run: () => handleFormatMarkdown(activeDoc),
-      },
-      {
         id: 'copy-wechat',
         label: '复制为公众号排版（微信 / 飞书 / 知乎）',
         keywords: ['wechat', 'mp', '公众号', '排版'],
@@ -4261,7 +4271,13 @@ export default function App() {
         label: '打开偏好设置',
         shortcut: 'Ctrl+,',
         keywords: ['settings', 'config', 'preferences'],
-        run: () => setSettingsOpen(true),
+        run: () => openSettingsAt('appearance'),
+      },
+      {
+        id: 'check-updates',
+        label: '检查更新（打开系统与关于）',
+        keywords: ['update', 'release', 'version', '检查更新', '升级'],
+        run: handleCheckUpdatesFromMenu,
       },
       {
         id: 'open-shortcuts',
@@ -4293,6 +4309,7 @@ export default function App() {
     [
       activeDoc,
       activeDocKind,
+      handleCheckUpdatesFromMenu,
       handleCopyRichText,
       handleCopyWeChatHtml,
       handleCreateDoc,
@@ -4310,6 +4327,7 @@ export default function App() {
       handleSaveDoc,
       handleSwitchMode,
       handleUpdateSettings,
+      openSettingsAt,
       settings.focusMode,
       settings.outlineOpen,
       showToast,
@@ -4463,7 +4481,7 @@ export default function App() {
             activeDocId={activeDoc.id}
             sidebarOpen={sidebarOpen}
             onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
-            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSettings={() => openSettingsAt('appearance')}
             onOpenShortcuts={() => setShortcutsOpen(true)}
             onOpenLocalFile={handleOpenLocalFile}
             onPickWorkspaceFolder={() => {
@@ -4476,10 +4494,7 @@ export default function App() {
             onOpenCommandPalette={(paletteMode) =>
               setPaletteState({ open: true, mode: paletteMode })
             }
-            onCheckUpdates={() => {
-              setSettingsOpen(true);
-              void updateController.check(true);
-            }}
+            onCheckUpdates={handleCheckUpdatesFromMenu}
             hasUpdateAvailable={
               updateController.updateResult?.status === 'update-available'
             }
@@ -4494,7 +4509,6 @@ export default function App() {
             onCreateSheetDoc={handleCreateSheetDoc}
             onCloseDoc={requestCloseDoc}
             onCloseOtherDocs={handleCloseOtherDocs}
-            onCloseRightDocs={handleCloseRightDocs}
             onTogglePinDoc={handleTogglePinDoc}
             onRenameDoc={(id, nextTitle) => {
               void handleRenameDoc(id, nextTitle);
@@ -4524,14 +4538,12 @@ export default function App() {
             onConvertWordToMarkdown={handleConvertWordToMarkdown}
             onConvertSheetToMarkdown={handleConvertSheetToMarkdown}
             onPrintPdf={handlePrintPdf}
+            onFormatMarkdown={handleFormatMarkdown}
             onCopyRichText={(doc) => {
               void handleCopyRichText(doc);
             }}
             onCopyWeChatHtml={(doc) => {
               void handleCopyWeChatHtml(doc);
-            }}
-            onFormatMarkdown={(doc) => {
-              handleFormatMarkdown(doc);
             }}
             onOpenHistory={(doc) => setHistoryDocId(doc.id)}
             outlineOpen={Boolean(settings.outlineOpen)}
@@ -4621,14 +4633,12 @@ export default function App() {
             }}
             onConvertWordToMarkdown={handleConvertWordToMarkdown}
             onPrintPdf={handlePrintPdf}
+            onFormatMarkdown={handleFormatMarkdown}
             onCopyRichText={(doc) => {
               void handleCopyRichText(doc);
             }}
             onCopyWeChatHtml={(doc) => {
               void handleCopyWeChatHtml(doc);
-            }}
-            onFormatMarkdown={(doc) => {
-              handleFormatMarkdown(doc);
             }}
             onOpenHistory={(doc) => setHistoryDocId(doc.id)}
             onSearchTag={(tag) => {
@@ -4778,14 +4788,6 @@ export default function App() {
               }}
             />
 
-            <ErrorBoundary
-              scopeLabel={activeDoc.title || '当前文档'}
-              resetKey={activeDoc.id}
-              fallbackActionLabel={activeDocKind === 'markdown' ? '切换到源码模式' : undefined}
-              onFallbackAction={
-                activeDocKind === 'markdown' ? () => handleSwitchMode('source') : undefined
-              }
-            >
             {activeDocKind === 'docx' && (
               <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
                 <Suspense
@@ -4866,7 +4868,7 @@ export default function App() {
             )}
 
             {activeDocKind === 'image' && (
-              <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
+              <div className="print-canvas flex-1 min-w-0 min-h-0 flex flex-col">
                 <Suspense
                   fallback={
                     <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
@@ -5058,6 +5060,8 @@ export default function App() {
                       settings.showLineNumbers || structuredLang
                     );
 
+                    const canShowMarkdownBodyMenu = isFormattableMarkdownDoc(activeDoc);
+
                     if (
                       mode === 'preview' &&
                       !structuredLang
@@ -5072,6 +5076,11 @@ export default function App() {
                             onEditorBlur={() => {
                               void handleAutoSaveDoc(activeDoc.id);
                             }}
+                            onContextMenu={
+                              canShowMarkdownBodyMenu
+                                ? (e) => handleOpenMarkdownBodyContextMenu(e, 'preview')
+                                : undefined
+                            }
                             onOpenRelativeDoc={(href) => {
                               void handleOpenRelativeDoc(href);
                             }}
@@ -5108,6 +5117,11 @@ export default function App() {
                               onEditorBlur={() => {
                                 void handleAutoSaveDoc(activeDoc.id);
                               }}
+                              onContextMenu={
+                                canShowMarkdownBodyMenu
+                                  ? (e) => handleOpenMarkdownBodyContextMenu(e, 'source')
+                                  : undefined
+                              }
                               enableMultiCursorSelectWord={true}
                               typewriterScroll={Boolean(settings.typewriterScroll)}
                               showLineNumbers={effectiveShowLineNumbers}
@@ -5157,6 +5171,11 @@ export default function App() {
                             onEditorBlur={() => {
                               void handleAutoSaveDoc(activeDoc.id);
                             }}
+                            onContextMenu={
+                              canShowMarkdownBodyMenu
+                                ? (e) => handleOpenMarkdownBodyContextMenu(e, 'source')
+                                : undefined
+                            }
                             enableMultiCursorSelectWord={false}
                             typewriterScroll={Boolean(settings.typewriterScroll)}
                             showLineNumbers={effectiveShowLineNumbers}
@@ -5198,6 +5217,11 @@ export default function App() {
                             ref={directPreviewRef}
                             markdown={splitPreviewDoc}
                             onChange={updateActiveContent}
+                            onContextMenu={
+                              canShowMarkdownBodyMenu
+                                ? (e) => handleOpenMarkdownBodyContextMenu(e, 'preview')
+                                : undefined
+                            }
                             onOpenRelativeDoc={(href) => {
                               void handleOpenRelativeDoc(href);
                             }}
@@ -5216,7 +5240,6 @@ export default function App() {
                 </div>
               </div>
             )}
-            </ErrorBoundary>
 
             {/* Quiet Status Toast */}
             {statusMessage && (
@@ -5327,66 +5350,19 @@ export default function App() {
                 : null;
             if (!secondaryDoc) return null;
             return (
-              <>
-                <div
-                  role="separator"
-                  aria-orientation="vertical"
-                  aria-label="拖动调整对照分栏宽度"
-                  title="拖动调整宽度，双击还原 50/50"
-                  onDoubleClick={() => setSecondarySplitWidth(50)}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    setIsResizingSecondary(true);
-                    const startX = e.clientX;
-                    const startPct = secondarySplitWidth;
-                    const container = e.currentTarget.parentElement;
-                    const totalWidth = container?.getBoundingClientRect().width || window.innerWidth;
-                    const onMove = (mv: MouseEvent) => {
-                      const deltaPct = ((startX - mv.clientX) / Math.max(320, totalWidth)) * 100;
-                      const clamped = Math.max(25, Math.min(72, startPct + deltaPct));
-                      setSecondarySplitWidth(clamped);
-                    };
-                    const onUp = () => {
-                      setIsResizingSecondary(false);
-                      window.removeEventListener('mousemove', onMove);
-                      window.removeEventListener('mouseup', onUp);
-                    };
-                    window.addEventListener('mousemove', onMove);
-                    window.addEventListener('mouseup', onUp);
-                  }}
-                  className={`no-print w-1 shrink-0 cursor-col-resize transition-colors ${
-                    isResizingSecondary
-                      ? 'bg-accent/60'
-                      : 'bg-transparent hover:bg-accent/35'
-                  }`}
-                />
-                <ErrorBoundary
-                  scopeLabel="对照分栏"
-                  resetKey={secondaryDoc.id}
-                  fallbackActionLabel="关闭分栏"
-                  onFallbackAction={() => setSecondaryDocId(null)}
-                >
-                  <Suspense
-                    fallback={
-                      <div
-                        style={{ width: `${secondarySplitWidth}%`, flex: '0 0 auto' }}
-                        className="no-print min-w-[260px] border-l border-hairline bg-canvas flex items-center justify-center text-xs text-ink-muted"
-                      >
-                        正在加载对照分栏...
-                      </div>
-                    }
-                  >
-                    <SecondarySplitPane
-                      documents={documents}
-                      primaryDocId={activeDoc.id}
-                      secondaryDoc={secondaryDoc}
-                      proseFontClass={effectiveProseFontClass}
-                      widthPercent={secondarySplitWidth}
-                      imageAssets={imageAssets}
-                      onOpenRelativeDoc={(href) => {
-                        void handleOpenRelativeDoc(href);
-                      }}
-                      onSelectSecondaryDoc={(nextId) => setSecondaryDocId(nextId)}
+              <Suspense
+                fallback={
+                  <div className="no-print flex-1 min-w-[280px] border-l border-hairline bg-canvas flex items-center justify-center text-xs text-ink-muted">
+                    正在加载对照分栏...
+                  </div>
+                }
+              >
+                <SecondarySplitPane
+                  documents={documents}
+                  primaryDoc={activeDoc}
+                  secondaryDoc={secondaryDoc}
+                  proseFontClass={effectiveProseFontClass}
+                  onSelectSecondaryDoc={(nextId) => setSecondaryDocId(nextId)}
                   onSwapWithPrimary={() => {
                     const prevPrimary = activeDoc.id;
                     setActiveDocId(secondaryDoc.id);
@@ -5442,9 +5418,7 @@ export default function App() {
                   }}
                   onNotify={showToast}
                 />
-                  </Suspense>
-                </ErrorBoundary>
-              </>
+              </Suspense>
             );
           })()}
 
@@ -5470,11 +5444,94 @@ export default function App() {
         </div>
       </div>
 
+      {/* Markdown Body Right-Click Context Menu */}
+      {editorContextMenu && isFormattableMarkdownDoc(activeDoc) && (
+        <EditorContextMenu
+          position={{ x: editorContextMenu.x, y: editorContextMenu.y }}
+          readOnly={Boolean(activeDoc.readOnly)}
+          editable={editorContextMenu.editable}
+          hasSelection={editorContextMenu.hasSelection}
+          canFormatMarkdown={isFormattableMarkdownDoc(activeDoc)}
+          onClose={() => setEditorContextMenu(null)}
+          onFormatMarkdown={() => handleFormatMarkdown(activeDoc)}
+          onCut={() => {
+            if (editorContextMenu.pane === 'source') {
+              const cut = sourceEditorRef.current?.cutSelection() || '';
+              if (cut && navigator.clipboard?.writeText) {
+                void navigator.clipboard.writeText(cut).catch(() => {});
+              }
+            } else if (editorContextMenu.targetTextarea) {
+              const ta = editorContextMenu.targetTextarea;
+              const s = ta.selectionStart;
+              const e = ta.selectionEnd;
+              if (e > s) {
+                const selected = ta.value.slice(s, e);
+                if (navigator.clipboard?.writeText) {
+                  void navigator.clipboard.writeText(selected).catch(() => {});
+                }
+                ta.focus();
+                document.execCommand('delete');
+              }
+            }
+          }}
+          onCopy={() => {
+            let text = '';
+            if (editorContextMenu.pane === 'source') {
+              text = sourceEditorRef.current?.getSelectedText() || '';
+            } else if (editorContextMenu.targetTextarea) {
+              const ta = editorContextMenu.targetTextarea;
+              text = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+            } else {
+              text = window.getSelection()?.toString() || '';
+            }
+            if (text && navigator.clipboard?.writeText) {
+              void navigator.clipboard
+                .writeText(text)
+                .then(() => showToast('已复制选中文本'))
+                .catch(() => showToast('复制失败，请使用 Ctrl+C'));
+            }
+          }}
+          onPaste={() => {
+            if (!navigator.clipboard?.readText) {
+              showToast('当前环境请使用 Ctrl+V 粘贴');
+              return;
+            }
+            void navigator.clipboard
+              .readText()
+              .then((clip) => {
+                if (!clip) return;
+                if (editorContextMenu.pane === 'source') {
+                  sourceEditorRef.current?.pasteTextAtSelection(clip);
+                } else if (editorContextMenu.targetTextarea) {
+                  const ta = editorContextMenu.targetTextarea;
+                  ta.focus();
+                  document.execCommand('insertText', false, clip);
+                }
+              })
+              .catch(() => showToast('读取剪贴板失败，请使用 Ctrl+V 粘贴'));
+          }}
+          onSelectAll={() => {
+            if (editorContextMenu.pane === 'source') {
+              sourceEditorRef.current?.selectAll();
+            } else {
+              directPreviewRef.current?.selectAll();
+            }
+          }}
+          onCopyRichText={() => {
+            void handleCopyRichText(activeDoc);
+          }}
+          onCopyWeChatHtml={() => {
+            void handleCopyWeChatHtml(activeDoc);
+          }}
+        />
+      )}
+
       {/* Minimalist Preferences & GitHub Release Update Modal (Lazy-loaded) */}
       {settingsOpen && (
         <Suspense fallback={null}>
           <SettingsModal
             open={settingsOpen}
+            initialCategory={settingsInitialCategory}
             onClose={() => setSettingsOpen(false)}
             theme={theme}
             onThemeChange={setTheme}
