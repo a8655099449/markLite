@@ -2,6 +2,14 @@
 
 记录 MarkLite 桌面端与网页版各版本的重点功能迭代与问题修复。
 
+## v0.4.9 (2026-12-19)
+
+### 新增与优化
+- **紧急修复 `v0.4.8` 启动直接闪退 / 打不开问题**：
+  - 恢复 [src-tauri/src/main.rs](src-tauri/src/main.rs) 在 `v0.4.8` 合并时被误覆盖的动态建窗与托盘逻辑（`ensure_main_window`、`open_standalone_image_window`、`TrayIconBuilder`、`AppLifecycleState`、`set_close_to_tray`、`quit_app` 与 macOS `RunEvent::Reopen`），彻底修复 `tauri.conf.json` 配置 `windows: []` 时因未创建窗口导致的启动瞬间退出问题。
+- **完整保留并融合 `v0.4.8` 与 `v0.4.7` 全部特性**：
+  - 保留 `read_local_binary_raw` 原生二进制直读、编辑器右键菜单（`EditorContextMenu`）、深层工作区限额扫描、8 款系统公用字体与独立图片暖窗口复用，并清理设置页重复的格式整理开关。
+
 ## v0.4.8 (2026-12-19)
 
 ### 新增与优化
