@@ -81,6 +81,8 @@ export interface EditorSettings {
   enableRichDiagrams?: boolean;
   focusMode?: boolean;
   outlineOpen?: boolean;
+  formatAlignTables?: boolean;
+  formatPanguSpacing?: boolean;
   saveMode?: SaveMode;
   defaultDocDir?: string;
   preferredEngine: EngineChannel;

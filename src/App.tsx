@@ -177,6 +177,10 @@ import {
 } from './utils/localFileBridge';
 import { uploadImageToHost } from './utils/imageHost';
 import { recordDocumentSnapshot } from './utils/localHistory';
+import {
+  formatMarkdownDocument,
+  summarizeFormatStats,
+} from './utils/markdownFormat';
 import { isWebCompatibilityMode, safeLocalStorage } from './utils/safeStorage';
 import { exportWeChatHtml } from './utils/wechatExport';
 import { extractPdfContent, setPdfRuntimeRepoHint } from './utils/pdfReader';
@@ -263,6 +267,8 @@ function getDefaultSettings(): EditorSettings {
     enableRichDiagrams: true,
     focusMode: false,
     outlineOpen: false,
+    formatAlignTables: true,
+    formatPanguSpacing: false,
     saveMode: 'blur',
     defaultDocDir: '',
     preferredEngine: carrier === 'compat-electron' ? 'compat' : 'lite',
@@ -325,6 +331,14 @@ function loadInitialSettings(): EditorSettings {
           typeof parsed.outlineOpen === 'boolean'
             ? parsed.outlineOpen
             : defaults.outlineOpen,
+        formatAlignTables:
+          typeof parsed.formatAlignTables === 'boolean'
+            ? parsed.formatAlignTables
+            : defaults.formatAlignTables,
+        formatPanguSpacing:
+          typeof parsed.formatPanguSpacing === 'boolean'
+            ? parsed.formatPanguSpacing
+            : defaults.formatPanguSpacing,
         saveMode:
           parsed.saveMode === 'auto' ||
           parsed.saveMode === 'blur' ||
@@ -1673,6 +1687,55 @@ export default function App() {
       focusSourceOnMatch(sourceSearchMatches[prevIdx]);
     }
   }, [activeMatchCount, focusSourceOnMatch, mode, safeMatchIndex, sourceSearchMatches]);
+
+  const handleFormatMarkdown = useCallback(
+    (doc: MarkdownDocument = activeDoc) => {
+      const kind = getDocumentKind(doc);
+      if (kind !== 'markdown') {
+        showToast('仅支持对 Markdown 文档执行格式整理');
+        return;
+      }
+      if (doc.readOnly) {
+        showToast('当前文档为只读模式，无法执行格式整理');
+        return;
+      }
+      const result = formatMarkdownDocument(doc.content, {
+        alignTables: settings.formatAlignTables !== false,
+        panguSpacing: Boolean(settings.formatPanguSpacing),
+      });
+      if (!result.changed) {
+        showToast('当前文档格式已很规整，无需调整');
+        return;
+      }
+      recordDocumentSnapshot({
+        docId: doc.id,
+        filePath: doc.filePath,
+        title: doc.title,
+        docKind: 'markdown',
+        content: doc.content,
+        reason: 'before-restore',
+      });
+      setDocuments((prev) =>
+        prev.map((item) =>
+          item.id === doc.id
+            ? {
+                ...item,
+                content: result.formatted,
+                updatedAt: Date.now(),
+                isDirty: true,
+              }
+            : item
+        )
+      );
+      showToast(summarizeFormatStats(result.stats));
+    },
+    [
+      activeDoc,
+      settings.formatAlignTables,
+      settings.formatPanguSpacing,
+      showToast,
+    ]
+  );
 
   const handleCopyWeChatHtml = useCallback(
     async (doc: MarkdownDocument = activeDoc) => {
@@ -3595,6 +3658,9 @@ export default function App() {
           e.preventDefault();
           setSettingsOpen((prev) => !prev);
         }
+      } else if (e.altKey && !isMod && e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        handleFormatMarkdown(activeDoc);
       } else if (e.altKey && !isMod && !e.shiftKey && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         setZenMode((prev) => !prev);
@@ -3638,11 +3704,13 @@ export default function App() {
       window.removeEventListener('paste', onWindowPaste);
     };
   }, [
+    activeDoc,
     activeDoc.id,
     activeDocKind,
     documents,
     handleAutoSaveDoc,
     handleCreateDoc,
+    handleFormatMarkdown,
     handleOpenLocalFile,
     handlePrintPdf,
     handleReopenClosedDoc,
@@ -4017,6 +4085,14 @@ export default function App() {
         },
       },
       {
+        id: 'format-markdown',
+        label: '整理 Markdown 格式',
+        shortcut: 'Shift+Alt+F',
+        description: '规范标题/列表/引用/空行与表格对齐（自动跳过代码与公式）',
+        keywords: ['format', 'prettier', 'beautify', 'tidy', '整理', '格式化', '排版', '表格'],
+        run: () => handleFormatMarkdown(activeDoc),
+      },
+      {
         id: 'copy-wechat',
         label: '复制为公众号排版（微信 / 飞书 / 知乎）',
         keywords: ['wechat', 'mp', '公众号', '排版'],
@@ -4114,6 +4190,7 @@ export default function App() {
       handleExportHtml,
       handleExportZipBundle,
       handleFormatActiveJson,
+      handleFormatMarkdown,
       handleOpenLocalFile,
       handlePickWorkspaceFolder,
       handlePrintPdf,
@@ -4339,6 +4416,9 @@ export default function App() {
             onCopyWeChatHtml={(doc) => {
               void handleCopyWeChatHtml(doc);
             }}
+            onFormatMarkdown={(doc) => {
+              handleFormatMarkdown(doc);
+            }}
             onOpenHistory={(doc) => setHistoryDocId(doc.id)}
             outlineOpen={Boolean(settings.outlineOpen)}
             onToggleOutline={() =>
@@ -4432,6 +4512,9 @@ export default function App() {
             }}
             onCopyWeChatHtml={(doc) => {
               void handleCopyWeChatHtml(doc);
+            }}
+            onFormatMarkdown={(doc) => {
+              handleFormatMarkdown(doc);
             }}
             onOpenHistory={(doc) => setHistoryDocId(doc.id)}
             onSearchTag={(tag) => {

@@ -13,6 +13,7 @@ import {
   Minus,
   Printer,
   RefreshCw,
+  Sparkles,
   Square,
   X,
 } from './ThemedIcons';
@@ -65,6 +66,7 @@ interface TopHeaderProps {
   onPrintPdf: (docId: string) => void;
   onCopyRichText: (doc: MarkdownDocument) => void;
   onCopyWeChatHtml?: (doc: MarkdownDocument) => void;
+  onFormatMarkdown?: (doc: MarkdownDocument) => void;
   onOpenCommandPalette?: (mode: 'files' | 'commands') => void;
   onOpenHistory?: (doc: MarkdownDocument) => void;
   outlineOpen?: boolean;
@@ -118,6 +120,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onPrintPdf,
   onCopyRichText,
   onCopyWeChatHtml,
+  onFormatMarkdown,
   onOpenCommandPalette,
   onOpenHistory,
   outlineOpen = false,
@@ -440,6 +443,31 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                         <Copy className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
                         <span>复制为富文本格式</span>
                       </button>
+
+                      {onFormatMarkdown &&
+                        getDocumentKind(activeDoc) === 'markdown' &&
+                        !activeDoc.readOnly && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setLogoMenuOpen(false);
+                            onFormatMarkdown(activeDoc);
+                          }}
+                          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2">
+                            <Sparkles
+                              className="w-3.5 h-3.5 text-ink-muted"
+                              aria-hidden="true"
+                            />
+                            <span>整理 Markdown 格式</span>
+                          </span>
+                          <span className="text-[10px] font-code text-ink-muted">
+                            Shift+Alt+F
+                          </span>
+                        </button>
+                      )}
 
                       {onCopyWeChatHtml &&
                         getDocumentKind(activeDoc) !== 'pdf' &&
@@ -1176,6 +1204,13 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           onCopyRichText={() => onCopyRichText(contextDoc)}
           onCopyWeChatHtml={
             onCopyWeChatHtml ? () => onCopyWeChatHtml(contextDoc) : undefined
+          }
+          onFormatMarkdown={
+            onFormatMarkdown &&
+            getDocumentKind(contextDoc) === 'markdown' &&
+            !contextDoc.readOnly
+              ? () => onFormatMarkdown(contextDoc)
+              : undefined
           }
           onOpenHistory={
             onOpenHistory ? () => onOpenHistory(contextDoc) : undefined

@@ -45,6 +45,7 @@ interface SidebarProps {
   onPrintPdf: (docId: string) => void;
   onCopyRichText: (doc: MarkdownDocument) => void;
   onCopyWeChatHtml?: (doc: MarkdownDocument) => void;
+  onFormatMarkdown?: (doc: MarkdownDocument) => void;
   onOpenHistory?: (doc: MarkdownDocument) => void;
   onSearchTag?: (tag: string) => void;
   recentFiles: RecentFileEntry[];
@@ -420,6 +421,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onPrintPdf,
   onCopyRichText,
   onCopyWeChatHtml,
+  onFormatMarkdown,
   onOpenHistory,
   onSearchTag,
   recentFiles,
@@ -1255,6 +1257,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }}
               onCopyWeChatHtml={
                 doc && onCopyWeChatHtml ? () => onCopyWeChatHtml(doc) : undefined
+              }
+              onFormatMarkdown={
+                doc &&
+                onFormatMarkdown &&
+                getDocumentKind(doc) === 'markdown' &&
+                !doc.readOnly
+                  ? () => onFormatMarkdown(doc)
+                  : undefined
               }
               onOpenHistory={
                 doc && onOpenHistory ? () => onOpenHistory(doc) : undefined

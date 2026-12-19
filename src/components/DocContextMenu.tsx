@@ -11,6 +11,7 @@ import {
   PinOff,
   Printer,
   Save,
+  Sparkles,
   Trash2,
   X,
 } from './ThemedIcons';
@@ -40,6 +41,7 @@ interface DocContextMenuProps {
   onPrintPdf: () => void;
   onCopyRichText: () => void;
   onCopyWeChatHtml?: () => void;
+  onFormatMarkdown?: () => void;
   onOpenHistory?: () => void;
   onTrashFile?: () => void;
   onCloseTab?: () => void;
@@ -62,6 +64,7 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = ({
   onPrintPdf,
   onCopyRichText,
   onCopyWeChatHtml,
+  onFormatMarkdown,
   onOpenHistory,
   onTrashFile,
   onCloseTab,
@@ -240,6 +243,24 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = ({
         <Copy className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
         <span>复制为富文本格式</span>
       </button>
+
+      {onFormatMarkdown && target.docKind === 'markdown' && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onClose();
+            onFormatMarkdown();
+          }}
+          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+        >
+          <span className="flex items-center gap-2">
+            <Sparkles className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+            <span>整理 Markdown 格式</span>
+          </span>
+          <span className="text-[10px] font-code text-ink-muted">Shift+Alt+F</span>
+        </button>
+      )}
 
       {onCopyWeChatHtml && target.docKind !== 'pdf' && target.docKind !== 'image' && (
         <button

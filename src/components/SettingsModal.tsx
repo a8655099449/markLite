@@ -874,6 +874,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     checked={Boolean(settings.focusMode)}
                     onChange={(next) => onUpdateSettings({ focusMode: next })}
                   />
+
+                  <SettingToggleRow
+                    title="格式整理：自动对齐表格列"
+                    description="执行整理（Shift+Alt+F）时按中文双倍宽度对齐 Markdown 表格竖线"
+                    checked={settings.formatAlignTables !== false}
+                    onChange={(next) =>
+                      onUpdateSettings({ formatAlignTables: next })
+                    }
+                  />
+
+                  <SettingToggleRow
+                    title="格式整理：中英文盘古之白"
+                    description="执行整理时在中英文、数字之间自动插入半角空格（跳过代码、公式与链接）"
+                    checked={Boolean(settings.formatPanguSpacing)}
+                    onChange={(next) =>
+                      onUpdateSettings({ formatPanguSpacing: next })
+                    }
+                  />
                 </div>
 
                 <div className="pt-2 border-t border-hairline/70 text-[11px] text-ink-muted leading-relaxed">
