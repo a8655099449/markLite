@@ -367,7 +367,7 @@ fn open_standalone_image_window(app: &tauri::AppHandle, raw_path: &str) {
                                     let state = app_handle.state::<Mutex<StandaloneImageWindows>>();
                                     if let Ok(mut guard) = state.lock() {
                                         guard.by_label.remove(&cleanup_label);
-                                    }
+                                    };
                                 }
                                 if let Some(w) = app_handle.get_webview_window(&cleanup_label) {
                                     let _ = w.emit(IMAGE_VIEWER_RESET_EVENT, ());
@@ -379,7 +379,7 @@ fn open_standalone_image_window(app: &tauri::AppHandle, raw_path: &str) {
                             let state = app_handle.state::<Mutex<StandaloneImageWindows>>();
                             if let Ok(mut guard) = state.lock() {
                                 guard.by_label.remove(&cleanup_label);
-                            }
+                            };
                         }
                         _ => {}
                     });
@@ -388,7 +388,7 @@ fn open_standalone_image_window(app: &tauri::AppHandle, raw_path: &str) {
                     let state = app.state::<Mutex<StandaloneImageWindows>>();
                     if let Ok(mut guard) = state.lock() {
                         guard.by_label.remove(&label);
-                    }
+                    };
                 }
             }
         }
