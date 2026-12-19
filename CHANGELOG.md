@@ -2,6 +2,11 @@
 
 记录 MarkLite 桌面端与网页版各版本的重点功能迭代与问题修复。
 
+## v0.4.8 (2026-12-19)
+
+### 新增与优化
+- feat: add editor context menu and update workspace limits (90fba75)
+
 ## v0.4.7 (2026-12-19)
 
 ### 新增与优化
