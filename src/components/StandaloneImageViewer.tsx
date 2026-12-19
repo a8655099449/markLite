@@ -19,6 +19,8 @@ import {
   revealLocalFileInFolder,
   setNativeWindowTitle,
   setStandaloneImagePathNative,
+  subscribeImageViewerOpenEvent,
+  subscribeImageViewerResetEvent,
   subscribeNativeWindowMaximized,
   toggleMaximizeNativeWindow,
 } from '../utils/localFileBridge';
@@ -70,26 +72,45 @@ export const StandaloneImageViewer: React.FC = () => {
   // Load initial target image path from Rust state (or ?path=... fallback for dev preview)
   useEffect(() => {
     let active = true;
+    const loadForPath = async (targetPath: string) => {
+      setCurrentPath(targetPath);
+      setSiblingPaths([]);
+      if (targetPath) {
+        const siblings = await listSiblingImagePathsNative(targetPath);
+        if (active && siblings.length > 0) {
+          setSiblingPaths(siblings);
+        }
+      }
+    };
     const init = async () => {
       try {
         const nativePath = await getStandaloneImagePathNative();
         const urlPath = new URLSearchParams(window.location.search).get('path');
         const resolved = nativePath || (urlPath ? urlPath.trim() : '');
         if (!active) return;
-        setCurrentPath(resolved);
-        if (resolved) {
-          const siblings = await listSiblingImagePathsNative(resolved);
-          if (active && siblings.length > 0) {
-            setSiblingPaths(siblings);
-          }
-        }
+        await loadForPath(resolved);
       } finally {
         if (active) setLoadingPath(false);
       }
     };
     void init();
+
+    const unsubOpen = subscribeImageViewerOpenEvent((nextPath) => {
+      if (!active) return;
+      setLoadingPath(false);
+      void loadForPath(nextPath);
+    });
+    const unsubReset = subscribeImageViewerResetEvent(() => {
+      if (!active) return;
+      setCurrentPath('');
+      setSiblingPaths([]);
+      setToast(null);
+    });
+
     return () => {
       active = false;
+      unsubOpen();
+      unsubReset();
     };
   }, []);
 

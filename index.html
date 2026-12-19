@@ -10,15 +10,52 @@
     <meta property="og:description" content="专为 <2MB 轻量客户端打造的极简 Markdown 编辑器，支持直接预览、源代码与双屏对照三种模式及多款极简主题风格。" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400;0,600;1,400&family=Plus+Jakarta+Sans:wght@400;600;700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&display=swap"
-      rel="stylesheet"
-    />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('marklite_theme_v2') || 'paper';
+          var darkMap = {
+            obsidian: '#111113',
+            pico8_dark: '#1d2b53',
+            arcade_crt: '#0d091f',
+            dos_blue: '#000084',
+            c64_retro: '#352879',
+            dungeon_8bit: '#18141c'
+          };
+          var lightMap = {
+            paper: '#ffffff',
+            warm: '#f8f5ee',
+            mist: '#f4f6f8',
+            pixel: '#f0ede4',
+            gameboy: '#c4d69b',
+            famicom: '#f4efe6',
+            gbc_berry: '#f7ebf2',
+            pixel_rpg: '#f3e8d2',
+            tamagotchi: '#cdd8ce'
+          };
+          var bg = darkMap[t] || lightMap[t];
+          if (bg) {
+            document.documentElement.style.backgroundColor = bg;
+            if (darkMap[t]) document.documentElement.classList.add('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
+    <style>
+      html, body, #root { height: 100%; margin: 0; }
+      .boot-shell {
+        height: 100%;
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font: 12px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+        color: rgba(120, 120, 128, 0.85);
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><div class="boot-shell">MarkLite</div></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

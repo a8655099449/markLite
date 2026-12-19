@@ -30,6 +30,7 @@ import {
 interface TauriInvokeGlobal {
   core?: {
     invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+    convertFileSrc?: (filePath: string, protocol?: string) => string;
   };
   event?: {
     listen: <T = unknown>(
@@ -2229,6 +2230,71 @@ export async function openInMainEditorNative(filePath: string): Promise<void> {
     throw new Error('仅桌面客户端支持从独立图片窗口切换至主编辑器');
   }
   await invoke('open_in_main_editor', { filePath });
+}
+
+export async function setCloseToTrayNative(enabled: boolean): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return;
+  try {
+    await invoke('set_close_to_tray', { enabled });
+  } catch {
+    // Ignore on unsupported older clients
+  }
+}
+
+export function convertFileSrcNative(filePath: string): string | null {
+  if (typeof window === 'undefined' || !filePath) return null;
+  const convert = (window as unknown as { __TAURI__?: TauriInvokeGlobal })?.__TAURI__?.core?.convertFileSrc;
+  if (typeof convert !== 'function') return null;
+  try {
+    return convert(filePath);
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeImageViewerOpenEvent(
+  onOpen: (filePath: string) => void
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const listen = (window as unknown as { __TAURI__?: TauriInvokeGlobal })?.__TAURI__?.event?.listen;
+  if (!listen) return () => {};
+  let disposed = false;
+  let unlistenFn: (() => void) | null = null;
+  listen<string>('marklite-image-viewer-open', (event) => {
+    if (typeof event.payload === 'string' && event.payload.trim()) {
+      onOpen(event.payload.trim());
+    }
+  })
+    .then((fn) => {
+      if (disposed) fn();
+      else unlistenFn = fn;
+    })
+    .catch(() => {});
+  return () => {
+    disposed = true;
+    if (unlistenFn) unlistenFn();
+  };
+}
+
+export function subscribeImageViewerResetEvent(onReset: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const listen = (window as unknown as { __TAURI__?: TauriInvokeGlobal })?.__TAURI__?.event?.listen;
+  if (!listen) return () => {};
+  let disposed = false;
+  let unlistenFn: (() => void) | null = null;
+  listen<unknown>('marklite-image-viewer-reset', () => {
+    onReset();
+  })
+    .then((fn) => {
+      if (disposed) fn();
+      else unlistenFn = fn;
+    })
+    .catch(() => {});
+  return () => {
+    disposed = true;
+    if (unlistenFn) unlistenFn();
+  };
 }
 
 export async function setImageContextMenu(enabled: boolean): Promise<boolean> {

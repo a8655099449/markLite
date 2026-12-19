@@ -37,6 +37,7 @@ import {
   type NormalizedCropRect,
 } from '../utils/imageProcessor';
 import {
+  convertFileSrcNative,
   isTauriNativeClient,
   readLocalBinaryFile,
   saveImageBytesToLocal,
@@ -116,6 +117,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
   const isSvg = mimeType === 'image/svg+xml';
 
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  const [fastAssetFailed, setFastAssetFailed] = useState<boolean>(false);
   const [previewOverrideUrl, setPreviewOverrideUrl] = useState<string | null>(null);
   const [previewPendingResult, setPreviewPendingResult] = useState<{
     bytes: Uint8Array;
@@ -205,6 +207,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
 
     setLoading(true);
     setErrorMsg(null);
+    setFastAssetFailed(false);
     setHistory([]);
     setHistoryIdx(-1);
     setHasUnsavedEdit(false);
@@ -732,8 +735,17 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
     };
   }, [cropRect.h, cropRect.w, naturalSize, rotation]);
 
+  const fastAssetUrl = useMemo(() => {
+    if (!isNative || !filePath || fastAssetFailed) return null;
+    return convertFileSrcNative(filePath);
+  }, [fastAssetFailed, filePath, isNative]);
+
   const displayedSrc =
-    previewOverrideUrl && !holdingCompare ? previewOverrideUrl : objectUrl;
+    previewOverrideUrl && !holdingCompare
+      ? previewOverrideUrl
+      : objectUrl || (historyIdx <= 0 ? fastAssetUrl : null);
+
+  const showFastStage = Boolean(!errorMsg && displayedSrc);
 
   const isOverlayEditMode = activeTool === 'crop' || activeTool === 'watermark';
 
@@ -1331,18 +1343,25 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
           backgroundSize: '18px 18px',
         }}
       >
-        {loading && <div className="text-xs text-ink-muted">正在加载图片...</div>}
+        {loading && !showFastStage && (
+          <div className="text-xs text-ink-muted">正在加载图片...</div>
+        )}
         {!loading && errorMsg && (
           <div className="max-w-md mx-auto p-5 rounded-xl border border-hairline bg-surface text-center space-y-2">
             <p className="text-sm font-medium text-ink">无法读取该图片文件</p>
             <p className="text-xs text-ink-muted leading-relaxed">{errorMsg}</p>
           </div>
         )}
-        {!loading && !errorMsg && displayedSrc && !isOverlayEditMode && (
+        {showFastStage && !isOverlayEditMode && (
           <img
-            src={displayedSrc}
+            src={displayedSrc!}
             alt={title || '图片预览'}
             draggable={false}
+            onError={() => {
+              if (!objectUrl && fastAssetUrl) {
+                setFastAssetFailed(true);
+              }
+            }}
             onLoad={(e) => {
               const img = e.currentTarget;
               const w = img.naturalWidth || img.width;

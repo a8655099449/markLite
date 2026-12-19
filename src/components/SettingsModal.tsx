@@ -15,6 +15,9 @@ import {
   X,
 } from './ThemedIcons';
 import {
+  PROSE_FONT_OPTIONS,
+} from '../constants/fonts';
+import {
   CORE_THEMES,
   EXTENDED_THEME_FILTERS,
   EXTENDED_THEMES,
@@ -30,7 +33,6 @@ import type { DesktopUpdateController } from '../hooks/useDesktopUpdate';
 import type {
   CanvasWidthMode,
   EditorSettings,
-  ProseFontMode,
   SaveMode,
   ThemeCategory,
   ThemeConfig,
@@ -677,41 +679,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 <div className="border-t border-hairline/70 pt-2">
                   {/* Prose Font */}
-                  <div className="flex items-center justify-between gap-6 py-3 border-b border-hairline/70">
+                  <div className="py-3 border-b border-hairline/70 space-y-2.5">
                     <div className="min-w-0 space-y-0.5">
                       <div className="text-xs font-medium text-ink">正文字体</div>
                       <div className="text-[11px] text-ink-muted">
-                        切换阅读视图与电子书排版的字体气质
+                        全部采用系统公用字体，零网络等待，即时切换阅读与电子书排版
                       </div>
                     </div>
                     <div
                       role="group"
                       aria-label="正文字体"
-                      className="flex items-center p-0.5 rounded-lg bg-subtle border border-hairline shrink-0"
+                      className="grid grid-cols-2 sm:grid-cols-4 gap-2"
                     >
-                      {(
-                        [
-                          { id: 'auto', label: '跟随主题' },
-                          { id: 'sans', label: '无衬线' },
-                          { id: 'serif', label: '人文衬线' },
-                        ] as ReadonlyArray<{ id: ProseFontMode; label: string }>
-                      ).map((opt) => {
+                      {PROSE_FONT_OPTIONS.map((opt) => {
                         const active = settings.proseFont === opt.id;
                         return (
                           <button
                             key={opt.id}
                             type="button"
                             aria-pressed={active}
+                            title={opt.desc}
                             onClick={() =>
                               onUpdateSettings({ proseFont: opt.id })
                             }
-                            className={`px-3 py-1 text-xs rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                            className={`text-left px-2.5 py-2 rounded-lg border transition-all cursor-pointer ${
                               active
-                                ? 'bg-surface text-ink font-semibold'
-                                : 'text-ink-muted hover:text-ink'
+                                ? 'bg-surface border-accent ring-1 ring-accent/30 text-ink shadow-xs'
+                                : 'bg-subtle/60 border-hairline text-ink-muted hover:text-ink hover:bg-surface'
                             }`}
                           >
-                            {opt.label}
+                            <div className="text-[11px] font-medium leading-tight">
+                              {opt.label}
+                            </div>
+                            <div
+                              style={{ fontFamily: opt.previewFamily }}
+                              className="mt-1 text-[12px] text-ink truncate leading-snug"
+                            >
+                              {opt.sample}
+                            </div>
                           </button>
                         );
                       })}
@@ -1528,6 +1533,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 )}
 
                 <div>
+                  {isNative && (
+                    <SettingToggleRow
+                      title="关闭窗口时最小化到系统托盘"
+                      description="隐藏到后台保持常驻，下次打开主界面或双击图片实现秒开（可在托盘右键彻底退出）"
+                      checked={settings.closeToTray !== false}
+                      onChange={(next) =>
+                        onUpdateSettings({ closeToTray: next })
+                      }
+                    />
+                  )}
+
                   <SettingToggleRow
                     title="启动时自动检查新版本"
                     description="仅在启动时最多静默检查一次（24 小时冷却，不后台轮询），避免频繁请求触发 GitHub 限流"

@@ -64,7 +64,15 @@ export type ExtendedThemeId = BuiltinExtendedThemeId | (string & {});
 
 export type ThemeId = CoreThemeId | ExtendedThemeId;
 
-export type ProseFontMode = 'auto' | 'sans' | 'serif';
+export type ProseFontMode =
+  | 'auto'
+  | 'sans'
+  | 'hei'
+  | 'serif'
+  | 'kai'
+  | 'fangsong'
+  | 'georgia'
+  | 'mono';
 
 export type CanvasWidthMode = 'narrow' | 'standard' | 'wide';
 
@@ -88,6 +96,7 @@ export interface EditorSettings {
   preferredEngine: EngineChannel;
   githubRepo: string;
   autoCheckUpdates: boolean;
+  closeToTray?: boolean;
   customImageDir: string;
   imageHostEnabled?: boolean;
   imageHostMode?: 'picgo' | 'custom';

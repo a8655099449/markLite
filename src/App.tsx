@@ -60,6 +60,10 @@ const GlobalSearchModal = lazy(() =>
   }))
 );
 import {
+  resolveProseFontClass,
+  VALID_PROSE_FONT_MODES,
+} from './constants/fonts';
+import {
   ensureThemeStylesheet,
   INITIAL_DOCUMENTS,
   MINIMALIST_THEMES,
@@ -158,6 +162,7 @@ import {
   persistImageForDocument,
   pickCustomImageDirectory,
   pickDefaultDocDirectory,
+  setCloseToTrayNative,
   pickWorkspaceMarkdownFolder,
   readBrowserWorkspaceRelativeImage,
   readLocalBinaryFile,
@@ -276,6 +281,7 @@ function getDefaultSettings(): EditorSettings {
     preferredEngine: carrier === 'compat-electron' ? 'compat' : 'lite',
     githubRepo: DEFAULT_GITHUB_REPO,
     autoCheckUpdates: false,
+    closeToTray: true,
     customImageDir: '',
     imageHostEnabled: false,
     imageHostMode: 'picgo',
@@ -298,10 +304,9 @@ function loadInitialSettings(): EditorSettings {
       const parsed = JSON.parse(raw) as Partial<EditorSettings>;
       return {
         proseFont:
-          parsed.proseFont === 'sans' ||
-          parsed.proseFont === 'serif' ||
-          parsed.proseFont === 'auto'
-            ? parsed.proseFont
+          typeof parsed.proseFont === 'string' &&
+          VALID_PROSE_FONT_MODES.has(parsed.proseFont)
+            ? (parsed.proseFont as EditorSettings['proseFont'])
             : defaults.proseFont,
         canvasWidth:
           parsed.canvasWidth === 'narrow' ||
@@ -364,6 +369,10 @@ function loadInitialSettings(): EditorSettings {
           typeof parsed.autoCheckUpdates === 'boolean'
             ? parsed.autoCheckUpdates
             : defaults.autoCheckUpdates,
+        closeToTray:
+          typeof parsed.closeToTray === 'boolean'
+            ? parsed.closeToTray
+            : defaults.closeToTray,
         customImageDir:
           typeof parsed.customImageDir === 'string'
             ? parsed.customImageDir
@@ -1224,12 +1233,15 @@ export default function App() {
   }, [activeDoc.content, activeDoc.filePath, activeDoc.id, imageRetryTick]);
 
   const effectiveProseFontClass = useMemo(() => {
-    if (settings.proseFont === 'serif') return 'font-prose-serif';
-    if (settings.proseFont === 'sans') return 'font-prose-sans';
     const currentTheme = MINIMALIST_THEMES.find((t) => t.id === theme);
-    if (currentTheme?.defaultFont === 'mono') return 'font-prose-mono';
-    return currentTheme?.defaultFont === 'serif' ? 'font-prose-serif' : 'font-prose-sans';
+    return resolveProseFontClass(settings.proseFont, currentTheme?.defaultFont);
   }, [theme, settings.proseFont]);
+
+  // Sync close-to-tray preference with native Tauri Rust backend
+  useEffect(() => {
+    if (!isTauriNativeClient()) return;
+    void setCloseToTrayNative(settings.closeToTray !== false);
+  }, [settings.closeToTray]);
 
   const updateActiveContent = useCallback(
     (nextContent: string) => {
