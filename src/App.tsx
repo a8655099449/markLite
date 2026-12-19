@@ -16,6 +16,7 @@ import {
   CommandPaletteModal,
   type PaletteCommandItem,
 } from './components/CommandPaletteModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import {
   DirectPreview,
   type DirectPreviewHandle,
@@ -181,6 +182,7 @@ import {
   formatMarkdownDocument,
   summarizeFormatStats,
 } from './utils/markdownFormat';
+import { parseCrossFormatWikiLink } from './utils/crossFormatLink';
 import { isWebCompatibilityMode, safeLocalStorage } from './utils/safeStorage';
 import { exportWeChatHtml } from './utils/wechatExport';
 import { extractPdfContent, setPdfRuntimeRepoHint } from './utils/pdfReader';
@@ -541,7 +543,22 @@ export default function App() {
   const [activeEpubOutlineId, setActiveEpubOutlineId] = useState<string | null>(null);
   const [virtualNotesCache, setVirtualNotesCache] = useState<ScannableNoteSource[]>([]);
   const [statsPopoverOpen, setStatsPopoverOpen] = useState<boolean>(false);
-  const [secondaryDocId, setSecondaryDocId] = useState<string | null>(null);
+  const [secondaryDocId, setSecondaryDocId] = useState<string | null>(() => {
+    try {
+      return safeLocalStorage.getItem('marklite:secondaryDocId') || null;
+    } catch {
+      return null;
+    }
+  });
+  const [secondarySplitWidth, setSecondarySplitWidth] = useState<number>(() => {
+    try {
+      const n = Number(safeLocalStorage.getItem('marklite:secondarySplitWidth'));
+      return Number.isFinite(n) && n >= 25 && n <= 72 ? n : 46;
+    } catch {
+      return 46;
+    }
+  });
+  const [isResizingSecondary, setIsResizingSecondary] = useState(false);
 
   useEffect(() => {
     setPdfRuntimeRepoHint(settings.githubRepo);
@@ -3010,31 +3027,60 @@ export default function App() {
 
   const handleOpenRelativeDoc = useCallback(
     async (href: string) => {
-      // Wiki-style internal link [[Target]]
+      // Wiki-style internal link [[Target]] or cross-format [[file.pdf#p5]] / [[sheet.xlsx#Sheet1!B4]]
       if (href.startsWith('#wikilink:')) {
-        const target = decodeURIComponent(href.slice('#wikilink:'.length)).trim();
-        if (!target) return;
+        const rawTarget = decodeURIComponent(href.slice('#wikilink:'.length)).trim();
+        if (!rawTarget) return;
+        const parsedLink = parseCrossFormatWikiLink(rawTarget);
+        const target = parsedLink?.targetName || rawTarget;
         const targetLower = target.toLowerCase();
+        const targetStemLower = stripDocExtension(target).toLowerCase();
         const openMatch = documents.find((d) => {
           const tLower = (d.title || '').trim().toLowerCase();
-          const stemLower = d.filePath
-            ? stripDocExtension(d.filePath.split(/[\\/]/).pop() || '').toLowerCase()
+          const baseNameLower = d.filePath
+            ? (d.filePath.split(/[\\/]/).pop() || '').toLowerCase()
             : '';
-          return tLower === targetLower || stemLower === targetLower;
+          const stemLower = baseNameLower ? stripDocExtension(baseNameLower).toLowerCase() : '';
+          return (
+            tLower === targetLower ||
+            tLower === targetStemLower ||
+            baseNameLower === targetLower ||
+            stemLower === targetLower ||
+            stemLower === targetStemLower
+          );
         });
         if (openMatch) {
-          setActiveDocId(openMatch.id);
+          const isCrossFormatTarget =
+            parsedLink &&
+            parsedLink.docKind !== 'markdown' &&
+            openMatch.id !== activeDoc.id;
+          if (isCrossFormatTarget) {
+            setSecondaryDocId(openMatch.id);
+            const anchorHint =
+              parsedLink.anchorType === 'pdf-page' && parsedLink.pdfPage
+                ? `（第 ${parsedLink.pdfPage} 页）`
+                : parsedLink.anchorType === 'sheet-cell' && parsedLink.cellRef
+                  ? `（${parsedLink.sheetName ? `${parsedLink.sheetName}!` : ''}${parsedLink.cellRef}）`
+                  : parsedLink.anchorType === 'epub-chapter' && parsedLink.epubChapter
+                    ? `（第 ${parsedLink.epubChapter} 章）`
+                    : '';
+            showToast(`已在对照分栏打开「${openMatch.title || target}」${anchorHint}`);
+          } else {
+            setActiveDocId(openMatch.id);
+          }
           return;
         }
 
-        // Search across mounted workspace folders for matching file stem
+        // Search across mounted workspace folders for matching file name or stem
         const findEntry = (list: WorkspaceTreeEntry[]): WorkspaceTreeEntry | null => {
           for (const item of list) {
             if (item.isDir && item.children) {
               const found = findEntry(item.children);
               if (found) return found;
             } else if (!item.isDir) {
-              if (stripDocExtension(item.name).toLowerCase() === targetLower) {
+              const nLower = item.name.toLowerCase();
+              const sLower = stripDocExtension(item.name).toLowerCase();
+              if (nLower === targetLower || sLower === targetLower || sLower === targetStemLower) {
                 return item;
               }
             }
@@ -3049,18 +3095,22 @@ export default function App() {
           }
         }
 
-        // Create a fresh linked draft with the wiki target title
-        const newDoc: MarkdownDocument = {
-          id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          title: target,
-          docKind: 'markdown',
-          content: `# ${target}\n\n`,
-          updatedAt: Date.now(),
-          isDirty: true,
-        };
-        setDocuments((prev) => [newDoc, ...prev]);
-        setActiveDocId(newDoc.id);
-        showToast(`已新建双链文档「${target}」`);
+        // Create a fresh linked draft with the wiki target title (Markdown only)
+        if (!parsedLink || parsedLink.docKind === 'markdown') {
+          const newDoc: MarkdownDocument = {
+            id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            title: target,
+            docKind: 'markdown',
+            content: `# ${target}\n\n`,
+            updatedAt: Date.now(),
+            isDirty: true,
+          };
+          setDocuments((prev) => [newDoc, ...prev]);
+          setActiveDocId(newDoc.id);
+          showToast(`已新建双链文档「${target}」`);
+        } else {
+          showToast(`未找到引用文件「${target}」，请先在侧栏打开对应文件`);
+        }
         return;
       }
 
@@ -3585,6 +3635,57 @@ export default function App() {
     },
     [documents]
   );
+
+  const handleCloseRightDocs = useCallback(
+    (fromId: string) => {
+      const idx = documents.findIndex((d) => d.id === fromId);
+      if (idx === -1 || idx >= documents.length - 1) return;
+      const rightDocs = documents.slice(idx + 1);
+      const cleanIds = new Set(rightDocs.filter((d) => !d.isDirty).map((d) => d.id));
+      for (const d of rightDocs) {
+        if (cleanIds.has(d.id)) {
+          pushClosedDoc(d);
+          releaseBrowserFileHandle(d.id);
+        }
+      }
+      if (cleanIds.size > 0) {
+        setDocuments((prev) => prev.filter((d) => !cleanIds.has(d.id)));
+      }
+      if (cleanIds.has(activeDocId)) {
+        setActiveDocId(fromId);
+      }
+      const firstDirty = rightDocs.find((d) => d.isDirty);
+      if (firstDirty) {
+        setPendingCloseDocId(firstDirty.id);
+      }
+    },
+    [activeDocId, documents]
+  );
+
+  // Persist secondary split pairing & width
+  useEffect(() => {
+    if (secondaryDocId) {
+      safeLocalStorage.setItem('marklite:secondaryDocId', secondaryDocId);
+    } else {
+      safeLocalStorage.removeItem('marklite:secondaryDocId');
+    }
+  }, [secondaryDocId]);
+
+  useEffect(() => {
+    safeLocalStorage.setItem('marklite:secondarySplitWidth', String(Math.round(secondarySplitWidth)));
+  }, [secondarySplitWidth]);
+
+  // Warn before accidentally closing/refreshing tab with unsaved changes
+  useEffect(() => {
+    const hasDirty = documents.some((d) => Boolean(d.isDirty));
+    if (!hasDirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [documents]);
 
   // Global keyboard shortcuts & global clipboard image paste
   useEffect(() => {
@@ -4381,6 +4482,7 @@ export default function App() {
             onCreateSheetDoc={handleCreateSheetDoc}
             onCloseDoc={requestCloseDoc}
             onCloseOtherDocs={handleCloseOtherDocs}
+            onCloseRightDocs={handleCloseRightDocs}
             onTogglePinDoc={handleTogglePinDoc}
             onRenameDoc={(id, nextTitle) => {
               void handleRenameDoc(id, nextTitle);
@@ -4664,6 +4766,14 @@ export default function App() {
               }}
             />
 
+            <ErrorBoundary
+              scopeLabel={activeDoc.title || '当前文档'}
+              resetKey={activeDoc.id}
+              fallbackActionLabel={activeDocKind === 'markdown' ? '切换到源码模式' : undefined}
+              onFallbackAction={
+                activeDocKind === 'markdown' ? () => handleSwitchMode('source') : undefined
+              }
+            >
             {activeDocKind === 'docx' && (
               <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
                 <Suspense
@@ -5094,6 +5204,7 @@ export default function App() {
                 </div>
               </div>
             )}
+            </ErrorBoundary>
 
             {/* Quiet Status Toast */}
             {statusMessage && (
@@ -5204,19 +5315,66 @@ export default function App() {
                 : null;
             if (!secondaryDoc) return null;
             return (
-              <Suspense
-                fallback={
-                  <div className="no-print flex-1 min-w-[280px] border-l border-hairline bg-canvas flex items-center justify-center text-xs text-ink-muted">
-                    正在加载对照分栏...
-                  </div>
-                }
-              >
-                <SecondarySplitPane
-                  documents={documents}
-                  primaryDocId={activeDoc.id}
-                  secondaryDoc={secondaryDoc}
-                  proseFontClass={effectiveProseFontClass}
-                  onSelectSecondaryDoc={(nextId) => setSecondaryDocId(nextId)}
+              <>
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="拖动调整对照分栏宽度"
+                  title="拖动调整宽度，双击还原 50/50"
+                  onDoubleClick={() => setSecondarySplitWidth(50)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    setIsResizingSecondary(true);
+                    const startX = e.clientX;
+                    const startPct = secondarySplitWidth;
+                    const container = e.currentTarget.parentElement;
+                    const totalWidth = container?.getBoundingClientRect().width || window.innerWidth;
+                    const onMove = (mv: MouseEvent) => {
+                      const deltaPct = ((startX - mv.clientX) / Math.max(320, totalWidth)) * 100;
+                      const clamped = Math.max(25, Math.min(72, startPct + deltaPct));
+                      setSecondarySplitWidth(clamped);
+                    };
+                    const onUp = () => {
+                      setIsResizingSecondary(false);
+                      window.removeEventListener('mousemove', onMove);
+                      window.removeEventListener('mouseup', onUp);
+                    };
+                    window.addEventListener('mousemove', onMove);
+                    window.addEventListener('mouseup', onUp);
+                  }}
+                  className={`no-print w-1 shrink-0 cursor-col-resize transition-colors ${
+                    isResizingSecondary
+                      ? 'bg-accent/60'
+                      : 'bg-transparent hover:bg-accent/35'
+                  }`}
+                />
+                <ErrorBoundary
+                  scopeLabel="对照分栏"
+                  resetKey={secondaryDoc.id}
+                  fallbackActionLabel="关闭分栏"
+                  onFallbackAction={() => setSecondaryDocId(null)}
+                >
+                  <Suspense
+                    fallback={
+                      <div
+                        style={{ width: `${secondarySplitWidth}%`, flex: '0 0 auto' }}
+                        className="no-print min-w-[260px] border-l border-hairline bg-canvas flex items-center justify-center text-xs text-ink-muted"
+                      >
+                        正在加载对照分栏...
+                      </div>
+                    }
+                  >
+                    <SecondarySplitPane
+                      documents={documents}
+                      primaryDocId={activeDoc.id}
+                      secondaryDoc={secondaryDoc}
+                      proseFontClass={effectiveProseFontClass}
+                      widthPercent={secondarySplitWidth}
+                      imageAssets={imageAssets}
+                      onOpenRelativeDoc={(href) => {
+                        void handleOpenRelativeDoc(href);
+                      }}
+                      onSelectSecondaryDoc={(nextId) => setSecondaryDocId(nextId)}
                   onSwapWithPrimary={() => {
                     const prevPrimary = activeDoc.id;
                     setActiveDocId(secondaryDoc.id);
@@ -5272,7 +5430,9 @@ export default function App() {
                   }}
                   onNotify={showToast}
                 />
-              </Suspense>
+                  </Suspense>
+                </ErrorBoundary>
+              </>
             );
           })()}
 

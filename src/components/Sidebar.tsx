@@ -1,12 +1,14 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronRight,
   Copy,
   PinOff,
   RefreshCw,
+  Search,
+  X,
 } from './ThemedIcons';
 import type { MarkdownDocument, RecentFileEntry } from '../types/editor';
-import { getDocumentKind, stripDocExtension } from '../utils/docType';
+import { detectDocKindFromName, getDocumentKind, stripDocExtension } from '../utils/docType';
 import { extractMarkdownTags } from '../utils/markdown';
 import {
   isTauriNativeClient,
@@ -455,6 +457,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [renamingTarget, setRenamingTarget] = useState<RenameTargetState | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [dragOverRootFolderId, setDragOverRootFolderId] = useState<string | null>(null);
+  const [treeFilterQuery, setTreeFilterQuery] = useState('');
+  const [treeKindFilter, setTreeKindFilter] = useState<'all' | 'doc' | 'sheet' | 'book' | 'image'>('all');
+  const deferredTreeQuery = useDeferredValue(treeFilterQuery);
 
   const folderMenuRef = useRef<HTMLDivElement>(null);
   const newFileInputRef = useRef<HTMLInputElement>(null);
@@ -466,6 +471,46 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const isNativeDesktop = isTauriNativeClient();
   const supportsFolderPicker = supportsWorkspaceFolderPicker();
+
+  const filteredWorkspaceEntriesByFolder = useMemo(() => {
+    const q = deferredTreeQuery.trim().toLowerCase();
+    const isFiltering = q.length > 0 || treeKindFilter !== 'all';
+    if (!isFiltering) return null;
+
+    const matchesKind = (fileName: string) => {
+      if (treeKindFilter === 'all') return true;
+      const k = detectDocKindFromName(fileName);
+      if (treeKindFilter === 'doc') return k === 'markdown' || k === 'docx' || k === 'pdf';
+      if (treeKindFilter === 'sheet') return k === 'sheet';
+      if (treeKindFilter === 'book') return k === 'epub';
+      if (treeKindFilter === 'image') return k === 'image';
+      return true;
+    };
+
+    const filterNodes = (nodes: WorkspaceTreeEntry[]): WorkspaceTreeEntry[] => {
+      const result: WorkspaceTreeEntry[] = [];
+      for (const node of nodes) {
+        if (node.isDir) {
+          const children = node.children ? filterNodes(node.children) : [];
+          if (children.length > 0) {
+            result.push({ ...node, children });
+          }
+        } else {
+          const nameOk = !q || node.name.toLowerCase().includes(q) || node.relativePath.toLowerCase().includes(q);
+          if (nameOk && matchesKind(node.name)) {
+            result.push(node);
+          }
+        }
+      }
+      return result;
+    };
+
+    const map: Record<string, WorkspaceTreeEntry[]> = {};
+    for (const folder of workspaceFolders) {
+      map[folder.id] = filterNodes(folder.entries);
+    }
+    return map;
+  }, [deferredTreeQuery, treeKindFilter, workspaceFolders]);
 
   const normActiveFilePath = useMemo(
     () => activeDocFilePath?.replace(/\\/g, '/').toLowerCase(),
@@ -768,6 +813,64 @@ export const Sidebar: React.FC<SidebarProps> = ({
               )}
             </div>
 
+            {workspaceFolders.length > 0 && (
+              <div className="px-1.5 space-y-1.5 pb-1">
+                <div className="relative flex items-center">
+                  <Search
+                    className="w-3 h-3 text-ink-muted absolute left-2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="text"
+                    value={treeFilterQuery}
+                    onChange={(e) => setTreeFilterQuery(e.target.value)}
+                    placeholder="筛选文件名..."
+                    aria-label="筛选工作区文件"
+                    className="w-full h-6 pl-6 pr-6 rounded-md border border-hairline bg-canvas text-[11px] text-ink placeholder:text-ink-muted/65 focus:outline-none focus:border-accent"
+                  />
+                  {treeFilterQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setTreeFilterQuery('')}
+                      aria-label="清空文件筛选"
+                      className="absolute right-1 p-0.5 rounded text-ink-muted hover:text-ink cursor-pointer"
+                    >
+                      <X className="w-3 h-3" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+                <div
+                  role="group"
+                  aria-label="文件类型筛选"
+                  className="flex items-center gap-0.5 p-0.5 rounded-md bg-subtle border border-hairline"
+                >
+                  {(
+                    [
+                      { id: 'all', label: '全部' },
+                      { id: 'doc', label: '文档' },
+                      { id: 'sheet', label: '表格' },
+                      { id: 'book', label: '书' },
+                      { id: 'image', label: '图' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={treeKindFilter === opt.id}
+                      onClick={() => setTreeKindFilter(opt.id)}
+                      className={`flex-1 py-0.5 rounded text-[10px] transition-colors cursor-pointer whitespace-nowrap ${
+                        treeKindFilter === opt.id
+                          ? 'bg-surface text-ink font-semibold'
+                          : 'text-ink-muted hover:text-ink'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="space-y-1">
               {workspaceFolders.length === 0 && supportsFolderPicker && (
                 <button
@@ -929,14 +1032,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               } as unknown as React.HTMLAttributes<HTMLDivElement>)
                             : {})}
                         >
-                          {folder.entries.length === 0 ? (
+                          {(filteredWorkspaceEntriesByFolder
+                            ? filteredWorkspaceEntriesByFolder[folder.id] || []
+                            : folder.entries
+                          ).length === 0 ? (
                             <p className="pl-7 pr-2 py-1 text-[11px] text-ink-muted">
-                              暂无支持文档
+                              {filteredWorkspaceEntriesByFolder
+                                ? '无匹配文件'
+                                : '暂无支持文档'}
                             </p>
                           ) : (
                             <WorkspaceTreeList
                               folderId={folder.id}
-                              entries={folder.entries}
+                              entries={
+                                filteredWorkspaceEntriesByFolder
+                                  ? filteredWorkspaceEntriesByFolder[folder.id] || []
+                                  : folder.entries
+                              }
                               normActiveFilePath={normActiveFilePath}
                               collapsedSubDirs={collapsedSubDirs}
                               visitedSubDirs={visitedSubDirs}

@@ -30,6 +30,7 @@ interface DocContextMenuProps {
   position: { x: number; y: number };
   isNativeDesktop: boolean;
   canCloseOthers?: boolean;
+  canCloseRight?: boolean;
   onClose: () => void;
   onTogglePin: () => void;
   onRename?: () => void;
@@ -46,6 +47,7 @@ interface DocContextMenuProps {
   onTrashFile?: () => void;
   onCloseTab?: () => void;
   onCloseOtherTabs?: () => void;
+  onCloseRightTabs?: () => void;
 }
 
 export const DocContextMenu: React.FC<DocContextMenuProps> = ({
@@ -53,6 +55,7 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = ({
   position,
   isNativeDesktop,
   canCloseOthers = false,
+  canCloseRight = false,
   onClose,
   onTogglePin,
   onRename,
@@ -69,6 +72,7 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = ({
   onTrashFile,
   onCloseTab,
   onCloseOtherTabs,
+  onCloseRightTabs,
 }) => {
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -341,6 +345,21 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = ({
             >
               <span className="w-3.5 h-3.5" aria-hidden="true" />
               <span>关闭其他标签</span>
+            </button>
+          )}
+
+          {canCloseRight && onCloseRightTabs && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onClose();
+                onCloseRightTabs();
+              }}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+            >
+              <span className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>关闭右侧标签</span>
             </button>
           )}
         </>

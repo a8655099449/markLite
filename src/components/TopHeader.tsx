@@ -51,6 +51,7 @@ interface TopHeaderProps {
   onCreateSheetDoc?: () => void;
   onCloseDoc: (id: string) => void;
   onCloseOtherDocs: (keepId: string) => void;
+  onCloseRightDocs?: (fromId: string) => void;
   onTogglePinDoc: (id: string) => void;
   onRenameDoc: (id: string, nextTitle: string) => void;
   onSaveDoc: (id: string) => void;
@@ -105,6 +106,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onCreateSheetDoc,
   onCloseDoc,
   onCloseOtherDocs,
+  onCloseRightDocs,
   onTogglePinDoc,
   onRenameDoc,
   onSaveDoc,
@@ -1186,6 +1188,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           position={{ x: contextMenu.x, y: contextMenu.y }}
           isNativeDesktop={isNativeDesktop}
           canCloseOthers={documents.length > 1}
+          canCloseRight={documents.findIndex((d) => d.id === contextDoc.id) < documents.length - 1}
           onClose={() => setContextMenu(null)}
           onTogglePin={() => onTogglePinDoc(contextDoc.id)}
           onRename={() => startRenameTab(contextDoc)}
@@ -1217,6 +1220,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           }
           onCloseTab={() => onCloseDoc(contextDoc.id)}
           onCloseOtherTabs={() => onCloseOtherDocs(contextDoc.id)}
+          onCloseRightTabs={
+            onCloseRightDocs ? () => onCloseRightDocs(contextDoc.id) : undefined
+          }
         />
       )}
     </>

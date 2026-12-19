@@ -4,12 +4,12 @@ import type { MarkdownDocument } from '../types/editor';
 import { getDocumentKind } from '../utils/docType';
 import {
   clearDocumentSnapshots,
-  computeSimpleLineDiff,
   deleteDocumentSnapshot,
   listDocumentSnapshots,
   recordDocumentSnapshot,
   type DocumentSnapshot,
 } from '../utils/localHistory';
+import { computeLcsLineDiff } from '../utils/diffEngine';
 
 interface HistoryModalProps {
   open: boolean;
@@ -32,6 +32,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
 }) => {
   const [snapshots, setSnapshots] = useState<DocumentSnapshot[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'diff' | 'raw'>('diff');
 
   const reload = () => {
     if (!doc) {
@@ -61,7 +62,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
 
   const diffStats = useMemo(() => {
     if (!selectedSnap || !doc) return null;
-    return computeSimpleLineDiff(selectedSnap.content, doc.content);
+    return computeLcsLineDiff(selectedSnap.content, doc.content, { contextLines: 2, maxLines: 500 });
   }, [doc, selectedSnap]);
 
   if (!open || !doc) return null;
@@ -194,13 +195,36 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
             {selectedSnap && diffStats ? (
               <>
                 <div className="px-4 py-2.5 border-b border-hairline bg-surface/60 flex items-center justify-between gap-2 shrink-0">
-                  <div className="text-xs text-ink-secondary flex items-center gap-2">
-                    <span>相较此快照：</span>
-                    <span className="text-emerald-600 dark:text-emerald-400 font-code">
-                      +{diffStats.addedLines} 行
+                  <div className="text-xs text-ink-secondary flex items-center gap-2 min-w-0">
+                    <div className="flex items-center p-0.5 rounded-lg bg-subtle border border-hairline shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setViewMode('diff')}
+                        className={`px-2 py-0.5 rounded text-[11px] transition-colors cursor-pointer ${
+                          viewMode === 'diff'
+                            ? 'bg-surface text-ink font-semibold'
+                            : 'text-ink-muted hover:text-ink'
+                        }`}
+                      >
+                        差异对比
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setViewMode('raw')}
+                        className={`px-2 py-0.5 rounded text-[11px] transition-colors cursor-pointer ${
+                          viewMode === 'raw'
+                            ? 'bg-surface text-ink font-semibold'
+                            : 'text-ink-muted hover:text-ink'
+                        }`}
+                      >
+                        快照原文
+                      </button>
+                    </div>
+                    <span className="text-emerald-600 dark:text-emerald-400 font-code shrink-0">
+                      +{diffStats.added}
                     </span>
-                    <span className="text-rose-600 dark:text-rose-400 font-code">
-                      -{diffStats.removedLines} 行
+                    <span className="text-rose-600 dark:text-rose-400 font-code shrink-0">
+                      -{diffStats.removed}
                     </span>
                   </div>
                   <button
@@ -217,32 +241,61 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                       onRestoreContent(doc.id, selectedSnap.content, selectedSnap.createdAt);
                       onClose();
                     }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-white text-xs font-medium hover:opacity-90 transition-opacity cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-white text-xs font-medium hover:opacity-90 transition-opacity cursor-pointer shrink-0"
                   >
                     <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>恢复到此版本</span>
                   </button>
                 </div>
 
-                <div className="flex-1 overflow-y-auto p-4 font-code text-xs leading-relaxed">
-                  {diffStats.previewLines.map((line, i) => (
-                    <div
-                      key={i}
-                      className={`px-2 py-0.5 rounded-[3px] whitespace-pre-wrap break-all ${
-                        line.type === 'add'
-                          ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                          : line.type === 'remove'
-                            ? 'bg-rose-500/10 text-rose-700 dark:text-rose-300'
-                            : 'text-ink-secondary'
-                      }`}
-                    >
-                      <span className="inline-block w-4 select-none opacity-60">
-                        {line.type === 'add' ? '+' : line.type === 'remove' ? '-' : ' '}
-                      </span>
-                      {line.text || ' '}
-                    </div>
-                  ))}
-                </div>
+                {viewMode === 'raw' ? (
+                  <pre className="flex-1 overflow-y-auto p-4 font-code text-xs leading-relaxed text-ink whitespace-pre-wrap break-all">
+                    {selectedSnap.content}
+                  </pre>
+                ) : diffStats.lines.length === 0 ? (
+                  <div className="flex-1 flex items-center justify-center text-xs text-ink-muted">
+                    此快照与当前文档内容完全一致，无行级差异。
+                  </div>
+                ) : (
+                  <div className="flex-1 overflow-y-auto p-3 font-code text-xs leading-relaxed">
+                    {diffStats.lines.map((line, i) => (
+                      <div
+                        key={i}
+                        className={`flex items-start gap-2 px-2 py-0.5 rounded-[3px] whitespace-pre-wrap break-all ${
+                          line.kind === 'add'
+                            ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                            : line.kind === 'remove'
+                              ? 'bg-rose-500/12 text-rose-700 dark:text-rose-300'
+                              : line.kind === 'hunk'
+                                ? 'bg-subtle/60 text-ink-muted justify-center my-1 select-none'
+                                : 'text-ink-secondary'
+                        }`}
+                      >
+                        {line.kind === 'hunk' ? (
+                          <span>··· 省略相同上下文 ···</span>
+                        ) : (
+                          <>
+                            <span className="w-8 shrink-0 text-right text-[10px] opacity-45 select-none tabular-nums">
+                              {line.oldLineNo ?? ''}
+                            </span>
+                            <span className="w-8 shrink-0 text-right text-[10px] opacity-45 select-none tabular-nums">
+                              {line.newLineNo ?? ''}
+                            </span>
+                            <span className="w-3 shrink-0 select-none opacity-70">
+                              {line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : ' '}
+                            </span>
+                            <span className="min-w-0 flex-1">{line.text || ' '}</span>
+                          </>
+                        )}
+                      </div>
+                    ))}
+                    {diffStats.truncated && (
+                      <div className="mt-2 text-center text-[11px] text-ink-muted">
+                        差异行数过多，已截断显示前部分改动。
+                      </div>
+                    )}
+                  </div>
+                )}
               </>
             ) : (
               <div className="flex-1 flex items-center justify-center text-xs text-ink-muted">

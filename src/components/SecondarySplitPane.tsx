@@ -1,8 +1,9 @@
-import React, { Suspense, lazy } from 'react';
-import { RefreshCw, X } from './ThemedIcons';
+import React, { Suspense, lazy, useState } from 'react';
+import { Code2, Eye, Plus, RefreshCw, X } from './ThemedIcons';
 import type { MarkdownDocument } from '../types/editor';
 import { getDocumentKind } from '../utils/docType';
 import { FileTypeIcon } from './FileTypeIcon';
+import { DirectPreview } from './DirectPreview';
 
 const LazyWordEditor = lazy(() => import('./WordEditor'));
 const LazyPdfViewer = lazy(() => import('./PdfViewer'));
@@ -15,6 +16,8 @@ interface SecondarySplitPaneProps {
   primaryDocId: string;
   secondaryDoc: MarkdownDocument;
   proseFontClass: string;
+  widthPercent?: number;
+  imageAssets?: Record<string, string>;
   onSelectSecondaryDoc: (docId: string) => void;
   onSwapWithPrimary: () => void;
   onClose: () => void;
@@ -24,6 +27,7 @@ interface SecondarySplitPaneProps {
   onConvertToMarkdown: (markdown: string, suggestedTitle: string) => void;
   onConvertToWord: (wordHtml: string, suggestedTitle: string) => void;
   onInsertExcerptToNote: (markdownExcerpt: string) => void;
+  onOpenRelativeDoc?: (href: string) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -38,6 +42,8 @@ export const SecondarySplitPane: React.FC<SecondarySplitPaneProps> = ({
   primaryDocId,
   secondaryDoc,
   proseFontClass,
+  widthPercent,
+  imageAssets = {},
   onSelectSecondaryDoc,
   onSwapWithPrimary,
   onClose,
@@ -47,14 +53,22 @@ export const SecondarySplitPane: React.FC<SecondarySplitPaneProps> = ({
   onConvertToMarkdown,
   onConvertToWord,
   onInsertExcerptToNote,
+  onOpenRelativeDoc,
   onNotify,
 }) => {
   const kind = getDocumentKind(secondaryDoc);
+  const [mdViewMode, setMdViewMode] = useState<'preview' | 'edit'>('preview');
+
+  const widthStyle: React.CSSProperties =
+    typeof widthPercent === 'number'
+      ? { width: `${widthPercent}%`, flex: '0 0 auto' }
+      : { flex: '1 1 50%' };
 
   return (
     <section
       aria-label={`对照分栏：${secondaryDoc.title || '无标题'}`}
-      className="no-print flex-1 min-w-[280px] min-h-0 flex flex-col border-l border-hairline bg-canvas"
+      style={widthStyle}
+      className="no-print min-w-[260px] max-w-[75%] min-h-0 flex flex-col border-l border-hairline bg-canvas"
     >
       {/* Compact Dual-Doc Control Header */}
       <div className="h-9 px-3 border-b border-hairline bg-surface flex items-center justify-between gap-2 shrink-0">
@@ -68,7 +82,7 @@ export const SecondarySplitPane: React.FC<SecondarySplitPaneProps> = ({
             aria-label="选择对照分栏文档"
             value={secondaryDoc.id}
             onChange={(e) => onSelectSecondaryDoc(e.target.value)}
-            className="h-6 max-w-[220px] min-w-0 flex-1 px-1.5 rounded border border-hairline bg-canvas text-xs text-ink font-medium focus:outline-none focus:border-accent cursor-pointer truncate"
+            className="h-6 max-w-[200px] min-w-0 flex-1 px-1.5 rounded border border-hairline bg-canvas text-xs text-ink font-medium focus:outline-none focus:border-accent cursor-pointer truncate"
           >
             {documents.map((d) => (
               <option key={d.id} value={d.id}>
@@ -77,12 +91,63 @@ export const SecondarySplitPane: React.FC<SecondarySplitPaneProps> = ({
               </option>
             ))}
           </select>
-          <span className="text-[10px] px-1.5 py-0.5 rounded bg-subtle text-ink-muted whitespace-nowrap shrink-0">
+          <span className="hidden sm:inline-block text-[10px] px-1.5 py-0.5 rounded bg-subtle text-ink-muted whitespace-nowrap shrink-0">
             对照分栏
           </span>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {kind === 'markdown' && (
+            <div
+              role="group"
+              aria-label="对照分栏显示模式"
+              className="flex items-center p-0.5 rounded bg-subtle border border-hairline"
+            >
+              <button
+                type="button"
+                aria-pressed={mdViewMode === 'preview'}
+                onClick={() => setMdViewMode('preview')}
+                title="预览模式"
+                className={`h-5 px-1.5 rounded inline-flex items-center justify-center transition-colors cursor-pointer ${
+                  mdViewMode === 'preview'
+                    ? 'bg-surface text-ink'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                <Eye className="w-3 h-3" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                aria-pressed={mdViewMode === 'edit'}
+                onClick={() => setMdViewMode('edit')}
+                title="编辑源码"
+                className={`h-5 px-1.5 rounded inline-flex items-center justify-center transition-colors cursor-pointer ${
+                  mdViewMode === 'edit'
+                    ? 'bg-surface text-ink'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                <Code2 className="w-3 h-3" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+          {kind === 'image' && (
+            <button
+              type="button"
+              onClick={() => {
+                const refTarget = secondaryDoc.filePath || secondaryDoc.title || 'image';
+                onInsertExcerptToNote(`![${secondaryDoc.title || '图片'}](${refTarget})`);
+                onNotify('已插入图片引用到主文档');
+              }}
+              title="将图片引用插入左侧主文档"
+              className="h-6 px-2 rounded bg-subtle hover:bg-hover text-[11px] text-ink inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-3 h-3" aria-hidden="true" />
+              <span>插图</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onSwapWithPrimary}
@@ -106,17 +171,34 @@ export const SecondarySplitPane: React.FC<SecondarySplitPaneProps> = ({
 
       {/* Document Body */}
       <div className="flex-1 min-w-0 min-h-0 flex">
-        {kind === 'markdown' && (
-          <textarea
-            aria-label={`对照分栏编辑 ${secondaryDoc.title || '无标题'}`}
-            value={secondaryDoc.content}
-            onChange={(e) =>
-              onUpdateSecondaryContent(secondaryDoc.id, e.target.value)
-            }
-            placeholder="在此对照记录笔记，支持任意类型文档左右同屏对照..."
-            className={`flex-1 w-full h-full resize-none bg-canvas text-ink p-6 text-sm leading-relaxed focus:outline-none ${proseFontClass}`}
-          />
-        )}
+        {kind === 'markdown' &&
+          (mdViewMode === 'preview' ? (
+            <div className="flex-1 min-w-0 overflow-y-auto px-6 py-5 bg-canvas">
+              <DirectPreview
+                markdown={secondaryDoc.content}
+                onChange={(next) =>
+                  onUpdateSecondaryContent(secondaryDoc.id, next)
+                }
+                onOpenRelativeDoc={onOpenRelativeDoc}
+                interactive={!secondaryDoc.readOnly}
+                proseFontClass={proseFontClass}
+                canvasWidth="wide"
+                isSplitPane
+                imageAssets={imageAssets}
+                docFilePath={secondaryDoc.filePath}
+              />
+            </div>
+          ) : (
+            <textarea
+              aria-label={`对照分栏编辑 ${secondaryDoc.title || '无标题'}`}
+              value={secondaryDoc.content}
+              onChange={(e) =>
+                onUpdateSecondaryContent(secondaryDoc.id, e.target.value)
+              }
+              placeholder="在此对照记录笔记，支持任意类型文档左右同屏对照..."
+              className={`flex-1 w-full h-full resize-none bg-canvas text-ink p-6 text-sm leading-relaxed focus:outline-none ${proseFontClass}`}
+            />
+          ))}
 
         {kind === 'docx' && (
           <Suspense fallback={<PaneFallback />}>

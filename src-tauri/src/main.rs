@@ -3,6 +3,7 @@
 
 use serde::Serialize;
 use std::fs;
+use std::io::Read;
 #[cfg(windows)]
 use std::io::{BufRead, BufReader};
 #[cfg(not(windows))]
@@ -68,8 +69,28 @@ fn clean_display_path(path: &Path) -> String {
         .unwrap_or(raw)
 }
 
-fn scan_workspace_dir(dir: &Path, prefix: &str, depth: usize) -> Vec<WorkspaceTreeItem> {
-    if depth > 4 {
+const MAX_WORKSPACE_DEPTH: usize = 8;
+const MAX_WORKSPACE_FILES: usize = 8000;
+const MAX_TEXT_STREAM_BYTES: u64 = 2 * 1024 * 1024;
+
+fn read_bytes_for_doc(path: &Path) -> std::io::Result<Vec<u8>> {
+    let doc_kind = infer_doc_kind_from_path(path);
+    if matches!(doc_kind, "docx" | "pdf" | "image" | "epub" | "sheet" | "zip") {
+        return fs::read(path);
+    }
+    let file = fs::File::open(path)?;
+    let mut buf = Vec::new();
+    file.take(MAX_TEXT_STREAM_BYTES + 1).read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
+fn scan_workspace_dir(
+    dir: &Path,
+    prefix: &str,
+    depth: usize,
+    file_count: &mut usize,
+) -> Vec<WorkspaceTreeItem> {
+    if depth > MAX_WORKSPACE_DEPTH || *file_count >= MAX_WORKSPACE_FILES {
         return Vec::new();
     }
     let Ok(read_dir) = fs::read_dir(dir) else {
@@ -79,6 +100,9 @@ fn scan_workspace_dir(dir: &Path, prefix: &str, depth: usize) -> Vec<WorkspaceTr
     let mut files: Vec<WorkspaceTreeItem> = Vec::new();
 
     for entry in read_dir.flatten() {
+        if *file_count >= MAX_WORKSPACE_FILES {
+            break;
+        }
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
@@ -96,7 +120,7 @@ fn scan_workspace_dir(dir: &Path, prefix: &str, depth: usize) -> Vec<WorkspaceTr
             ) {
                 continue;
             }
-            let children = scan_workspace_dir(&path, &rel, depth + 1);
+            let children = scan_workspace_dir(&path, &rel, depth + 1, file_count);
             if !children.is_empty() || depth <= 2 {
                 dirs.push(WorkspaceTreeItem {
                     name,
@@ -107,6 +131,7 @@ fn scan_workspace_dir(dir: &Path, prefix: &str, depth: usize) -> Vec<WorkspaceTr
                 });
             }
         } else if is_supported_markdown_path(&path) {
+            *file_count += 1;
             files.push(WorkspaceTreeItem {
                 name,
                 relative_path: rel,
@@ -241,7 +266,7 @@ fn read_markdown_payload(path: &Path) -> Option<LocalFilePayload> {
     let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     // Strip Windows UNC verbatim prefix `\\?\` for clean display paths
     let display_path = clean_display_path(&canonical);
-    let bytes = fs::read(&canonical).ok()?;
+    let bytes = read_bytes_for_doc(&canonical).ok()?;
     Some(build_local_file_payload(display_path, &canonical, bytes))
 }
 
@@ -461,7 +486,7 @@ async fn pick_open_markdown_file(
             return Ok(None);
         };
         let path = picked.into_path().map_err(|e| e.to_string())?;
-        let bytes = fs::read(&path).map_err(|e| format!("读取文件失败: {e}"))?;
+        let bytes = read_bytes_for_doc(&path).map_err(|e| format!("读取文件失败: {e}"))?;
         let display_path = clean_display_path(&path);
         Ok(Some(build_local_file_payload(display_path, &path, bytes)))
     })
@@ -775,7 +800,8 @@ async fn pick_workspace_markdown_dir(
             .filter(|s| !s.is_empty())
             .unwrap_or("工作区")
             .to_string();
-        let entries = scan_workspace_dir(&path, "", 0);
+        let mut file_count = 0usize;
+        let entries = scan_workspace_dir(&path, "", 0, &mut file_count);
         let root_path = clean_display_path(&path);
         Ok(Some(WorkspaceDirResult {
             folder_name,
@@ -799,7 +825,8 @@ fn refresh_workspace_markdown_dir(dir_path: String) -> Result<WorkspaceDirResult
         .filter(|s| !s.is_empty())
         .unwrap_or("工作区")
         .to_string();
-    let entries = scan_workspace_dir(&path, "", 0);
+    let mut file_count = 0usize;
+    let entries = scan_workspace_dir(&path, "", 0, &mut file_count);
     Ok(WorkspaceDirResult {
         folder_name,
         root_path: clean_display_path(&path),
@@ -814,7 +841,7 @@ fn accumulate_dir_fingerprint(
     total_bytes: &mut u64,
     max_mtime_ms: &mut u128,
 ) {
-    if depth > 4 || *file_count > 5000 {
+    if depth > MAX_WORKSPACE_DEPTH || *file_count > MAX_WORKSPACE_FILES as u64 {
         return;
     }
     let Ok(read_dir) = fs::read_dir(dir) else {
