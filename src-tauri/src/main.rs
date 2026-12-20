@@ -78,7 +78,7 @@ const MAX_TEXT_STREAM_BYTES: u64 = 2 * 1024 * 1024;
 
 fn read_bytes_for_doc(path: &Path) -> std::io::Result<Vec<u8>> {
     let doc_kind = infer_doc_kind_from_path(path);
-    if matches!(doc_kind, "docx" | "pdf" | "image" | "epub" | "sheet" | "zip") {
+    if matches!(doc_kind, "docx" | "pdf" | "image" | "epub" | "app" | "sheet" | "zip") {
         return fs::read(path);
     }
     let file = fs::File::open(path)?;
@@ -470,6 +470,8 @@ fn is_supported_markdown_path(path: &Path) -> bool {
                 | "csv"
                 | "tsv"
                 | "epub"
+                | "ipa"
+                | "apk"
                 | "pdf"
                 | "png"
                 | "jpg"
@@ -494,6 +496,7 @@ fn infer_doc_kind_from_path(path: &Path) -> &'static str {
         Some("docx") => "docx",
         Some("xlsx" | "csv" | "tsv") => "sheet",
         Some("epub") => "epub",
+        Some("ipa" | "apk") => "app",
         Some("pdf") => "pdf",
         Some("zip") => "zip",
         Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ico" | "avif") => "image",
@@ -508,7 +511,7 @@ fn build_local_file_payload(display_path: String, path: &Path, bytes: Vec<u8>) -
         .and_then(|s| s.to_str())
         .unwrap_or("无标题")
         .to_string();
-    if matches!(doc_kind, "docx" | "pdf" | "image" | "epub" | "sheet" | "zip") {
+    if matches!(doc_kind, "docx" | "pdf" | "image" | "epub" | "app" | "sheet" | "zip") {
         return LocalFilePayload {
             path: display_path,
             name,
@@ -763,19 +766,20 @@ async fn pick_open_markdown_file(
         let mut builder = app
             .dialog()
             .file()
-            .set_title("打开文件（Markdown / Word / 表格 / EPUB / PDF / 配置与日志 / 图片）")
+            .set_title("打开文件（Markdown / Word / 表格 / EPUB / IPA / APK / PDF / 配置与日志 / 图片）")
             .add_filter(
                 "全部支持文件",
                 &[
                     "md", "markdown", "txt", "json", "yaml", "yml", "toml", "ini", "log",
-                    "docx", "xlsx", "csv", "tsv", "epub", "pdf", "zip", "png", "jpg", "jpeg",
-                    "webp", "gif", "bmp", "svg", "ico", "avif",
+                    "docx", "xlsx", "csv", "tsv", "epub", "ipa", "apk", "pdf", "zip", "png",
+                    "jpg", "jpeg", "webp", "gif", "bmp", "svg", "ico", "avif",
                 ],
             )
             .add_filter(
                 "Markdown 与配置文本",
                 &["md", "markdown", "txt", "json", "yaml", "yml", "toml", "ini", "log"],
             )
+            .add_filter("移动安装包 (.ipa / .apk)", &["ipa", "apk"])
             .add_filter("轻量表格 (.xlsx / .csv / .tsv)", &["xlsx", "csv", "tsv"])
             .add_filter("EPUB 电子书 (.epub)", &["epub"])
             .add_filter("Word 文档 (.docx)", &["docx"])
@@ -2384,8 +2388,8 @@ fn rename_local_file(old_path: String, new_name: String) -> Result<LocalFilePayl
     let lower = clean_name.to_ascii_lowercase();
     let has_supported_ext = [
         ".md", ".markdown", ".txt", ".json", ".yaml", ".yml", ".toml", ".ini", ".log",
-        ".docx", ".xlsx", ".csv", ".tsv", ".epub", ".pdf", ".png", ".jpg", ".jpeg",
-        ".webp", ".gif", ".bmp", ".svg", ".ico", ".avif",
+        ".docx", ".xlsx", ".csv", ".tsv", ".epub", ".ipa", ".apk", ".pdf", ".png", ".jpg",
+        ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".ico", ".avif",
     ]
     .iter()
     .any(|ext| lower.ends_with(ext));

@@ -19,7 +19,7 @@ export interface StyledFileColors {
  * without heavy opaque solid blocks.
  */
 const LIGHT_KIND_COLORS: Record<
-  'markdown' | 'docx' | 'sheet' | 'epub' | 'pdf' | 'image' | 'config',
+  'markdown' | 'docx' | 'sheet' | 'epub' | 'pdf' | 'image' | 'config' | 'app',
   { base: string; fold: string; glyph: string }
 > = {
   markdown: { base: '#0284c7', fold: '#7dd3fc', glyph: '#0369a1' },
@@ -29,10 +29,11 @@ const LIGHT_KIND_COLORS: Record<
   pdf: { base: '#dc2626', fold: '#fca5a5', glyph: '#b91c1c' },
   image: { base: '#0d9488', fold: '#5eead4', glyph: '#0f766e' },
   config: { base: '#6366f1', fold: '#c7d2fe', glyph: '#4f46e5' },
+  app: { base: '#7c3aed', fold: '#c4b5fd', glyph: '#6d28d9' },
 };
 
 const DARK_KIND_COLORS: Record<
-  'markdown' | 'docx' | 'sheet' | 'epub' | 'pdf' | 'image' | 'config',
+  'markdown' | 'docx' | 'sheet' | 'epub' | 'pdf' | 'image' | 'config' | 'app',
   { base: string; fold: string; glyph: string }
 > = {
   markdown: { base: '#38bdf8', fold: '#0ea5e9', glyph: '#7dd3fc' },
@@ -42,6 +43,7 @@ const DARK_KIND_COLORS: Record<
   pdf: { base: '#f87171', fold: '#ef4444', glyph: '#fca5a5' },
   image: { base: '#2dd4bf', fold: '#14b8a6', glyph: '#5eead4' },
   config: { base: '#a5b4fc', fold: '#818cf8', glyph: '#c7d2fe' },
+  app: { base: '#a78bfa', fold: '#8b5cf6', glyph: '#c4b5fd' },
 };
 
 export type NormalizedFileIconKind = keyof typeof LIGHT_KIND_COLORS;
@@ -102,6 +104,7 @@ export function resolveStyledFileColors(
       pdf: '#fb7185',
       image: '#2dd4bf',
       config: '#c084fc',
+      app: '#e879f9',
     };
     const accent = techMap[kind];
     return {
@@ -772,6 +775,7 @@ export function normalizeFileIconKind(
   if (resolvedKind === 'docx') return 'docx';
   if (resolvedKind === 'sheet') return 'sheet';
   if (resolvedKind === 'epub') return 'epub';
+  if (resolvedKind === 'app') return 'app';
   if (resolvedKind === 'pdf') return 'pdf';
   if (resolvedKind === 'image') return 'image';
   if (isStructuredConfig) return 'config';

@@ -47,6 +47,11 @@ const WordEditor = lazy(() => import('./components/WordEditor'));
 const PdfViewer = lazy(() => import('./components/PdfViewer'));
 const ImageViewer = lazy(() => import('./components/ImageViewer'));
 const EpubViewer = lazy(() => import('./components/EpubViewer'));
+const AppPackageViewer = lazy(() =>
+  import('./components/AppPackageViewer').then((m) => ({
+    default: m.AppPackageViewer,
+  }))
+);
 const SpreadsheetViewer = lazy(() => import('./components/SpreadsheetViewer'));
 const SecondarySplitPane = lazy(() => import('./components/SecondarySplitPane'));
 import type { SettingsCategoryId } from './components/SettingsModal';
@@ -90,6 +95,7 @@ import {
   loadDocumentsSnapshotFromIdb,
   loadDocxPreservedContext,
   removeBinaryAssetsForDoc,
+  saveAppPackageBytesForDoc,
   saveDocumentsSnapshotToIdb,
   saveDocxPreservedContext,
   saveEpubBytesForDoc,
@@ -2304,6 +2310,10 @@ export default function App() {
         showToast('图片文件当前为预览模式');
         return false;
       }
+      if (kind === 'app') {
+        showToast('安装包为只读解析模式，可导出 Markdown 报告或进入源码模式查看');
+        return false;
+      }
 
       if (kind === 'sheet') {
         try {
@@ -2550,6 +2560,7 @@ export default function App() {
         let pdfBytes: Uint8Array | undefined;
         let imageBytes: Uint8Array | undefined;
         let epubBytes: Uint8Array | undefined;
+        let appBytes: Uint8Array | undefined;
 
         if (docKind === 'docx' && rawPayload.binaryBytes) {
           const parsed = parseDocxBytes(rawPayload.binaryBytes);
@@ -2564,10 +2575,16 @@ export default function App() {
         } else if (docKind === 'epub' && rawPayload.binaryBytes) {
           payload = { ...payload, content: '' };
           epubBytes = rawPayload.binaryBytes;
+        } else if (docKind === 'app' && rawPayload.binaryBytes) {
+          payload = { ...payload, content: '' };
+          appBytes = rawPayload.binaryBytes;
         }
 
         const isReadOnlyFormat =
-          docKind === 'pdf' || docKind === 'image' || docKind === 'epub';
+          docKind === 'pdf' ||
+          docKind === 'image' ||
+          docKind === 'epub' ||
+          docKind === 'app';
 
         let targetDocId: string | null = null;
         if (payload.path) {
@@ -2643,6 +2660,9 @@ export default function App() {
         }
         if (epubBytes) {
           void saveEpubBytesForDoc(targetDocId, epubBytes);
+        }
+        if (appBytes) {
+          void saveAppPackageBytesForDoc(targetDocId, appBytes);
         }
         if (pdfBytes) {
           const capturedId = targetDocId;
@@ -3095,6 +3115,7 @@ export default function App() {
         kind === 'pdf' ||
         kind === 'image' ||
         kind === 'epub' ||
+        kind === 'app' ||
         kind === 'sheet'
       ) {
         const binaryBytes = await readLocalBinaryFile(entry.filePath);
@@ -4510,7 +4531,12 @@ export default function App() {
       (f) => f.type.startsWith('image/') || detectDocKindFromName(f.name) === 'image'
     );
     if (imageFiles.length > 0) {
-      if (e.shiftKey || activeDocKind === 'pdf' || activeDocKind === 'image') {
+      if (
+        e.shiftKey ||
+        activeDocKind === 'pdf' ||
+        activeDocKind === 'image' ||
+        activeDocKind === 'app'
+      ) {
         for (const imgFile of imageFiles) {
           void handleImportFile(imgFile);
         }
@@ -4523,7 +4549,7 @@ export default function App() {
     }
 
     const docFile = files.find((f) =>
-      /\.(md|markdown|txt|docx|xlsx|csv|tsv|epub|json|ya?ml|toml|ini|log|zip|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i.test(
+      /\.(md|markdown|txt|docx|xlsx|csv|tsv|epub|ipa|apk|json|ya?ml|toml|ini|log|zip|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i.test(
         f.name
       )
     );
@@ -4570,8 +4596,8 @@ export default function App() {
       <input
         ref={browserFileInputRef}
         type="file"
-        accept=".md,.markdown,.txt,.docx,.xlsx,.csv,.tsv,.epub,.json,.yaml,.yml,.toml,.ini,.log,.zip,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.ico,.avif"
-        aria-label="打开本地文档（Markdown / Word / 表格 / EPUB / PDF / 配置 / ZIP）"
+        accept=".md,.markdown,.txt,.docx,.xlsx,.csv,.tsv,.epub,.ipa,.apk,.json,.yaml,.yml,.toml,.ini,.log,.zip,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.ico,.avif"
+        aria-label="打开本地文档（Markdown / Word / 表格 / EPUB / IPA / APK / PDF / 配置 / ZIP）"
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -5169,6 +5195,28 @@ export default function App() {
               </div>
             )}
 
+            {activeDocKind === 'app' && (
+              <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
+                <Suspense
+                  fallback={
+                    <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
+                      正在解析安装包...
+                    </div>
+                  }
+                >
+                  <AppPackageViewer
+                    docId={activeDoc.id}
+                    title={activeDoc.title}
+                    filePath={activeDoc.filePath}
+                    viewMode={mode === 'source' ? 'source' : 'preview'}
+                    onViewModeChange={(nextMode) => setMode(nextMode)}
+                    onConvertToMarkdown={handleOpenConvertedMarkdown}
+                    onNotify={showToast}
+                  />
+                </Suspense>
+              </div>
+            )}
+
             {activeDocKind === 'markdown' && (
               <div className="print-canvas flex-1 min-w-0 min-h-0 flex flex-col">
                 {(isStructuredTextFileName(activeDoc.filePath || activeDoc.title) ||
@@ -5631,7 +5679,9 @@ export default function App() {
                 ? '当前 PDF 未内嵌书签目录'
                 : activeDocKind === 'epub'
                   ? '当前 EPUB 未包含章节目录'
-                  : '当前文档暂无标题大纲'
+                  : activeDocKind === 'app'
+                    ? '安装包无文档大纲，可切换源码模式浏览清单与包内文件'
+                    : '当前文档暂无标题大纲'
             }
             showBacklinksTab={activeDocKind === 'markdown'}
             backlinks={activeBacklinks}

@@ -142,7 +142,8 @@ export function decodeOpenedFileFromBytes(
     docKind === 'docx' ||
     docKind === 'pdf' ||
     docKind === 'image' ||
-    docKind === 'epub'
+    docKind === 'epub' ||
+    docKind === 'app'
   ) {
     return {
       path: fileNameOrPath,
@@ -205,7 +206,8 @@ function normalizeTauriOpenedPayload(res: TauriLocalFilePayload): OpenedLocalFil
     res.docKind === 'pdf' ||
     res.docKind === 'image' ||
     res.docKind === 'sheet' ||
-    res.docKind === 'epub'
+    res.docKind === 'epub' ||
+    res.docKind === 'app'
       ? res.docKind
       : detectDocKindFromName(res.path);
 
@@ -515,7 +517,7 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
         types: [
           {
             description:
-              '全部支持文件（Markdown / Word / 表格 / EPUB / PDF / 配置与日志 / 图片）',
+              '全部支持文件（Markdown / Word / 表格 / EPUB / PDF / IPA / APK / 配置与日志 / 图片）',
             accept: {
               'text/markdown': ['.md', '.markdown'],
               'text/plain': ['.txt', '.json', '.yaml', '.yml', '.toml', '.ini', '.log', '.csv', '.tsv'],
@@ -524,7 +526,16 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
               'application/epub+zip': ['.epub'],
               'application/pdf': ['.pdf'],
               'application/zip': ['.zip'],
+              'application/vnd.android.package-archive': ['.apk'],
+              'application/octet-stream': ['.ipa', '.apk'],
               'image/*': ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg', '.ico', '.avif'],
+            },
+          },
+          {
+            description: '移动安装包 (.ipa / .apk)',
+            accept: {
+              'application/vnd.android.package-archive': ['.apk'],
+              'application/octet-stream': ['.ipa', '.apk'],
             },
           },
           {

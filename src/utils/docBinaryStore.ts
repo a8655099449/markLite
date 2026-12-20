@@ -82,14 +82,16 @@ export const MAX_IN_MEMORY_BINARIES_PER_KIND = 4;
 
 const memoryPdfBytes = new LruBinaryCache<Uint8Array>(MAX_IN_MEMORY_BINARIES_PER_KIND);
 const memoryEpubBytes = new LruBinaryCache<Uint8Array>(MAX_IN_MEMORY_BINARIES_PER_KIND);
+const memoryAppPackageBytes = new LruBinaryCache<Uint8Array>(2);
 const memoryImageBytes = new LruBinaryCache<StoredImageBinary>(MAX_IN_MEMORY_BINARIES_PER_KIND);
 const memoryDocxPreserved = new LruBinaryCache<DocxPreservedContext>(MAX_IN_MEMORY_BINARIES_PER_KIND);
 const memoryProgressCache = new Map<string, ReadingProgressRecord>();
 
 interface StoredRecord {
-  kind: 'pdf' | 'epub' | 'docx-preserved' | 'image' | 'docs-snapshot' | 'reading-progress';
+  kind: 'pdf' | 'epub' | 'app' | 'docx-preserved' | 'image' | 'docs-snapshot' | 'reading-progress';
   pdfBytes?: Uint8Array;
   epubBytes?: Uint8Array;
+  appBytes?: Uint8Array;
   imageBytes?: Uint8Array;
   mimeType?: string;
   preservedEntries?: Record<string, Uint8Array>;
@@ -255,9 +257,34 @@ export async function loadImageBytesForDoc(
   return null;
 }
 
+export async function saveAppPackageBytesForDoc(
+  docId: string,
+  bytes: Uint8Array
+): Promise<void> {
+  memoryAppPackageBytes.set(docId, bytes);
+  // Skip persisting massive >50MB mobile packages to IndexedDB to avoid UI stalls/quota errors
+  if (bytes.byteLength <= 50 * 1024 * 1024) {
+    await putRecord(docId, { kind: 'app', appBytes: bytes });
+  }
+}
+
+export async function loadAppPackageBytesForDoc(
+  docId: string
+): Promise<Uint8Array | null> {
+  const mem = memoryAppPackageBytes.get(docId);
+  if (mem) return mem;
+  const rec = await getRecord(docId);
+  if (rec?.kind === 'app' && rec.appBytes) {
+    memoryAppPackageBytes.set(docId, rec.appBytes);
+    return rec.appBytes;
+  }
+  return null;
+}
+
 export async function removeBinaryAssetsForDoc(docId: string): Promise<void> {
   memoryPdfBytes.delete(docId);
   memoryEpubBytes.delete(docId);
+  memoryAppPackageBytes.delete(docId);
   memoryImageBytes.delete(docId);
   memoryDocxPreserved.delete(docId);
   memoryProgressCache.delete(docId);
@@ -332,6 +359,7 @@ export function getInMemoryBinaryCacheStats(): {
 export function clearInMemoryBinaryCache(): void {
   memoryPdfBytes.clear();
   memoryEpubBytes.clear();
+  memoryAppPackageBytes.clear();
   memoryImageBytes.clear();
   memoryDocxPreserved.clear();
   memoryProgressCache.clear();

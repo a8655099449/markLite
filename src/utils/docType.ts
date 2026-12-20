@@ -15,8 +15,9 @@ export const IMAGE_FILE_EXTENSIONS = [
 const IMAGE_EXT_REGEX = /\.(png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i;
 const SHEET_EXT_REGEX = /\.(xlsx|csv|tsv)$/i;
 const STRUCTURED_TEXT_EXT_REGEX = /\.(json|ya?ml|toml|ini|log)$/i;
+const APP_PACKAGE_EXT_REGEX = /\.(ipa|apk)$/i;
 const DOC_EXT_REGEX =
-  /\.(md|markdown|txt|json|ya?ml|toml|ini|log|docx|xlsx|csv|tsv|epub|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i;
+  /\.(md|markdown|txt|json|ya?ml|toml|ini|log|docx|xlsx|csv|tsv|epub|pdf|ipa|apk|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i;
 
 export function isImageFileName(nameOrPath?: string): boolean {
   if (!nameOrPath) return false;
@@ -46,6 +47,11 @@ export function isLogFileName(nameOrPath?: string): boolean {
 export function isZipBundleFileName(nameOrPath?: string): boolean {
   if (!nameOrPath) return false;
   return /\.zip$/i.test(nameOrPath.trim());
+}
+
+export function isAppPackageFileName(nameOrPath?: string): boolean {
+  if (!nameOrPath) return false;
+  return APP_PACKAGE_EXT_REGEX.test(nameOrPath.trim());
 }
 
 export function getStructuredLanguageLabel(nameOrPath?: string): string | null {
@@ -80,6 +86,7 @@ export function detectDocKindFromName(nameOrPath?: string): DocKind {
   if (lower.endsWith('.docx')) return 'docx';
   if (lower.endsWith('.pdf')) return 'pdf';
   if (lower.endsWith('.epub')) return 'epub';
+  if (APP_PACKAGE_EXT_REGEX.test(lower)) return 'app';
   if (SHEET_EXT_REGEX.test(lower)) return 'sheet';
   if (IMAGE_EXT_REGEX.test(lower)) return 'image';
   return 'markdown';
@@ -98,6 +105,7 @@ export function getDocumentKind(
     doc.docKind === 'image' ||
     doc.docKind === 'sheet' ||
     doc.docKind === 'epub' ||
+    doc.docKind === 'app' ||
     doc.docKind === 'markdown'
   ) {
     return doc.docKind;

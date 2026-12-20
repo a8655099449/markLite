@@ -120,6 +120,27 @@ function renderLinearInnerGlyph(
           strokeLinejoin={linejoin}
         />
       );
+    case 'app':
+      return (
+        <>
+          <path
+            d="M12 10.6 15.8 12.6v4.2L12 18.8l-3.8-2v-4.2L12 10.6Z"
+            fill={color}
+            fillOpacity={0.14}
+            stroke={color}
+            strokeWidth={1.3}
+            strokeLinecap={linecap}
+            strokeLinejoin={linejoin}
+          />
+          <path
+            d="M8.3 12.7 12 14.7l3.7-2M12 14.7v4"
+            stroke={color}
+            strokeWidth={1.2}
+            strokeLinecap={linecap}
+            strokeLinejoin={linejoin}
+          />
+        </>
+      );
     default:
       return (
         <path
