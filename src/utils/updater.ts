@@ -46,6 +46,7 @@ export type DesktopInstallerState =
   | { status: 'error'; message: string };
 
 export const DESKTOP_UPDATE_CHECK_COOLDOWN_MS = 24 * 60 * 60_000;
+export const SELF_HOSTED_MANIFEST_URL = 'https://releases.kkjss.top/marklite/latest.json';
 const RELEASE_CACHE_TTL_MS = 5 * 60_000;
 const VALID_SEGMENT_RE = /^[A-Za-z0-9_.-]{1,100}$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
@@ -122,6 +123,7 @@ export function sanitizeGitHubHttpsUrl(rawUrl: unknown): string | null {
     if (parsed.protocol !== 'https:') return null;
     const host = parsed.hostname.toLowerCase();
     if (
+      host === 'releases.kkjss.top' ||
       host === 'github.com' ||
       host.endsWith('.github.com') ||
       host.endsWith('.githubusercontent.com')
@@ -295,11 +297,27 @@ export interface CheckReleaseOptions {
   os?: OsPlatform;
   refresh?: boolean;
   now?: () => number;
+  selfHostedUrl?: string;
+}
+
+interface SelfHostedManifest {
+  tag_name?: unknown;
+  version?: unknown;
+  name?: unknown;
+  published_at?: unknown;
+  release_url?: unknown;
+  notes?: unknown;
+  assets?: Array<{
+    name?: unknown;
+    download_url?: unknown;
+    size?: unknown;
+    sha256?: unknown;
+  }>;
 }
 
 /**
- * Queries GitHub's public Releases API for the latest published release,
- * with 5-minute caching, in-flight request deduplication, and SHA-256 extraction.
+ * Queries the self-hosted release manifest first (zero rate limit, fast in CN),
+ * and falls back cleanly to GitHub's public Releases API if unreachable.
  */
 export async function checkGitHubLatestRelease(
   repoInput: string,
@@ -342,9 +360,106 @@ export async function checkGitHubLatestRelease(
   }
 
   const fetchFn = options?.fetchImpl || globalThis.fetch;
+  const manifestUrl =
+    options?.selfHostedUrl ??
+    (!useCustomFetch && parsedRepo.slug.toLowerCase() === 'a8655099449/marklite'
+      ? SELF_HOSTED_MANIFEST_URL
+      : undefined);
 
   const task = (async (): Promise<ReleaseUpdateResult> => {
     const checkedAt = nowFn();
+
+    // 1. Primary: self-hosted manifest on releases.kkjss.top (no GitHub API rate limit)
+    if (manifestUrl) {
+      try {
+        const controller =
+          typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timeoutId = controller
+          ? setTimeout(() => controller.abort(), 5000)
+          : null;
+        let mRes: Response;
+        try {
+          mRes = await fetchFn(manifestUrl, {
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+            ...(controller ? { signal: controller.signal } : {}),
+          });
+        } finally {
+          if (timeoutId !== null) clearTimeout(timeoutId);
+        }
+
+        if (mRes.ok) {
+          const m = (await mRes.json()) as SelfHostedManifest;
+          const rawTag =
+            typeof m.tag_name === 'string' && m.tag_name.trim()
+              ? m.tag_name
+              : typeof m.version === 'string'
+                ? m.version
+                : '';
+          if (rawTag) {
+            const safeAssets: GitHubReleaseAsset[] = [];
+            for (const item of Array.isArray(m.assets) ? m.assets : []) {
+              const name = typeof item.name === 'string' ? item.name : '';
+              const safeUrl = sanitizeGitHubHttpsUrl(item.download_url);
+              const size = typeof item.size === 'number' && item.size >= 0 ? item.size : 0;
+              const sha256 =
+                typeof item.sha256 === 'string' && SHA256_HEX_RE.test(item.sha256.trim())
+                  ? item.sha256.trim().toLowerCase()
+                  : undefined;
+              if (name && safeUrl) {
+                safeAssets.push({ name, size, browserDownloadUrl: safeUrl, sha256, state: 'uploaded' });
+              }
+            }
+            const latestClean = normalizeVersionDisplay(rawTag);
+            const currentClean = normalizeVersionDisplay(currentVersion);
+            const cmp = compareSemver(latestClean, currentClean);
+            const htmlUrl =
+              sanitizeGitHubHttpsUrl(m.release_url) ||
+              `https://github.com/${parsedRepo.slug}/releases/tag/${encodeURIComponent(rawTag)}`;
+            const notes = typeof m.notes === 'string' ? m.notes.slice(0, 4000) : '';
+            const publishedAt =
+              typeof m.published_at === 'string' ? m.published_at : undefined;
+            const releaseName =
+              typeof m.name === 'string' && m.name.trim() ? m.name : `MarkLite ${rawTag}`;
+            const matchedAsset = selectMatchingReleaseAsset(safeAssets, preferredEngine, os);
+
+            const result: ReleaseUpdateResult =
+              cmp > 0
+                ? {
+                    status: 'update-available',
+                    currentVersion,
+                    latestVersion: latestClean,
+                    releaseName,
+                    publishedAt,
+                    notes,
+                    htmlUrl,
+                    matchedAsset,
+                    allAssets: safeAssets,
+                    message: `发现新版本 v${latestClean}`,
+                    checkedAt,
+                  }
+                : {
+                    status: 'up-to-date',
+                    currentVersion,
+                    latestVersion: latestClean,
+                    releaseName,
+                    publishedAt,
+                    htmlUrl,
+                    message: `当前已是最新版本（v${currentClean}）`,
+                    checkedAt,
+                  };
+            if (!useCustomFetch) {
+              releaseCache = { key: cacheKey, checkedAt, result };
+            }
+            return result;
+          }
+        }
+      } catch {
+        // Fall through silently to GitHub Releases API fallback
+      }
+    }
+
+    // 2. Fallback: GitHub public Releases API
     const apiUrl = `https://api.github.com/repos/${parsedRepo.slug}/releases/latest`;
 
     try {

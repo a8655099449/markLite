@@ -1954,8 +1954,10 @@ fn start_update_download(
             return Err("无效的更新版本号。".to_string());
         }
         let clean_url = download_url.trim().to_string();
-        if !clean_url.starts_with("https://github.com/") {
-            return Err("更新下载地址必须指向官方 GitHub Releases。".to_string());
+        if !clean_url.starts_with("https://github.com/")
+            && !clean_url.starts_with("https://releases.kkjss.top/")
+        {
+            return Err("更新下载地址必须指向官方发布源（releases.kkjss.top 或 GitHub Releases）。".to_string());
         }
         let sha_clean = expected_sha256
             .as_deref()
@@ -2014,10 +2016,10 @@ $client = New-Object System.Net.Http.HttpClient($handler)
 $client.Timeout = [TimeSpan]::FromSeconds(120)
 $client.DefaultRequestHeaders.UserAgent.ParseAdd('MarkLite-Updater/1.0')
 $target = [Uri]$env:MARKLITE_UPDATE_URL
-if ($target.Scheme -ne 'https' -or $target.Host -ine 'github.com') {
+$allowedHosts = @('releases.kkjss.top', 'github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com')
+if ($target.Scheme -ne 'https' -or ($allowedHosts -notcontains $target.Host.ToLowerInvariant())) {
   throw 'Invalid update URL'
 }
-$allowedHosts = @('github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com')
 $resp = $null
 for ($i = 0; $i -lt 6; $i++) {
   $req = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, $target)

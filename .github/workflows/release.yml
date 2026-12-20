@@ -230,6 +230,22 @@ jobs:
           body_path: release-body.md
           files: collected-releases/*
 
+      - name: Sync installers & latest.json to self-hosted mirror (keep 5 versions)
+        if: steps.check_files.outputs.count != '0'
+        env:
+          ASSETS_SSH_HOST: ${{ secrets.ASSETS_SSH_HOST }}
+          ASSETS_SSH_USER: ${{ secrets.ASSETS_SSH_USER || 'liteupload' }}
+          ASSETS_SSH_KEY: ${{ secrets.ASSETS_SSH_KEY }}
+          ASSETS_REMOTE_DIR: ${{ secrets.ASSETS_REMOTE_DIR || '/lite-releases' }}
+          RELEASES_BASE_URL: https://releases.kkjss.top
+        run: |
+          node scripts/publish-selfhost-release.mjs \
+            --app=marklite \
+            --tag="${{ needs.prepare.outputs.tag }}" \
+            --dir="collected-releases" \
+            --repo="${{ github.repository }}" \
+            --notes-file="release-body.md"
+
       - name: Archive release doc & advance workspace to next version ([skip ci])
         if: steps.check_files.outputs.count != '0' && github.ref == 'refs/heads/main'
         env:
