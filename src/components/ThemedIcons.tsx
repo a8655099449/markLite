@@ -146,9 +146,10 @@ function wrapLucideIcon(
     className,
     active = false,
     themeId,
-    color: _color,
+    color,
     strokeWidth: _strokeWidth,
     absoluteStrokeWidth: _absoluteStrokeWidth,
+    style,
     ...rest
   }) => {
     const activeThemeId = useSyncExternalStore(
@@ -177,11 +178,12 @@ function wrapLucideIcon(
     }, [resolvedThemeId, active]);
 
     if (!spec) {
-      return <RawIcon size={size} className={className} {...rest} />;
+      return <RawIcon size={size} className={className} color={color} style={style} {...rest} />;
     }
 
     const dimProps =
       size !== undefined ? { width: size, height: size } : undefined;
+    const mergedStyle = color ? { ...style, color } : style;
 
     return (
       <svg
@@ -189,6 +191,7 @@ function wrapLucideIcon(
         fill="none"
         shapeRendering={spec.shapeRendering}
         className={className}
+        style={mergedStyle}
         data-themed-icon="1"
         {...dimProps}
         {...rest}
