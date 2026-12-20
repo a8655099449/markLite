@@ -2,6 +2,11 @@
 
 记录 MarkLite 桌面端与网页版各版本的重点功能迭代与问题修复。
 
+## v0.5.4 (2026-12-20)
+
+### 新增与优化
+- refactor(icons): update style icon engine and file type icons for multi-color linear SVG rendering (2921e8f)
+
 ## v0.5.3 (2026-12-20)
 
 ### 新增与优化
