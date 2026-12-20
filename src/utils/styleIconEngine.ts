@@ -63,101 +63,116 @@ export interface ArchetypeLinearProfile {
   linecap: 'round' | 'square' | 'butt';
   linejoin: 'round' | 'miter' | 'bevel';
   shapeRendering?: 'crispEdges' | 'geometricPrecision';
+  fillOpacity: number;
   activeFillOpacity: number;
 }
 
 /**
- * Restrained, editorial-grade linear stroke profiles across all 14 ThemeArchetypes.
- * Every archetype stays 100% understated monochrome/accent linear SVG (no rainbow fills,
- * no drop shadows, no neon blooms, no sticker halos), differing only in subtle stroke
- * weight, terminal cap/join geometry, and crisp-edge rendering.
+ * Refined linear stroke profiles across all 14 ThemeArchetypes.
+ * Preserves each archetype's unmistakable stroke geometry, warmth, and visual craft
+ * while keeping every icon a crisp, understated, multi-color linear SVG
+ * (no heavy offset shadows, no thick white sticker halos, no clunky 3D blocks).
  */
 export const ARCHETYPE_LINEAR_PROFILES: Record<ThemeArchetype, ArchetypeLinearProfile> = {
   minimal: {
     strokeWidth: 1.6,
     linecap: 'round',
     linejoin: 'round',
-    activeFillOpacity: 0.08,
+    fillOpacity: 0.12,
+    activeFillOpacity: 0.2,
   },
   editorial: {
-    strokeWidth: 1.5,
+    strokeWidth: 1.52,
     linecap: 'butt',
     linejoin: 'miter',
-    activeFillOpacity: 0.06,
+    fillOpacity: 0.1,
+    activeFillOpacity: 0.18,
   },
   blueprint: {
     strokeWidth: 1.45,
     linecap: 'square',
     linejoin: 'miter',
-    activeFillOpacity: 0.07,
+    fillOpacity: 0.14,
+    activeFillOpacity: 0.24,
   },
   glass: {
-    strokeWidth: 1.48,
+    strokeWidth: 1.5,
     linecap: 'round',
     linejoin: 'round',
-    activeFillOpacity: 0.09,
+    fillOpacity: 0.18,
+    activeFillOpacity: 0.26,
   },
   notebook: {
-    strokeWidth: 1.54,
+    strokeWidth: 1.55,
     linecap: 'round',
     linejoin: 'round',
-    activeFillOpacity: 0.07,
+    fillOpacity: 0.16,
+    activeFillOpacity: 0.24,
   },
   clay: {
     strokeWidth: 1.74,
     linecap: 'round',
     linejoin: 'round',
-    activeFillOpacity: 0.09,
+    fillOpacity: 0.2,
+    activeFillOpacity: 0.3,
   },
   candy: {
-    strokeWidth: 1.68,
+    strokeWidth: 1.7,
     linecap: 'round',
     linejoin: 'round',
-    activeFillOpacity: 0.09,
+    fillOpacity: 0.2,
+    activeFillOpacity: 0.3,
   },
   toy: {
     strokeWidth: 1.8,
     linecap: 'round',
     linejoin: 'round',
-    activeFillOpacity: 0.08,
+    fillOpacity: 0.2,
+    activeFillOpacity: 0.3,
   },
   cartoon: {
-    strokeWidth: 1.84,
+    strokeWidth: 1.82,
     linecap: 'round',
     linejoin: 'round',
-    activeFillOpacity: 0.08,
+    fillOpacity: 0.22,
+    activeFillOpacity: 0.32,
   },
   cyber: {
     strokeWidth: 1.62,
     linecap: 'square',
     linejoin: 'miter',
-    activeFillOpacity: 0.09,
+    fillOpacity: 0.14,
+    activeFillOpacity: 0.24,
   },
   synthwave: {
-    strokeWidth: 1.56,
+    strokeWidth: 1.58,
     linecap: 'butt',
     linejoin: 'miter',
-    activeFillOpacity: 0.09,
+    fillOpacity: 0.16,
+    activeFillOpacity: 0.26,
   },
   terminal: {
-    strokeWidth: 1.66,
+    strokeWidth: 1.65,
     linecap: 'square',
     linejoin: 'miter',
-    activeFillOpacity: 0.07,
+    fillOpacity: 0.12,
+    activeFillOpacity: 0.22,
   },
   pixel: {
-    strokeWidth: 1.76,
+    strokeWidth: 1.75,
     linecap: 'square',
     linejoin: 'miter',
     shapeRendering: 'crispEdges',
-    activeFillOpacity: 0.08,
+    fillOpacity: 0.2,
+    activeFillOpacity: 0.3,
   },
   win98: {
-    strokeWidth: 1.64,
+    strokeWidth: 1.65,
     linecap: 'square',
     linejoin: 'miter',
     shapeRendering: 'crispEdges',
-    activeFillOpacity: 0.06,
+    fillOpacity: 0.22,
+    activeFillOpacity: 0.3,
   },
 };
 
@@ -165,16 +180,148 @@ export function getArchetypeLinearProfile(theme: ThemeConfig): ArchetypeLinearPr
   return ARCHETYPE_LINEAR_PROFILES[theme.style.archetype] ?? ARCHETYPE_LINEAR_PROFILES.minimal;
 }
 
+interface RefinedToneSwatch {
+  /** Refined light-mode linear stroke & tint */
+  lightStroke: string;
+  lightWash: string;
+  /** Luminous, non-glaring dark-mode linear stroke & tint */
+  darkStroke: string;
+  darkWash: string;
+  /** Playful pastel/pop wash for clay / candy / cartoon / toy */
+  pastelWash: string;
+  /** Classic Win98 heritage tint */
+  win: string;
+  /** Crisp cyber / synthwave tech accent */
+  cyber: string;
+}
+
+/**
+ * Curated, harmonious semantic tone swatches.
+ * Gives every UI icon calm, distinctive multi-color life without harsh oversaturation.
+ */
+const REFINED_TONES: Record<IconToneKey, RefinedToneSwatch> = {
+  accent: {
+    lightStroke: '#3b6ea5',
+    lightWash: '#60a5fa',
+    darkStroke: '#7db4f0',
+    darkWash: '#60a5fa',
+    pastelWash: '#93c5fd',
+    win: '#006680',
+    cyber: '#38bdf8',
+  },
+  amber: {
+    lightStroke: '#b7791f',
+    lightWash: '#f59e0b',
+    darkStroke: '#e6b45c',
+    darkWash: '#f59e0b',
+    pastelWash: '#fcd34d',
+    win: '#c89b1e',
+    cyber: '#fbbf24',
+  },
+  emerald: {
+    lightStroke: '#1e8a64',
+    lightWash: '#10b981',
+    darkStroke: '#5cc8a1',
+    darkWash: '#34d399',
+    pastelWash: '#6ee7b7',
+    win: '#1e7f54',
+    cyber: '#34d399',
+  },
+  sky: {
+    lightStroke: '#1d7aa8',
+    lightWash: '#0ea5e9',
+    darkStroke: '#63bce6',
+    darkWash: '#38bdf8',
+    pastelWash: '#7dd3fc',
+    win: '#007c8c',
+    cyber: '#22d3ee',
+  },
+  violet: {
+    lightStroke: '#6d54b8',
+    lightWash: '#8b5cf6',
+    darkStroke: '#a993e8',
+    darkWash: '#a78bfa',
+    pastelWash: '#c4b5fd',
+    win: '#6b3fa0',
+    cyber: '#c084fc',
+  },
+  rose: {
+    lightStroke: '#c24d66',
+    lightWash: '#f43f5e',
+    darkStroke: '#e68398',
+    darkWash: '#fb7185',
+    pastelWash: '#fda4af',
+    win: '#b03a48',
+    cyber: '#f472b6',
+  },
+  orange: {
+    lightStroke: '#c46528',
+    lightWash: '#f97316',
+    darkStroke: '#e89b66',
+    darkWash: '#fb923c',
+    pastelWash: '#fdba74',
+    win: '#c46820',
+    cyber: '#fb923c',
+  },
+  indigo: {
+    lightStroke: '#4c5bb8',
+    lightWash: '#6366f1',
+    darkStroke: '#8d9ae6',
+    darkWash: '#818cf8',
+    pastelWash: '#a5b4fc',
+    win: '#000080',
+    cyber: '#818cf8',
+  },
+  slate: {
+    lightStroke: '#526075',
+    lightWash: '#64748b',
+    darkStroke: '#94a3b8',
+    darkWash: '#94a3b8',
+    pastelWash: '#94a3b8',
+    win: '#555d66',
+    cyber: '#94a3b8',
+  },
+};
+
+const CORE_ICON_TONE: Record<StyleIconName, IconToneKey> = {
+  appearance: 'rose',
+  editor: 'orange',
+  storage: 'amber',
+  sync: 'sky',
+  about: 'indigo',
+  sidebar: 'indigo',
+  search: 'sky',
+  plus: 'emerald',
+  preview: 'sky',
+  source: 'violet',
+  split: 'indigo',
+  history: 'orange',
+  outline: 'emerald',
+  zen: 'violet',
+  settings: 'slate',
+  folder: 'amber',
+  'folder-open': 'amber',
+  'folder-plus': 'amber',
+  'file-plus': 'emerald',
+  clock: 'orange',
+  tag: 'rose',
+  trash: 'rose',
+};
+
 interface CoreNodeDef {
   tag: SvgPrimitive['tag'];
   attrs: Record<string, string | number>;
   fillable?: boolean;
-  secondary?: boolean;
+  /** Detail/accent stroke rendered in semantic tone (creating refined two-tone/multi-color linear icons) */
+  accent?: boolean;
+  /** Optional override semantic tone for multi-color details (e.g., palette paint dots, folder+ emerald plus) */
+  detailTone?: IconToneKey;
 }
 
 /**
- * Clean, unified 24x24 linear SVG geometry for the 22 core UI slots.
- * All shapes are drawn cleanly for pure outline rendering with crisp optical balance.
+ * Clean, balanced 24x24 linear SVG geometry for the 22 core UI slots.
+ * Each icon pairs a crisp primary linear contour with subtle duotone/multi-color accents
+ * so icons stay airy and understated while retaining clear semantic color and charm.
  */
 const CORE_GEOMETRY: Record<StyleIconName, CoreNodeDef[]> = {
   appearance: [
@@ -185,10 +332,10 @@ const CORE_GEOMETRY: Record<StyleIconName, CoreNodeDef[]> = {
       },
       fillable: true,
     },
-    { tag: 'circle', attrs: { cx: 7.5, cy: 11.2, r: 0.7 }, secondary: true },
-    { tag: 'circle', attrs: { cx: 10.5, cy: 7.6, r: 0.7 }, secondary: true },
-    { tag: 'circle', attrs: { cx: 14.9, cy: 8.0, r: 0.7 }, secondary: true },
-    { tag: 'circle', attrs: { cx: 17.2, cy: 11.2, r: 0.7 }, secondary: true },
+    { tag: 'circle', attrs: { cx: 7.5, cy: 11.2, r: 0.85 }, accent: true, detailTone: 'rose' },
+    { tag: 'circle', attrs: { cx: 10.5, cy: 7.6, r: 0.85 }, accent: true, detailTone: 'amber' },
+    { tag: 'circle', attrs: { cx: 14.9, cy: 8.0, r: 0.85 }, accent: true, detailTone: 'emerald' },
+    { tag: 'circle', attrs: { cx: 17.2, cy: 11.2, r: 0.85 }, accent: true, detailTone: 'sky' },
   ],
   editor: [
     {
@@ -198,8 +345,8 @@ const CORE_GEOMETRY: Record<StyleIconName, CoreNodeDef[]> = {
       },
       fillable: true,
     },
-    { tag: 'path', attrs: { d: 'm14.2 6.2 3.3 3.3' } },
-    { tag: 'path', attrs: { d: 'M12.5 20.5h8' } },
+    { tag: 'path', attrs: { d: 'm14.2 6.2 3.3 3.3' }, accent: true, detailTone: 'orange' },
+    { tag: 'path', attrs: { d: 'M12.5 20.5h8' }, accent: true, detailTone: 'amber' },
   ],
   storage: [
     {
@@ -209,7 +356,7 @@ const CORE_GEOMETRY: Record<StyleIconName, CoreNodeDef[]> = {
       },
       fillable: true,
     },
-    { tag: 'path', attrs: { d: 'M3 10.2h18' } },
+    { tag: 'path', attrs: { d: 'M3 10.2h18' }, accent: true, detailTone: 'amber' },
   ],
   sync: [
     {
@@ -219,13 +366,13 @@ const CORE_GEOMETRY: Record<StyleIconName, CoreNodeDef[]> = {
       },
       fillable: true,
     },
-    { tag: 'path', attrs: { d: 'M9.8 13.5 12 11.3l2.2 2.2' } },
-    { tag: 'path', attrs: { d: 'M12 11.3v4.5' } },
+    { tag: 'path', attrs: { d: 'M9.8 13.5 12 11.3l2.2 2.2' }, accent: true, detailTone: 'sky' },
+    { tag: 'path', attrs: { d: 'M12 11.3v4.5' }, accent: true, detailTone: 'sky' },
   ],
   about: [
     { tag: 'circle', attrs: { cx: 12, cy: 12, r: 9.2 }, fillable: true },
-    { tag: 'line', attrs: { x1: 12, y1: 11.2, x2: 12, y2: 16.5 } },
-    { tag: 'circle', attrs: { cx: 12, cy: 8, r: 0.65 }, secondary: true },
+    { tag: 'line', attrs: { x1: 12, y1: 11.2, x2: 12, y2: 16.5 }, accent: true, detailTone: 'indigo' },
+    { tag: 'circle', attrs: { cx: 12, cy: 8, r: 0.7 }, accent: true, detailTone: 'indigo' },
   ],
   sidebar: [
     {
@@ -233,17 +380,17 @@ const CORE_GEOMETRY: Record<StyleIconName, CoreNodeDef[]> = {
       attrs: { x: 3, y: 3.5, width: 18, height: 17, rx: 2.2 },
       fillable: true,
     },
-    { tag: 'line', attrs: { x1: 9.2, y1: 3.5, x2: 9.2, y2: 20.5 } },
-    { tag: 'line', attrs: { x1: 5.4, y1: 8, x2: 7, y2: 8 } },
-    { tag: 'line', attrs: { x1: 5.4, y1: 11.5, x2: 7, y2: 11.5 } },
+    { tag: 'line', attrs: { x1: 9.2, y1: 3.5, x2: 9.2, y2: 20.5 }, accent: true, detailTone: 'indigo' },
+    { tag: 'line', attrs: { x1: 5.4, y1: 8, x2: 7, y2: 8 }, accent: true, detailTone: 'indigo' },
+    { tag: 'line', attrs: { x1: 5.4, y1: 11.5, x2: 7, y2: 11.5 }, accent: true, detailTone: 'indigo' },
   ],
   search: [
     { tag: 'circle', attrs: { cx: 10.6, cy: 10.6, r: 6.8 }, fillable: true },
-    { tag: 'line', attrs: { x1: 15.6, y1: 15.6, x2: 20.6, y2: 20.6 } },
+    { tag: 'line', attrs: { x1: 15.6, y1: 15.6, x2: 20.6, y2: 20.6 }, accent: true, detailTone: 'sky' },
   ],
   plus: [
-    { tag: 'line', attrs: { x1: 12, y1: 4.5, x2: 12, y2: 19.5 } },
-    { tag: 'line', attrs: { x1: 4.5, y1: 12, x2: 19.5, y2: 12 } },
+    { tag: 'line', attrs: { x1: 12, y1: 4.5, x2: 12, y2: 19.5 }, accent: true, detailTone: 'emerald' },
+    { tag: 'line', attrs: { x1: 4.5, y1: 12, x2: 19.5, y2: 12 }, accent: true, detailTone: 'emerald' },
   ],
   preview: [
     {
@@ -253,12 +400,12 @@ const CORE_GEOMETRY: Record<StyleIconName, CoreNodeDef[]> = {
       },
       fillable: true,
     },
-    { tag: 'circle', attrs: { cx: 12, cy: 12, r: 2.8 }, secondary: true },
+    { tag: 'circle', attrs: { cx: 12, cy: 12, r: 2.8 }, accent: true, detailTone: 'sky' },
   ],
   source: [
     { tag: 'polyline', attrs: { points: '8 7 3 12 8 17' } },
     { tag: 'polyline', attrs: { points: '16 7 21 12 16 17' } },
-    { tag: 'line', attrs: { x1: 14.2, y1: 5.2, x2: 9.8, y2: 18.8 } },
+    { tag: 'line', attrs: { x1: 14.2, y1: 5.2, x2: 9.8, y2: 18.8 }, accent: true, detailTone: 'violet' },
   ],
   split: [
     {
@@ -266,27 +413,27 @@ const CORE_GEOMETRY: Record<StyleIconName, CoreNodeDef[]> = {
       attrs: { x: 3, y: 3.5, width: 18, height: 17, rx: 2.2 },
       fillable: true,
     },
-    { tag: 'line', attrs: { x1: 12, y1: 3.5, x2: 12, y2: 20.5 } },
+    { tag: 'line', attrs: { x1: 12, y1: 3.5, x2: 12, y2: 20.5 }, accent: true, detailTone: 'indigo' },
   ],
   history: [
     { tag: 'path', attrs: { d: 'M3.5 12a8.5 8.5 0 1 0 2.5-6L3.5 8.4' } },
     { tag: 'polyline', attrs: { points: '3.5 4.2 3.5 8.4 7.7 8.4' } },
-    { tag: 'polyline', attrs: { points: '12 7.5 12 12.2 15.2 14' } },
+    { tag: 'polyline', attrs: { points: '12 7.5 12 12.2 15.2 14' }, accent: true, detailTone: 'orange' },
   ],
   outline: [
     { tag: 'line', attrs: { x1: 9.5, y1: 6.5, x2: 20, y2: 6.5 } },
     { tag: 'line', attrs: { x1: 12, y1: 12, x2: 20, y2: 12 } },
     { tag: 'line', attrs: { x1: 12, y1: 17.5, x2: 20, y2: 17.5 } },
-    { tag: 'circle', attrs: { cx: 5.5, cy: 6.5, r: 1 }, secondary: true },
-    { tag: 'circle', attrs: { cx: 8, cy: 12, r: 0.9 }, secondary: true },
-    { tag: 'circle', attrs: { cx: 8, cy: 17.5, r: 0.9 }, secondary: true },
+    { tag: 'circle', attrs: { cx: 5.5, cy: 6.5, r: 1 }, accent: true, detailTone: 'emerald' },
+    { tag: 'circle', attrs: { cx: 8, cy: 12, r: 0.9 }, accent: true, detailTone: 'sky' },
+    { tag: 'circle', attrs: { cx: 8, cy: 17.5, r: 0.9 }, accent: true, detailTone: 'indigo' },
   ],
   zen: [
     { tag: 'polyline', attrs: { points: '4 9 4 4 9 4' } },
     { tag: 'polyline', attrs: { points: '15 4 20 4 20 9' } },
     { tag: 'polyline', attrs: { points: '20 15 20 20 15 20' } },
     { tag: 'polyline', attrs: { points: '9 20 4 20 4 15' } },
-    { tag: 'circle', attrs: { cx: 12, cy: 12, r: 2.1 }, fillable: true },
+    { tag: 'circle', attrs: { cx: 12, cy: 12, r: 2.2 }, fillable: true, accent: true, detailTone: 'violet' },
   ],
   settings: [
     {
@@ -296,7 +443,7 @@ const CORE_GEOMETRY: Record<StyleIconName, CoreNodeDef[]> = {
       },
       fillable: true,
     },
-    { tag: 'circle', attrs: { cx: 12, cy: 12, r: 3 }, secondary: true },
+    { tag: 'circle', attrs: { cx: 12, cy: 12, r: 3 }, accent: true, detailTone: 'accent' },
   ],
   folder: [
     {
@@ -324,8 +471,8 @@ const CORE_GEOMETRY: Record<StyleIconName, CoreNodeDef[]> = {
       },
       fillable: true,
     },
-    { tag: 'line', attrs: { x1: 12, y1: 10.5, x2: 12, y2: 16.5 } },
-    { tag: 'line', attrs: { x1: 9, y1: 13.5, x2: 15, y2: 13.5 } },
+    { tag: 'line', attrs: { x1: 12, y1: 10.5, x2: 12, y2: 16.5 }, accent: true, detailTone: 'emerald' },
+    { tag: 'line', attrs: { x1: 9, y1: 13.5, x2: 15, y2: 13.5 }, accent: true, detailTone: 'emerald' },
   ],
   'file-plus': [
     {
@@ -336,18 +483,18 @@ const CORE_GEOMETRY: Record<StyleIconName, CoreNodeDef[]> = {
       fillable: true,
     },
     { tag: 'polyline', attrs: { points: '14 3 14 8 19 8' } },
-    { tag: 'line', attrs: { x1: 12, y1: 11.5, x2: 12, y2: 17.5 } },
-    { tag: 'line', attrs: { x1: 9, y1: 14.5, x2: 15, y2: 14.5 } },
+    { tag: 'line', attrs: { x1: 12, y1: 11.5, x2: 12, y2: 17.5 }, accent: true, detailTone: 'emerald' },
+    { tag: 'line', attrs: { x1: 9, y1: 14.5, x2: 15, y2: 14.5 }, accent: true, detailTone: 'emerald' },
   ],
   clock: [
     { tag: 'circle', attrs: { cx: 12, cy: 12, r: 9 }, fillable: true },
-    { tag: 'polyline', attrs: { points: '12 7 12 12 15.8 14' } },
+    { tag: 'polyline', attrs: { points: '12 7 12 12 15.8 14' }, accent: true, detailTone: 'orange' },
   ],
   tag: [
     { tag: 'line', attrs: { x1: 4.5, y1: 9, x2: 19.5, y2: 9 } },
     { tag: 'line', attrs: { x1: 4.5, y1: 15, x2: 19.5, y2: 15 } },
-    { tag: 'line', attrs: { x1: 10, y1: 4, x2: 8, y2: 20 } },
-    { tag: 'line', attrs: { x1: 16, y1: 4, x2: 14, y2: 20 } },
+    { tag: 'line', attrs: { x1: 10, y1: 4, x2: 8, y2: 20 }, accent: true, detailTone: 'rose' },
+    { tag: 'line', attrs: { x1: 16, y1: 4, x2: 14, y2: 20 }, accent: true, detailTone: 'rose' },
   ],
   trash: [
     { tag: 'line', attrs: { x1: 4, y1: 6.5, x2: 20, y2: 6.5 } },
@@ -357,8 +504,8 @@ const CORE_GEOMETRY: Record<StyleIconName, CoreNodeDef[]> = {
       attrs: { d: 'M6 6.5 7 19.5a1.5 1.5 0 0 0 1.5 1.5h7a1.5 1.5 0 0 0 1.5-1.5l1-13' },
       fillable: true,
     },
-    { tag: 'line', attrs: { x1: 10.2, y1: 10.5, x2: 10.2, y2: 17 } },
-    { tag: 'line', attrs: { x1: 13.8, y1: 10.5, x2: 13.8, y2: 17 } },
+    { tag: 'line', attrs: { x1: 10.2, y1: 10.5, x2: 10.2, y2: 17 }, accent: true, detailTone: 'rose' },
+    { tag: 'line', attrs: { x1: 13.8, y1: 10.5, x2: 13.8, y2: 17 }, accent: true, detailTone: 'rose' },
   ],
 };
 
@@ -373,7 +520,7 @@ function isNodeFillable(tag: string, attrs: Record<string, string | number>): bo
 }
 
 function normalizeLucideNodes(nodes: LucideIconNode): CoreNodeDef[] {
-  return nodes
+  const normalized = nodes
     .filter(
       ([tag]) =>
         tag === 'path' ||
@@ -384,38 +531,237 @@ function normalizeLucideNodes(nodes: LucideIconNode): CoreNodeDef[] {
         tag === 'polyline' ||
         tag === 'polygon'
     )
-    .map(([tag, attrs]) => {
+    .map(([tag, attrs], idx, arr) => {
       const cleanAttrs: Record<string, string | number> = {};
       for (const [k, v] of Object.entries(attrs)) {
         if (k !== 'key') cleanAttrs[k] = v;
       }
+      const fillable = isNodeFillable(tag, cleanAttrs);
+      // Give secondary non-fillable detail lines in multi-primitive icons a subtle two-tone accent
+      const accent = arr.length > 1 && idx > 0 && !fillable;
       return {
         tag: tag as SvgPrimitive['tag'],
         attrs: cleanAttrs,
-        fillable: isNodeFillable(tag, cleanAttrs),
+        fillable,
+        accent,
       };
     });
+  return normalized;
+}
+
+interface ResolvedIconColors {
+  primaryStroke: string;
+  accentStroke: string;
+  washFill: string;
+  resolveDetailStroke: (detailTone?: IconToneKey) => string;
+}
+
+/**
+ * Resolves harmonized multi-color / duotone linear colors tailored to each theme's
+ * specific archetype and color mode (light/dark/monochrome-heritage).
+ */
+function resolveThemeLinearColors(
+  theme: ThemeConfig,
+  toneKey: IconToneKey,
+  active: boolean,
+  isFolder: boolean
+): ResolvedIconColors {
+  const arch = theme.style.archetype;
+  const p = theme.palette;
+  const tone = REFINED_TONES[toneKey];
+  const baseToneStroke = theme.isDark ? tone.darkStroke : tone.lightStroke;
+  const baseToneWash = theme.isDark ? tone.darkWash : tone.lightWash;
+
+  const defaultDetail = (dt?: IconToneKey) => {
+    if (!dt) return active ? p.accent : baseToneStroke;
+    if (dt === 'accent') return p.accent;
+    const sw = REFINED_TONES[dt];
+    return theme.isDark ? sw.darkStroke : sw.lightStroke;
+  };
+
+  // 1. Authentic monochrome / single-ink heritage themes keep their iconic restrained ink
+  if (theme.id === 'gameboy') {
+    return {
+      primaryStroke: '#0f380f',
+      accentStroke: active ? '#0f380f' : '#306230',
+      washFill: '#8bac0f',
+      resolveDetailStroke: () => '#0f380f',
+    };
+  }
+  if (theme.id === 'manga') {
+    return {
+      primaryStroke: '#111111',
+      accentStroke: '#111111',
+      washFill: '#a3a3a3',
+      resolveDetailStroke: () => '#111111',
+    };
+  }
+  if (arch === 'blueprint') {
+    return {
+      primaryStroke: active ? '#38bdf8' : '#dbeafe',
+      accentStroke: '#38bdf8',
+      washFill: '#38bdf8',
+      resolveDetailStroke: () => '#38bdf8',
+    };
+  }
+  if (arch === 'terminal') {
+    return {
+      primaryStroke: active ? p.accent : p.ink,
+      accentStroke: p.strong,
+      washFill: p.accent,
+      resolveDetailStroke: () => p.strong,
+    };
+  }
+
+  // 2. Classic Win98: heritage warm gold folders + classic teal/navy crisp lines
+  if (arch === 'win98') {
+    const winTone = isFolder ? '#b8860b' : active ? '#000080' : tone.win;
+    return {
+      primaryStroke: winTone,
+      accentStroke: active ? '#000080' : tone.win,
+      washFill: isFolder ? '#f5d033' : tone.lightWash,
+      resolveDetailStroke: (dt) => (dt ? REFINED_TONES[dt].win : winTone),
+    };
+  }
+
+  // 3. Pixel 8-bit: crisp stepped colorful linear icons
+  if (arch === 'pixel') {
+    const stroke = active ? p.accent : isFolder ? REFINED_TONES.amber.lightStroke : baseToneStroke;
+    return {
+      primaryStroke: theme.isDark ? (active ? p.accent : tone.darkStroke) : stroke,
+      accentStroke: active ? p.accent : baseToneStroke,
+      washFill: isFolder ? '#f59e0b' : baseToneWash,
+      resolveDetailStroke: defaultDetail,
+    };
+  }
+
+  // 4. Cartoon / Pop-Art: crisp ink primary outline + cheerful pop-pastel translucent fill + colored accents
+  if (arch === 'cartoon') {
+    return {
+      primaryStroke: active ? p.accent : p.strong,
+      accentStroke: active ? p.accent : baseToneStroke,
+      washFill: tone.pastelWash,
+      resolveDetailStroke: defaultDetail,
+    };
+  }
+
+  // 5. Clay / Candy / Toy: soft harmonious colored strokes + pastel/cheerful translucent wash
+  if (arch === 'clay' || arch === 'candy' || arch === 'toy') {
+    return {
+      primaryStroke: active ? p.accent : baseToneStroke,
+      accentStroke: active ? p.accent : baseToneStroke,
+      washFill: tone.pastelWash,
+      resolveDetailStroke: defaultDetail,
+    };
+  }
+
+  // 6. Cyber / Synthwave: sharp tech linear strokes with luminous refined accents (no muddy blur)
+  if (arch === 'cyber' || arch === 'synthwave') {
+    const cyberStroke = active ? p.accent : tone.cyber;
+    return {
+      primaryStroke: cyberStroke,
+      accentStroke: active ? p.accent : theme.id === 'cyberpunk' ? '#f472b6' : p.accent,
+      washFill: tone.cyber,
+      resolveDetailStroke: (dt) => (dt ? REFINED_TONES[dt].cyber : cyberStroke),
+    };
+  }
+
+  // 7. Editorial (Scroll cinnabar seal / Typewriter / Newspaper)
+  if (arch === 'editorial') {
+    if (theme.id === 'scroll') {
+      return {
+        primaryStroke: active ? '#a82c1c' : p.ink,
+        accentStroke: '#a82c1c',
+        washFill: active ? '#a82c1c' : baseToneWash,
+        resolveDetailStroke: (dt) =>
+          dt && dt !== 'slate' ? REFINED_TONES[dt].lightStroke : '#a82c1c',
+      };
+    }
+    return {
+      primaryStroke: active ? p.accent : p.ink,
+      accentStroke: active ? p.accent : baseToneStroke,
+      washFill: baseToneWash,
+      resolveDetailStroke: defaultDetail,
+    };
+  }
+
+  // 8. Notebook (colored stationery pen accents + gentle ink contour)
+  if (arch === 'notebook') {
+    return {
+      primaryStroke: active ? p.accent : p.ink,
+      accentStroke: active ? p.accent : baseToneStroke,
+      washFill: tone.pastelWash,
+      resolveDetailStroke: defaultDetail,
+    };
+  }
+
+  // 9. Glass (crystalline airy duotone linear)
+  if (arch === 'glass') {
+    return {
+      primaryStroke: active ? p.accent : baseToneStroke,
+      accentStroke: active ? p.accent : baseToneStroke,
+      washFill: baseToneWash,
+      resolveDetailStroke: defaultDetail,
+    };
+  }
+
+  // 10. Minimalist core themes (素白 / 宣纸 / 雾灰 / 曜石):
+  // Calm ink contour paired with understated semantic duotone wash & colorful micro-accents.
+  // Folders and semantic status icons carry their gentle semantic hue directly so the UI feels alive yet serene.
+  const minimalPrimary = active
+    ? p.accent
+    : isFolder
+      ? baseToneStroke
+      : toneKey === 'slate'
+        ? 'currentColor'
+        : p.ink;
+  return {
+    primaryStroke: minimalPrimary,
+    accentStroke: active ? p.accent : baseToneStroke,
+    washFill: active ? p.accent : baseToneWash,
+    resolveDetailStroke: defaultDetail,
+  };
 }
 
 function renderLinearNodes(
   nodes: CoreNodeDef[],
   theme: ThemeConfig,
-  active: boolean
+  toneKey: IconToneKey,
+  active: boolean,
+  isFolder = false
 ): StyleIconSpec {
   const profile = getArchetypeLinearProfile(theme);
-  const stroke = active ? theme.palette.accent : 'currentColor';
+  const colors = resolveThemeLinearColors(theme, toneKey, active, isFolder);
+
   const elements: SvgPrimitive[] = nodes.map((n) => {
-    const applyActiveWash = active && Boolean(n.fillable) && !n.secondary;
+    const stroke = n.accent
+      ? colors.resolveDetailStroke(n.detailTone)
+      : colors.primaryStroke;
+    const shouldWash = Boolean(n.fillable);
+    const fillOpacity = active ? profile.activeFillOpacity : profile.fillOpacity;
+
+    // For tiny paint-palette / info dots (r <= 0.9), keep them crisp colorful micro-dots
+    const isTinyDot =
+      n.tag === 'circle' &&
+      typeof n.attrs.r === 'number' &&
+      n.attrs.r <= 0.9;
+
     return {
       tag: n.tag,
       attrs: {
         ...n.attrs,
-        fill: applyActiveWash ? theme.palette.accent : 'none',
-        fillOpacity: applyActiveWash ? profile.activeFillOpacity : undefined,
-        stroke,
-        strokeWidth: profile.strokeWidth,
-        strokeLinecap: profile.linecap,
-        strokeLinejoin: profile.linejoin,
+        fill: isTinyDot
+          ? stroke
+          : shouldWash
+            ? n.accent
+              ? stroke
+              : colors.washFill
+            : 'none',
+        fillOpacity: isTinyDot ? 0.9 : shouldWash ? fillOpacity : undefined,
+        stroke: isTinyDot ? 'none' : stroke,
+        strokeWidth: isTinyDot ? undefined : profile.strokeWidth,
+        strokeLinecap: isTinyDot ? undefined : profile.linecap,
+        strokeLinejoin: isTinyDot ? undefined : profile.linejoin,
       },
     };
   });
@@ -428,7 +774,7 @@ function renderLinearNodes(
 }
 
 /**
- * Builds the restrained linear SVG spec for any of the 22 core UI icon slots.
+ * Builds the refined multi-color linear SVG spec for any of the 22 core UI icon slots.
  */
 export function buildStyleIconSpec(
   name: StyleIconName,
@@ -436,22 +782,39 @@ export function buildStyleIconSpec(
   active = false
 ): StyleIconSpec {
   const theme = getThemeById(themeId);
-  return renderLinearNodes(CORE_GEOMETRY[name], theme, active);
+  const isFolder =
+    name === 'storage' ||
+    name === 'folder' ||
+    name === 'folder-open' ||
+    name === 'folder-plus';
+  return renderLinearNodes(
+    CORE_GEOMETRY[name],
+    theme,
+    CORE_ICON_TONE[name],
+    active,
+    isFolder
+  );
 }
 
 /**
- * Universal transformer that renders ANY Lucide icon's raw 24x24 `iconNode` geometry
- * using the active theme's restrained linear stroke profile.
+ * Universal transformer that adapts ANY Lucide icon's raw 24x24 `iconNode` geometry
+ * into the active theme's refined multi-color / duotone linear style.
  */
 export function adaptLucideNodesToSpec(
   nodes: LucideIconNode,
   themeId: ThemeId,
-  _toneKey: IconToneKey = 'accent',
+  toneKey: IconToneKey = 'accent',
   active = false,
-  _isFolder = false
+  isFolder = false
 ): StyleIconSpec {
   const theme = getThemeById(themeId);
-  return renderLinearNodes(normalizeLucideNodes(nodes), theme, active);
+  return renderLinearNodes(
+    normalizeLucideNodes(nodes),
+    theme,
+    toneKey,
+    active,
+    isFolder
+  );
 }
 
 function escapeXmlAttr(value: string | number): string {

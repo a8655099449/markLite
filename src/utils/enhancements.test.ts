@@ -264,10 +264,10 @@ test('style-adaptive icons produce distinct valid SVGs and harmonized file palet
   unsub();
 });
 
-test('StyleIcon engine renders understated linear SVGs with refined stroke profiles across all 14 ThemeArchetypes', () => {
+test('StyleIcon engine renders refined multi-color linear SVGs preserving all 14 ThemeArchetypes', () => {
   assert.ok(STYLE_ICON_NAMES.length >= 20, `expected at least 20 style icons, got ${STYLE_ICON_NAMES.length}`);
 
-  // Verify every icon across all 104 themes renders a clean 24x24 linear SVG
+  // Verify every icon across all 104 themes renders a clean 24x24 linear SVG without heavy clutter
   for (const name of STYLE_ICON_NAMES) {
     const archetypeOutputs = new Map<string, string>();
     for (const theme of MINIMALIST_THEMES) {
@@ -279,24 +279,28 @@ test('StyleIcon engine renders understated linear SVGs with refined stroke profi
         svg.startsWith('<svg ') && svg.endsWith('</svg>'),
         `${name}@${theme.id} produced invalid SVG markup`
       );
-      assert.ok(svg.includes('stroke="currentColor"'), `${name}@${theme.id} inactive icon must inherit currentColor`);
-      assert.ok(!svg.includes('translate('), `${name}@${theme.id} must not include offset shadow layers`);
-      assert.ok(!svg.includes('stroke-width="4.1"'), `${name}@${theme.id} must not include heavy sticker halos`);
+      assert.ok(!svg.includes('translate('), `${name}@${theme.id} must not include heavy offset shadow layers`);
+      assert.ok(!svg.includes('stroke-width="4.1"'), `${name}@${theme.id} must not include thick sticker halos`);
       if (!archetypeOutputs.has(theme.style.archetype)) {
         archetypeOutputs.set(theme.style.archetype, svg);
       }
     }
-    // All 14 archetypes must exist and maintain distinct, subtle linear stroke profiles
+    // All 14 archetypes must exist and maintain distinct linear visual signatures
     assert.equal(archetypeOutputs.size, 14, `${name} should cover all 14 ThemeArchetypes`);
     const uniqueSvgs = new Set(archetypeOutputs.values());
     assert.equal(
       uniqueSvgs.size,
       14,
-      `${name} should produce 14 distinct linear stroke profiles across archetypes, got ${uniqueSvgs.size}`
+      `${name} should produce 14 distinct linear styles across archetypes, got ${uniqueSvgs.size}`
     );
   }
 
-  // Pixel & Win98 stay clean 24x24 linear vectors with crispEdges instead of bulky 16x16 blocks
+  // Multi-color linear character preserved on core palette icon (distinct colored paint dots + translucent wash)
+  const pureAppearance = buildStyleIconSvgMarkup('appearance', 'pure');
+  assert.ok(pureAppearance.includes('fill-opacity="0.12"'), 'minimal icon should keep subtle duotone wash');
+  assert.ok(pureAppearance.includes('#c24d66') && pureAppearance.includes('#1e8a64') && pureAppearance.includes('#1d7aa8'), 'appearance icon should preserve multi-color palette dots');
+
+  // Pixel & Win98 preserve crispEdges stepped linear character + heritage tints without clunky 16x16 blocks
   const pixelPalette = buildStyleIconSvgMarkup('appearance', 'pixel');
   assert.ok(pixelPalette.includes('shape-rendering="crispEdges"'));
   assert.ok(pixelPalette.includes('viewBox="0 0 24 24"'));
@@ -304,29 +308,32 @@ test('StyleIcon engine renders understated linear SVGs with refined stroke profi
 
   const win98Folder = buildStyleIconSvgMarkup('storage', 'win98');
   assert.ok(win98Folder.includes('shape-rendering="crispEdges"'));
-  assert.ok(!win98Folder.includes('#f5d033'), 'win98 icon should stay understated linear without bright yellow fill');
+  assert.ok(win98Folder.includes('#f5d033'), 'win98 folder should keep subtle warm gold wash');
 
-  // Expressive themes stay purely linear when inactive (no rainbow fills, no shadows, no white halos)
+  // Gameboy strictly preserves DMG olive green ink & wash
+  const gbPalette = buildStyleIconSvgMarkup('appearance', 'gameboy');
+  assert.ok(gbPalette.includes('#0f380f') && gbPalette.includes('#8bac0f'));
+
+  // Expressive themes keep colorful personality while staying clean linear (no drop shadows or sticker borders)
   const cartoonEdit = buildStyleIconSvgMarkup('editor', 'cartoon');
-  assert.ok(cartoonEdit.includes('stroke="currentColor"'));
+  assert.ok(cartoonEdit.includes('fill-opacity="0.22"'));
   assert.ok(!cartoonEdit.includes('translate('));
 
   const cyberAbout = buildStyleIconSvgMarkup('about', 'cyberpunk');
   assert.ok(cyberAbout.includes('stroke-linejoin="miter"'), 'cyber icon should use crisp angular joints');
-  assert.ok(!cyberAbout.includes('#00e5ff'), 'inactive cyber icon should not hardcode neon cyan');
+  assert.ok(cyberAbout.includes('#818cf8'), 'cyber icon should keep luminous tech color accent');
 
   const candyStorage = buildStyleIconSvgMarkup('storage', 'candy');
-  assert.ok(candyStorage.includes('stroke-linecap="round"'));
-  assert.ok(!candyStorage.includes('stroke="#ffffff"'), 'candy icon should not have white vinyl sticker halo');
+  assert.ok(candyStorage.includes('#fcd34d'), 'candy icon should keep soft pastel wash');
+  assert.ok(!candyStorage.includes('stroke="#ffffff"'), 'candy icon should not have heavy white sticker halo');
 
-  // Active state uses theme accent stroke cleanly
+  // Scroll preserves cinnabar red seal accent
   const scrollInactive = buildStyleIconSvgMarkup('appearance', 'scroll', false);
   const scrollActive = buildStyleIconSvgMarkup('appearance', 'scroll', true);
-  assert.ok(scrollInactive.includes('fill="none"'));
-  assert.ok(scrollActive.includes(getThemeById('scroll').palette.accent));
+  assert.ok(scrollActive.includes('#a82c1c'), 'scroll active icon should preserve cinnabar red accent');
   assert.notEqual(scrollInactive, scrollActive, 'active and inactive linear icons should differ cleanly');
 
-  // Universal Lucide adapter must also produce distinct linear SVGs across all 14 archetypes
+  // Universal Lucide adapter must also produce distinct colorful linear SVGs across all 14 archetypes
   const sampleLucideNode = [
     ['path', { d: 'M12 7v14' }],
     ['path', { d: 'M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z' }],
@@ -335,7 +342,7 @@ test('StyleIcon engine renders understated linear SVGs with refined stroke profi
   for (const theme of MINIMALIST_THEMES) {
     const svg = serializeStyleIconSpec(adaptLucideNodesToSpec(sampleLucideNode, theme.id, 'amber'));
     assert.ok(svg.startsWith('<svg ') && svg.endsWith('</svg>'));
-    assert.ok(svg.includes('stroke="currentColor"'));
+    assert.ok(!svg.includes('translate('));
     if (!adaptedByArchetype.has(theme.style.archetype)) {
       adaptedByArchetype.set(theme.style.archetype, svg);
     }

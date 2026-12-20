@@ -1,5 +1,5 @@
 import { getThemeById } from '../constants/themes';
-import type { DocKind, ThemeArchetype, ThemeConfig, ThemeId } from '../types/editor';
+import type { DocKind, ThemeConfig, ThemeId } from '../types/editor';
 import {
   getArchetypeLinearProfile,
   type SvgPrimitive,
@@ -14,43 +14,44 @@ export interface StyledFileColors {
 }
 
 /**
- * Restrained, desaturated linear ink accents per file kind.
- * Tuned for calm visual legibility without bright saturated blocks.
+ * Harmonious, recognizable semantic hues per file kind (light & dark tuned).
+ * Used as linear strokes + subtle translucent tints — colorful and unmistakable
+ * without heavy opaque solid blocks.
  */
-const LIGHT_KIND_INK: Record<
+const LIGHT_KIND_COLORS: Record<
   'markdown' | 'docx' | 'sheet' | 'epub' | 'pdf' | 'image' | 'config',
-  { glyph: string; subtle: string }
+  { base: string; fold: string; glyph: string }
 > = {
-  markdown: { glyph: '#4b749f', subtle: '#8fa9c4' },
-  docx: { glyph: '#526fa3', subtle: '#93a6c9' },
-  sheet: { glyph: '#4a856b', subtle: '#8eb8a5' },
-  epub: { glyph: '#9a7343', subtle: '#c7ae8d' },
-  pdf: { glyph: '#a35b5b', subtle: '#cca0a0' },
-  image: { glyph: '#498084', subtle: '#8db4b7' },
-  config: { glyph: '#64748b', subtle: '#94a3b8' },
+  markdown: { base: '#0284c7', fold: '#7dd3fc', glyph: '#0369a1' },
+  docx: { base: '#2563eb', fold: '#93c5fd', glyph: '#1d4ed8' },
+  sheet: { base: '#16a34a', fold: '#86efac', glyph: '#15803d' },
+  epub: { base: '#d97706', fold: '#fcd34d', glyph: '#b45309' },
+  pdf: { base: '#dc2626', fold: '#fca5a5', glyph: '#b91c1c' },
+  image: { base: '#0d9488', fold: '#5eead4', glyph: '#0f766e' },
+  config: { base: '#6366f1', fold: '#c7d2fe', glyph: '#4f46e5' },
 };
 
-const DARK_KIND_INK: Record<
+const DARK_KIND_COLORS: Record<
   'markdown' | 'docx' | 'sheet' | 'epub' | 'pdf' | 'image' | 'config',
-  { glyph: string; subtle: string }
+  { base: string; fold: string; glyph: string }
 > = {
-  markdown: { glyph: '#7ea6cf', subtle: '#5b7ea3' },
-  docx: { glyph: '#85a1d4', subtle: '#6079a8' },
-  sheet: { glyph: '#78b498', subtle: '#558770' },
-  epub: { glyph: '#caa26e', subtle: '#997a52' },
-  pdf: { glyph: '#d48989', subtle: '#a36565' },
-  image: { glyph: '#7ab2b6', subtle: '#58868a' },
-  config: { glyph: '#94a3b8', subtle: '#64748b' },
+  markdown: { base: '#38bdf8', fold: '#0ea5e9', glyph: '#7dd3fc' },
+  docx: { base: '#60a5fa', fold: '#3b82f6', glyph: '#93c5fd' },
+  sheet: { base: '#4ade80', fold: '#22c55e', glyph: '#86efac' },
+  epub: { base: '#fbbf24', fold: '#f59e0b', glyph: '#fde68a' },
+  pdf: { base: '#f87171', fold: '#ef4444', glyph: '#fca5a5' },
+  image: { base: '#2dd4bf', fold: '#14b8a6', glyph: '#5eead4' },
+  config: { base: '#a5b4fc', fold: '#818cf8', glyph: '#c7d2fe' },
 };
 
-export type NormalizedFileIconKind = keyof typeof LIGHT_KIND_INK;
+export type NormalizedFileIconKind = keyof typeof LIGHT_KIND_COLORS;
 
 export function resolveStyledFileColors(
   kind: NormalizedFileIconKind,
   theme: ThemeConfig
 ): StyledFileColors {
   const { palette: p, style } = theme;
-  const semantic = theme.isDark ? DARK_KIND_INK[kind] : LIGHT_KIND_INK[kind];
+  const semantic = theme.isDark ? DARK_KIND_COLORS[kind] : LIGHT_KIND_COLORS[kind];
 
   if (theme.id === 'gameboy') {
     return {
@@ -64,8 +65,8 @@ export function resolveStyledFileColors(
 
   if (theme.id === 'manga') {
     return {
-      base: '#111111',
-      fold: '#525252',
+      base: '#404040',
+      fold: '#a3a3a3',
       glyph: '#111111',
       outline: '#111111',
       shadow: '#111111',
@@ -74,8 +75,8 @@ export function resolveStyledFileColors(
 
   if (theme.id === 'blueprint') {
     return {
-      base: '#93c5fd',
-      fold: '#38bdf8',
+      base: '#38bdf8',
+      fold: '#7dd3fc',
       glyph: '#e0f2fe',
       outline: '#93c5fd',
       shadow: '#062038',
@@ -84,7 +85,7 @@ export function resolveStyledFileColors(
 
   if (style.archetype === 'terminal') {
     return {
-      base: p.ink,
+      base: p.accent,
       fold: p.strong,
       glyph: p.ink,
       outline: p.strong,
@@ -92,21 +93,41 @@ export function resolveStyledFileColors(
     };
   }
 
+  if (style.archetype === 'cyber' || style.archetype === 'synthwave') {
+    const techMap: Record<NormalizedFileIconKind, string> = {
+      markdown: theme.id === 'mecha' ? '#f59e0b' : '#22d3ee',
+      docx: '#60a5fa',
+      sheet: '#4ade80',
+      epub: '#facc15',
+      pdf: '#fb7185',
+      image: '#2dd4bf',
+      config: '#c084fc',
+    };
+    const accent = techMap[kind];
+    return {
+      base: accent,
+      fold: accent,
+      glyph: accent,
+      outline: accent,
+      shadow: p.strong,
+    };
+  }
+
   if (theme.id === 'scroll') {
     return {
-      base: '#8c3b2b',
-      fold: '#b57b6c',
-      glyph: '#8c3b2b',
-      outline: p.inkMuted,
+      base: semantic.base,
+      fold: '#a82c1c',
+      glyph: semantic.glyph,
+      outline: p.strong,
       shadow: p.strong,
     };
   }
 
   return {
-    base: semantic.glyph,
-    fold: semantic.subtle,
+    base: semantic.base,
+    fold: semantic.fold,
     glyph: semantic.glyph,
-    outline: p.inkMuted,
+    outline: semantic.base,
     shadow: p.strong,
   };
 }
@@ -117,125 +138,577 @@ export interface BrandMarkSpec {
   elements: SvgPrimitive[];
 }
 
-interface BrandFrameProfile {
-  kind: 'rounded' | 'chamfer' | 'double' | 'sharp';
-  rx: number;
-  strokeWidth: number;
-  mStrokeWidth: number;
-}
-
-const BRAND_FRAME_BY_ARCHETYPE: Record<ThemeArchetype, BrandFrameProfile> = {
-  minimal: { kind: 'rounded', rx: 14, strokeWidth: 3.4, mStrokeWidth: 4.2 },
-  editorial: { kind: 'double', rx: 4, strokeWidth: 3.1, mStrokeWidth: 3.9 },
-  blueprint: { kind: 'double', rx: 0, strokeWidth: 3.0, mStrokeWidth: 3.8 },
-  glass: { kind: 'rounded', rx: 16, strokeWidth: 3.1, mStrokeWidth: 3.9 },
-  notebook: { kind: 'rounded', rx: 10, strokeWidth: 3.2, mStrokeWidth: 4.0 },
-  clay: { kind: 'rounded', rx: 18, strokeWidth: 3.8, mStrokeWidth: 4.4 },
-  candy: { kind: 'rounded', rx: 17, strokeWidth: 3.6, mStrokeWidth: 4.2 },
-  toy: { kind: 'rounded', rx: 12, strokeWidth: 4.0, mStrokeWidth: 4.6 },
-  cartoon: { kind: 'rounded', rx: 13, strokeWidth: 4.1, mStrokeWidth: 4.6 },
-  cyber: { kind: 'chamfer', rx: 0, strokeWidth: 3.4, mStrokeWidth: 4.2 },
-  synthwave: { kind: 'chamfer', rx: 0, strokeWidth: 3.3, mStrokeWidth: 4.1 },
-  terminal: { kind: 'sharp', rx: 0, strokeWidth: 3.5, mStrokeWidth: 4.2 },
-  pixel: { kind: 'sharp', rx: 0, strokeWidth: 4.0, mStrokeWidth: 4.6 },
-  win98: { kind: 'sharp', rx: 0, strokeWidth: 3.6, mStrokeWidth: 4.2 },
-};
-
 /**
- * Builds a clean, understated linear SVG BrandMark spec harmonized with the active theme.
- * Zero heavy fills, zero drop shadows, zero neon blooms — pure architectural linework.
+ * Builds a refined linear-plus-tint BrandMark SVG spec that preserves every single
+ * archetype's unmistakable character (pixel stepped frame, Win98 titlebar, cartoon pop tint,
+ * toy twin studs, clay gloss, candy delicate stitch, cyber chamfered brackets, synthwave horizon,
+ * terminal prompt, glass sheen, notebook binding ticks, blueprint crosshairs, editorial seal/keycap)
+ * without heavy solid blocks or harsh drop shadows.
  */
 export function buildBrandMarkSpec(themeId?: ThemeId | string): BrandMarkSpec {
   const theme = getThemeById(themeId);
   const { palette: p, style } = theme;
   const arch = style.archetype;
   const linear = getArchetypeLinearProfile(theme);
-  const frame = BRAND_FRAME_BY_ARCHETYPE[arch] ?? BRAND_FRAME_BY_ARCHETYPE.minimal;
-  const ink = p.ink;
-  const accent = p.accent;
   const elements: SvgPrimitive[] = [];
 
-  if (frame.kind === 'chamfer') {
-    elements.push({
-      tag: 'path',
-      attrs: {
-        d: 'M7 7H46L57 18V57H18L7 46V7Z',
-        fill: 'none',
-        stroke: ink,
-        strokeWidth: frame.strokeWidth,
-        strokeLinejoin: linear.linejoin,
+  if (arch === 'pixel') {
+    const accent = theme.id === 'gameboy' ? '#8bac0f' : p.accent;
+    const stroke = theme.id === 'gameboy' ? '#0f380f' : p.ink;
+    elements.push(
+      {
+        tag: 'rect',
+        attrs: {
+          x: 7,
+          y: 7,
+          width: 50,
+          height: 50,
+          fill: accent,
+          fillOpacity: 0.22,
+          stroke,
+          strokeWidth: 3.8,
+        },
       },
-    });
-  } else if (frame.kind === 'double') {
-    const rx = theme.id === 'scroll' ? 6 : frame.rx;
-    elements.push({
-      tag: 'rect',
-      attrs: {
-        x: 7,
-        y: 7,
-        width: 50,
-        height: 50,
-        rx,
-        fill: 'none',
-        stroke: ink,
-        strokeWidth: frame.strokeWidth,
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M18 44V20h6v6h4v6h8v-6h4v-6h6v24',
+          fill: 'none',
+          stroke,
+          strokeWidth: 4.2,
+          strokeLinecap: 'square',
+          strokeLinejoin: 'miter',
+        },
       },
-    });
-    elements.push({
-      tag: 'rect',
-      attrs: {
-        x: 12,
-        y: 12,
-        width: 40,
-        height: 40,
-        rx: rx > 2 ? rx - 2 : 0,
-        fill: 'none',
-        stroke: accent,
-        strokeWidth: 1.5,
-        strokeOpacity: 0.65,
+      {
+        tag: 'rect',
+        attrs: { x: 29, y: 39, width: 6, height: 6, fill: accent },
+      }
+    );
+  } else if (arch === 'win98') {
+    elements.push(
+      {
+        tag: 'rect',
+        attrs: {
+          x: 6,
+          y: 6,
+          width: 52,
+          height: 52,
+          fill: '#ffffff',
+          fillOpacity: 0.75,
+          stroke: '#404040',
+          strokeWidth: 3.2,
+        },
       },
-    });
+      {
+        tag: 'rect',
+        attrs: { x: 8, y: 8, width: 48, height: 10, fill: '#000080', fillOpacity: 0.88 },
+      },
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M18 48V26L32 38L46 26V48',
+          fill: 'none',
+          stroke: '#000080',
+          strokeWidth: 4.2,
+          strokeLinecap: 'square',
+          strokeLinejoin: 'miter',
+        },
+      }
+    );
+  } else if (arch === 'cartoon') {
+    const rx = style.radiusScale === 'none' ? 0 : 14;
+    const isManga = theme.id === 'manga';
+    const wash = isManga ? '#a3a3a3' : theme.id === 'cartoon' ? '#fde047' : p.accent;
+    const nib = isManga ? '#111111' : p.accent;
+    elements.push(
+      {
+        tag: 'rect',
+        attrs: {
+          x: 7,
+          y: 7,
+          width: 50,
+          height: 50,
+          rx,
+          fill: wash,
+          fillOpacity: isManga ? 0.14 : 0.28,
+          stroke: p.strong,
+          strokeWidth: 3.8,
+        },
+      },
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M18 44V21L32 34L46 21V44',
+          fill: 'none',
+          stroke: p.strong,
+          strokeWidth: 4.4,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        },
+      },
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M32 39L35.4 43L32 47L28.6 43Z',
+          fill: nib,
+          fillOpacity: 0.85,
+        },
+      }
+    );
+  } else if (arch === 'toy') {
+    elements.push(
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M16 12V7.5a2.5 2.5 0 0 1 2.5-2.5h7a2.5 2.5 0 0 1 2.5 2.5V12M36 12V7.5a2.5 2.5 0 0 1 2.5-2.5h7a2.5 2.5 0 0 1 2.5 2.5V12',
+          fill: p.accent,
+          fillOpacity: 0.2,
+          stroke: p.accent,
+          strokeWidth: 3.2,
+          strokeLinecap: 'round',
+        },
+      },
+      {
+        tag: 'rect',
+        attrs: {
+          x: 7,
+          y: 12,
+          width: 50,
+          height: 45,
+          rx: 12,
+          fill: p.accent,
+          fillOpacity: 0.18,
+          stroke: p.ink,
+          strokeWidth: 3.6,
+        },
+      },
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M19 46V24L32 36L45 24V46',
+          fill: 'none',
+          stroke: p.ink,
+          strokeWidth: 4.3,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        },
+      },
+      {
+        tag: 'circle',
+        attrs: { cx: 32, cy: 44, r: 2.6, fill: p.accent },
+      }
+    );
+  } else if (arch === 'clay') {
+    elements.push(
+      {
+        tag: 'rect',
+        attrs: {
+          x: 6,
+          y: 6,
+          width: 52,
+          height: 52,
+          rx: 20,
+          fill: p.accent,
+          fillOpacity: 0.18,
+          stroke: p.accent,
+          strokeWidth: 3.5,
+        },
+      },
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M17 15c3.5-2.8 9-4 16-3.8',
+          fill: 'none',
+          stroke: p.accent,
+          strokeOpacity: 0.45,
+          strokeWidth: 2.8,
+          strokeLinecap: 'round',
+        },
+      },
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M19 44V22L32 34L45 22V44',
+          fill: 'none',
+          stroke: p.ink,
+          strokeWidth: 4.3,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        },
+      }
+    );
+  } else if (arch === 'candy') {
+    elements.push(
+      {
+        tag: 'rect',
+        attrs: {
+          x: 6,
+          y: 6,
+          width: 52,
+          height: 52,
+          rx: 19,
+          fill: p.accent,
+          fillOpacity: 0.16,
+          stroke: p.accent,
+          strokeWidth: 3.2,
+        },
+      },
+      {
+        tag: 'rect',
+        attrs: {
+          x: 11.5,
+          y: 11.5,
+          width: 41,
+          height: 41,
+          rx: 14,
+          fill: 'none',
+          stroke: p.accent,
+          strokeOpacity: 0.5,
+          strokeWidth: 1.6,
+          strokeDasharray: '4 3',
+        },
+      },
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M19 43V22L32 33.5L45 22V43',
+          fill: 'none',
+          stroke: p.ink,
+          strokeWidth: 4.1,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        },
+      }
+    );
+  } else if (arch === 'cyber' || arch === 'synthwave') {
+    const spark = theme.id === 'cyberpunk' ? '#f472b6' : arch === 'synthwave' ? '#22d3ee' : p.accent;
+    elements.push(
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M7 7H46L57 18V57H18L7 46V7Z',
+          fill: p.accent,
+          fillOpacity: 0.14,
+          stroke: p.accent,
+          strokeWidth: 3.2,
+          strokeLinejoin: 'miter',
+        },
+      },
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M7 18V7H18M57 46V57H46',
+          fill: 'none',
+          stroke: spark,
+          strokeWidth: 3.6,
+          strokeLinecap: 'square',
+        },
+      },
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M19 44V21L32 34L45 21V44',
+          fill: 'none',
+          stroke: p.ink,
+          strokeWidth: 4.1,
+          strokeLinecap: 'square',
+          strokeLinejoin: 'miter',
+        },
+      },
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M32 39L35.4 43L32 47L28.6 43Z',
+          fill: spark,
+          fillOpacity: 0.9,
+        },
+      }
+    );
+  } else if (arch === 'terminal') {
+    const rx = theme.id === 'crt' ? 8 : 0;
+    elements.push(
+      {
+        tag: 'rect',
+        attrs: {
+          x: 6,
+          y: 7,
+          width: 52,
+          height: 50,
+          rx,
+          fill: p.accent,
+          fillOpacity: 0.12,
+          stroke: p.strong,
+          strokeWidth: 3.4,
+        },
+      },
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M13 26l6 6-6 6',
+          fill: 'none',
+          stroke: p.accent,
+          strokeWidth: 3.2,
+          strokeLinecap: 'square',
+          strokeLinejoin: 'miter',
+        },
+      },
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M24 42V23L34 33L44 23V42',
+          fill: 'none',
+          stroke: p.ink,
+          strokeWidth: 3.8,
+          strokeLinecap: 'square',
+          strokeLinejoin: 'miter',
+        },
+      },
+      {
+        tag: 'line',
+        attrs: { x1: 48, y1: 41, x2: 53, y2: 41, stroke: p.accent, strokeWidth: 3.5 },
+      }
+    );
+  } else if (arch === 'glass') {
+    elements.push(
+      {
+        tag: 'rect',
+        attrs: {
+          x: 6,
+          y: 6,
+          width: 52,
+          height: 52,
+          rx: 17,
+          fill: p.accent,
+          fillOpacity: 0.16,
+          stroke: p.accent,
+          strokeOpacity: 0.75,
+          strokeWidth: 3.0,
+        },
+      },
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M14 22L28 10',
+          fill: 'none',
+          stroke: '#ffffff',
+          strokeOpacity: 0.65,
+          strokeWidth: 2.6,
+          strokeLinecap: 'round',
+        },
+      },
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M19 44V21L32 34L45 21V44',
+          fill: 'none',
+          stroke: p.ink,
+          strokeWidth: 4.0,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        },
+      },
+      {
+        tag: 'path',
+        attrs: { d: 'M32 39.5L35 43L32 46.5L29 43Z', fill: p.accent, fillOpacity: 0.85 },
+      }
+    );
+  } else if (arch === 'notebook') {
+    elements.push(
+      {
+        tag: 'rect',
+        attrs: {
+          x: 7,
+          y: 10,
+          width: 50,
+          height: 48,
+          rx: 10,
+          fill: p.accent,
+          fillOpacity: 0.12,
+          stroke: p.ink,
+          strokeWidth: 3.1,
+        },
+      },
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M19 5v9M32 5v9M45 5v9',
+          fill: 'none',
+          stroke: p.accent,
+          strokeWidth: 3.4,
+          strokeLinecap: 'round',
+        },
+      },
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M19 46V24L32 36L45 24V46',
+          fill: 'none',
+          stroke: p.ink,
+          strokeWidth: 4.0,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        },
+      }
+    );
+  } else if (arch === 'blueprint') {
+    elements.push(
+      {
+        tag: 'rect',
+        attrs: {
+          x: 7,
+          y: 7,
+          width: 50,
+          height: 50,
+          fill: '#38bdf8',
+          fillOpacity: 0.14,
+          stroke: '#93c5fd',
+          strokeWidth: 3.0,
+        },
+      },
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M4 15h6M15 4v6M54 15h6M49 4v6M4 49h6M15 54v6M54 49h6M49 54v6',
+          fill: 'none',
+          stroke: '#38bdf8',
+          strokeWidth: 2.0,
+        },
+      },
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M19 44V21L32 34L45 21V44',
+          fill: 'none',
+          stroke: '#f0f7ff',
+          strokeWidth: 3.9,
+          strokeLinecap: 'square',
+          strokeLinejoin: 'miter',
+        },
+      }
+    );
+  } else if (arch === 'editorial') {
+    if (theme.id === 'typewriter') {
+      elements.push(
+        {
+          tag: 'circle',
+          attrs: {
+            cx: 32,
+            cy: 32,
+            r: 25,
+            fill: p.accent,
+            fillOpacity: 0.1,
+            stroke: p.ink,
+            strokeWidth: 3.2,
+          },
+        },
+        {
+          tag: 'circle',
+          attrs: {
+            cx: 32,
+            cy: 32,
+            r: 20,
+            fill: 'none',
+            stroke: p.inkMuted,
+            strokeWidth: 1.4,
+          },
+        },
+        {
+          tag: 'path',
+          attrs: {
+            d: 'M20 42V22L32 34L44 22V42',
+            fill: 'none',
+            stroke: p.ink,
+            strokeWidth: 3.9,
+            strokeLinecap: 'butt',
+            strokeLinejoin: 'miter',
+          },
+        },
+        { tag: 'circle', attrs: { cx: 32, cy: 45, r: 2.3, fill: '#991b1b' } }
+      );
+    } else {
+      const rx = theme.id === 'scroll' ? 6 : 0;
+      const seal = theme.id === 'scroll' ? '#a82c1c' : p.ink;
+      elements.push(
+        {
+          tag: 'rect',
+          attrs: {
+            x: 7,
+            y: 7,
+            width: 50,
+            height: 50,
+            rx,
+            fill: seal,
+            fillOpacity: theme.id === 'scroll' ? 0.1 : 0.08,
+            stroke: seal,
+            strokeWidth: 3.2,
+          },
+        },
+        {
+          tag: 'rect',
+          attrs: {
+            x: 12,
+            y: 12,
+            width: 40,
+            height: 40,
+            rx: rx > 2 ? rx - 2 : 0,
+            fill: 'none',
+            stroke: seal,
+            strokeOpacity: 0.5,
+            strokeWidth: 1.4,
+          },
+        },
+        {
+          tag: 'path',
+          attrs: {
+            d: 'M19 44V21L32 34L45 21V44',
+            fill: 'none',
+            stroke: seal,
+            strokeWidth: 4.0,
+            strokeLinecap: 'butt',
+            strokeLinejoin: 'miter',
+          },
+        }
+      );
+    }
   } else {
-    const rx = style.radiusScale === 'none' ? 0 : frame.rx;
-    elements.push({
-      tag: 'rect',
-      attrs: {
-        x: 7,
-        y: 7,
-        width: 50,
-        height: 50,
-        rx,
-        fill: 'none',
-        stroke: ink,
-        strokeWidth: frame.strokeWidth,
+    // Minimalist core themes (素白 / 宣纸 / 雾灰 / 曜石): refined linear frame with accent wash & fountain nib
+    elements.push(
+      {
+        tag: 'rect',
+        attrs: {
+          x: 6,
+          y: 6,
+          width: 52,
+          height: 52,
+          rx: 15,
+          fill: p.accent,
+          fillOpacity: 0.12,
+          stroke: p.ink,
+          strokeWidth: 3.3,
+        },
       },
-    });
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M19 43V21L32 33.5L45 21V43',
+          fill: 'none',
+          stroke: p.ink,
+          strokeWidth: 4.1,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        },
+      },
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M32 38.5L35.4 42.5L32 46.5L28.6 42.5Z',
+          fill: p.accent,
+          fillOpacity: 0.92,
+        },
+      }
+    );
   }
-
-  // Crisp linear geometric "M" monogram
-  elements.push({
-    tag: 'path',
-    attrs: {
-      d: 'M19 44V21L32 34L45 21V44',
-      fill: 'none',
-      stroke: ink,
-      strokeWidth: frame.mStrokeWidth,
-      strokeLinecap: linear.linecap,
-      strokeLinejoin: linear.linejoin,
-    },
-  });
-
-  // Understated linear fountain-nib / focal accent mark
-  elements.push({
-    tag: 'path',
-    attrs: {
-      d: 'M32 39.5L35 43L32 46.5L29 43Z',
-      fill: 'none',
-      stroke: accent,
-      strokeWidth: 2.4,
-      strokeLinejoin: linear.linejoin,
-    },
-  });
 
   return {
     viewBox: '0 0 64 64',

@@ -26,7 +26,7 @@ function renderLinearInnerGlyph(
   linecap: 'round' | 'square' | 'butt',
   linejoin: 'round' | 'miter' | 'bevel'
 ) {
-  const sw = 1.35;
+  const sw = 1.4;
   switch (kind) {
     case 'docx':
       return (
@@ -47,6 +47,8 @@ function renderLinearInnerGlyph(
             width="8"
             height="6.2"
             rx="0.6"
+            fill={color}
+            fillOpacity={0.12}
             stroke={color}
             strokeWidth={sw}
             strokeLinejoin={linejoin}
@@ -65,7 +67,7 @@ function renderLinearInnerGlyph(
           <path
             d="M8.6 3.5v17"
             stroke={color}
-            strokeWidth={1.2}
+            strokeWidth={1.3}
             strokeOpacity={0.75}
             strokeLinecap={linecap}
           />
@@ -90,7 +92,15 @@ function renderLinearInnerGlyph(
     case 'image':
       return (
         <>
-          <circle cx="9.8" cy="11.6" r="1.05" stroke={color} strokeWidth={1.25} />
+          <circle
+            cx="9.8"
+            cy="11.6"
+            r="1.15"
+            fill={color}
+            fillOpacity={0.35}
+            stroke={color}
+            strokeWidth={1.2}
+          />
           <polyline
             points="7.6 17.2 10.6 14 12.8 16.1 14.4 14.5 16.6 17.2"
             stroke={color}
@@ -124,9 +134,10 @@ function renderLinearInnerGlyph(
 }
 
 /**
- * Restrained linear SVG document icon.
- * Uses pure outline geometry across all themes, subtly harmonizing stroke weight,
- * corner profile, and muted semantic inner glyph without heavy solid blocks or shadows.
+ * Refined multi-color linear SVG document icon.
+ * Combines a crisp semantic linear page contour, a whisper-light translucent tint wash,
+ * a softly tinted dog-ear corner, and subtle theme-archetype details (chamfer, crispEdges,
+ * glass sheen, blueprint ticks, notebook stitch) — colorful yet calm and understated.
  */
 export const FileTypeIcon: React.FC<FileTypeIconProps> = ({
   kind,
@@ -156,8 +167,12 @@ export const FileTypeIcon: React.FC<FileTypeIconProps> = ({
     arch === 'terminal' ||
     theme.style.radiusScale === 'none';
   const isChamfer = arch === 'cyber' || arch === 'synthwave';
+  const isPlayful =
+    arch === 'cartoon' || arch === 'toy' || arch === 'clay' || arch === 'candy';
 
-  const outlineStrokeWidth = Math.min(1.65, Math.max(1.4, profile.strokeWidth - 0.05));
+  const outlineStrokeWidth = Math.min(1.7, Math.max(1.42, profile.strokeWidth - 0.04));
+  const pageFillOpacity = isPlayful ? 0.18 : theme.isDark ? 0.15 : 0.11;
+  const foldFillOpacity = isPlayful ? 0.42 : theme.isDark ? 0.34 : 0.36;
 
   const pagePath =
     iconKind === 'epub'
@@ -180,18 +195,47 @@ export const FileTypeIcon: React.FC<FileTypeIconProps> = ({
     >
       <path
         d={pagePath}
+        fill={colors.base}
+        fillOpacity={pageFillOpacity}
         stroke={colors.outline}
         strokeWidth={outlineStrokeWidth}
         strokeLinecap={profile.linecap}
         strokeLinejoin={profile.linejoin}
+        strokeDasharray={arch === 'notebook' ? '3.5 1.4' : undefined}
       />
       {iconKind !== 'epub' && (
         <path
-          d="M14 3v4.8h5"
+          d="M14 3v4.8h5Z"
+          fill={colors.fold}
+          fillOpacity={foldFillOpacity}
           stroke={colors.outline}
-          strokeWidth={outlineStrokeWidth - 0.15}
+          strokeWidth={outlineStrokeWidth - 0.18}
           strokeLinecap={profile.linecap}
           strokeLinejoin={profile.linejoin}
+        />
+      )}
+      {isChamfer && (
+        <path
+          d="M5 7V3h4"
+          stroke={colors.fold}
+          strokeWidth={1.8}
+          strokeLinecap="square"
+        />
+      )}
+      {arch === 'glass' && (
+        <path
+          d="M7.2 8.2L11 4.6"
+          stroke="#ffffff"
+          strokeOpacity={0.65}
+          strokeWidth={1.3}
+          strokeLinecap="round"
+        />
+      )}
+      {arch === 'blueprint' && (
+        <path
+          d="M5 6.4h2M7 3v2"
+          stroke={colors.fold}
+          strokeWidth={1.15}
         />
       )}
       {renderLinearInnerGlyph(
