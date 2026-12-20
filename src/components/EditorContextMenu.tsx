@@ -4,6 +4,8 @@ import {
   ClipboardPaste,
   Copy,
   FileText,
+  Image,
+  Link2,
   MessageSquareShare,
   Scissors,
   Sparkles,
@@ -11,6 +13,7 @@ import {
 import {
   clampContextMenuPosition,
   resolveEditorContextMenuStates,
+  type EditorContextMenuImageTarget,
 } from '../utils/editorContextMenuHelpers';
 
 export interface EditorContextMenuProps {
@@ -19,8 +22,11 @@ export interface EditorContextMenuProps {
   editable: boolean;
   hasSelection: boolean;
   canFormatMarkdown: boolean;
+  imageTarget?: EditorContextMenuImageTarget | null;
   onClose: () => void;
   onFormatMarkdown: () => void;
+  onCopyImageMarkdown?: (target: EditorContextMenuImageTarget) => void;
+  onCopyImageSrc?: (target: EditorContextMenuImageTarget) => void;
   onCut: () => void;
   onCopy: () => void;
   onPaste: () => void;
@@ -35,8 +41,11 @@ export const EditorContextMenu: React.FC<EditorContextMenuProps> = ({
   editable,
   hasSelection,
   canFormatMarkdown,
+  imageTarget,
   onClose,
   onFormatMarkdown,
+  onCopyImageMarkdown,
+  onCopyImageSrc,
   onCut,
   onCopy,
   onPaste,
@@ -118,6 +127,41 @@ export const EditorContextMenu: React.FC<EditorContextMenuProps> = ({
       style={{ left: coords.x, top: coords.y }}
       className="no-print fixed z-50 min-w-[252px] w-max max-w-[300px] rounded-xl border border-hairline bg-surface p-1 shadow-lg text-xs text-ink select-none"
     >
+      {/* Image-specific quick copy actions in Preview mode */}
+      {imageTarget && onCopyImageMarkdown && (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            onMouseDown={keepSelectionFocus}
+            onClick={() => {
+              onClose();
+              onCopyImageMarkdown(imageTarget);
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left font-medium text-ink hover:bg-subtle transition-colors cursor-pointer"
+          >
+            <Image className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
+            <span>复制图片 Markdown</span>
+          </button>
+          {onCopyImageSrc && (
+            <button
+              type="button"
+              role="menuitem"
+              onMouseDown={keepSelectionFocus}
+              onClick={() => {
+                onClose();
+                onCopyImageSrc(imageTarget);
+              }}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+            >
+              <Link2 className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+              <span>复制图片链接</span>
+            </button>
+          )}
+          <div className="my-1 h-px bg-hairline" aria-hidden="true" />
+        </>
+      )}
+
       {/* Prominent Markdown Formatting Action */}
       <button
         type="button"

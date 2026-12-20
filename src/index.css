@@ -84,6 +84,16 @@
   ::selection {
     background-color: var(--selection-bg);
   }
+
+  .boot-shell {
+    height: 100%;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font: 12px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    color: rgba(120, 120, 128, 0.85);
+  }
 }
 
 .font-ui {

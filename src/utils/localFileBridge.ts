@@ -20,6 +20,7 @@ import {
 import {
   clearBrowserDefaultDocDirHandle,
   clearBrowserImageDirHandle,
+  loadAllImageAssetsFromDb,
   loadBrowserDefaultDocDirHandle,
   loadBrowserImageDirHandle,
   saveBrowserDefaultDocDirHandle,
@@ -685,9 +686,16 @@ async function materializePendingAssetImagesForDesktop(
 
   let nextContent = content;
   const migratedPreviewMap: Record<string, string> = {};
+  let dbFallbackMap: Record<string, string> | null = null;
 
   for (const assetId of assetIds) {
-    const dataUrl = imageAssets[assetId];
+    let dataUrl = imageAssets[assetId];
+    if (!dataUrl || !dataUrl.startsWith('data:image/')) {
+      if (dbFallbackMap === null) {
+        dbFallbackMap = await loadAllImageAssetsFromDb().catch(() => ({}));
+      }
+      dataUrl = dbFallbackMap[assetId];
+    }
     if (!dataUrl || !dataUrl.startsWith('data:image/')) continue;
 
     const ext = inferExtFromDataUrl(dataUrl);
@@ -1195,42 +1203,86 @@ async function ensureDirectoryWritePermission(
   return next === 'granted';
 }
 
+export type DesktopImageStorageKind =
+  | 'custom'
+  | 'doc-sibling'
+  | 'default-doc-sibling'
+  | 'app-default';
+
+export interface DesktopImageSaveTarget {
+  docFilePath: string | null;
+  customImageDir: string | null;
+  storageKind: DesktopImageStorageKind;
+}
+
+export function resolveDesktopImageSaveTarget(params: {
+  docFilePath?: string;
+  customImageDir?: string;
+  defaultDocDir?: string;
+}): DesktopImageSaveTarget {
+  const custom = (params.customImageDir || '').trim();
+  const docPath = (params.docFilePath || '').trim();
+  const defaultDir = (params.defaultDocDir || '').trim();
+
+  if (custom) {
+    return {
+      docFilePath: docPath || null,
+      customImageDir: custom,
+      storageKind: 'custom',
+    };
+  }
+  if (docPath) {
+    return {
+      docFilePath: docPath,
+      customImageDir: null,
+      storageKind: 'doc-sibling',
+    };
+  }
+  if (defaultDir) {
+    return {
+      docFilePath: joinDirPath(defaultDir, '_draft.md'),
+      customImageDir: null,
+      storageKind: 'default-doc-sibling',
+    };
+  }
+  return {
+    docFilePath: null,
+    customImageDir: null,
+    storageKind: 'app-default',
+  };
+}
+
 export async function persistImageForDocument(params: {
   doc: MarkdownDocument;
   customImageDir: string;
+  defaultDocDir?: string;
   compressed: CompressedImageResult;
-}): Promise<PersistedImageOutcome> {
-  const { doc, customImageDir, compressed } = params;
+}): Promise<PersistedImageOutcome & { storageKind?: DesktopImageStorageKind }> {
+  const { doc, customImageDir, defaultDocDir, compressed } = params;
   const invoke = getTauriInvoke();
   const fileName = `${compressed.assetId}.${compressed.extension}`;
 
   if (invoke) {
-    // Save directly to disk when customImageDir is set OR doc already has a local path
-    if (customImageDir.trim() || doc.filePath) {
-      const saved = await invoke<TauriSavedImageResult>('save_local_image', {
-        docFilePath: doc.filePath || null,
-        customImageDir: customImageDir.trim() || null,
-        fileName,
-        base64Data: compressed.dataUrl,
-      });
+    const target = resolveDesktopImageSaveTarget({
+      docFilePath: doc.filePath,
+      customImageDir,
+      defaultDocDir,
+    });
+    const saved = await invoke<TauriSavedImageResult>('save_local_image', {
+      docFilePath: target.docFilePath,
+      customImageDir: target.customImageDir,
+      fileName,
+      base64Data: compressed.dataUrl,
+    });
 
-      return {
-        markdownSrc: saved.markdownSrc,
-        cacheKey: doc.filePath
-          ? `${doc.filePath}::${saved.markdownSrc}`
-          : saved.markdownSrc,
-        previewDataUrl: compressed.dataUrl,
-        savedToDisk: true,
-      };
-    }
-
-    // Unsaved new tab without customImageDir: keep temporary asset:// until first Save
-    await saveImageAssetToDb(compressed.assetId, compressed.dataUrl);
     return {
-      markdownSrc: compressed.assetUri,
-      cacheKey: compressed.assetId,
+      markdownSrc: saved.markdownSrc,
+      cacheKey: doc.filePath
+        ? `${doc.filePath}::${saved.markdownSrc}`
+        : saved.markdownSrc,
       previewDataUrl: compressed.dataUrl,
-      savedToDisk: false,
+      savedToDisk: true,
+      storageKind: target.storageKind,
     };
   }
 

@@ -758,37 +758,113 @@ export const EXTENDED_THEME_FILTERS: ReadonlyArray<{
   { id: 'avant', label: '先锋艺术' },
 ];
 
-const RADIUS_SCALE_VARS: Record<ThemeStyleSpec['radiusScale'], string> = {
-  none: '--radius-xs:0;--radius-sm:0;--radius-md:0;--radius-lg:0;--radius-xl:0;--radius-2xl:0;--style-prose-radius:0;',
-  crisp: '--radius-xs:2px;--radius-sm:3px;--radius-md:4px;--radius-lg:5px;--radius-xl:6px;--radius-2xl:8px;--style-prose-radius:4px;',
-  standard: '--radius-xs:2px;--radius-sm:4px;--radius-md:6px;--radius-lg:8px;--radius-xl:12px;--radius-2xl:16px;--style-prose-radius:10px;',
-  bubbly: '--radius-xs:6px;--radius-sm:8px;--radius-md:12px;--radius-lg:14px;--radius-xl:18px;--radius-2xl:22px;--style-prose-radius:16px;',
-  pill: '--radius-xs:8px;--radius-sm:10px;--radius-md:14px;--radius-lg:18px;--radius-xl:22px;--radius-2xl:26px;--style-prose-radius:20px;',
+const RADIUS_SCALE_MAP: Record<ThemeStyleSpec['radiusScale'], Record<string, string>> = {
+  none: {
+    '--radius-xs': '0',
+    '--radius-sm': '0',
+    '--radius-md': '0',
+    '--radius-lg': '0',
+    '--radius-xl': '0',
+    '--radius-2xl': '0',
+    '--style-prose-radius': '0',
+  },
+  crisp: {
+    '--radius-xs': '2px',
+    '--radius-sm': '3px',
+    '--radius-md': '4px',
+    '--radius-lg': '5px',
+    '--radius-xl': '6px',
+    '--radius-2xl': '8px',
+    '--style-prose-radius': '4px',
+  },
+  standard: {
+    '--radius-xs': '2px',
+    '--radius-sm': '4px',
+    '--radius-md': '6px',
+    '--radius-lg': '8px',
+    '--radius-xl': '12px',
+    '--radius-2xl': '16px',
+    '--style-prose-radius': '10px',
+  },
+  bubbly: {
+    '--radius-xs': '6px',
+    '--radius-sm': '8px',
+    '--radius-md': '12px',
+    '--radius-lg': '14px',
+    '--radius-xl': '18px',
+    '--radius-2xl': '22px',
+    '--style-prose-radius': '16px',
+  },
+  pill: {
+    '--radius-xs': '8px',
+    '--radius-sm': '10px',
+    '--radius-md': '14px',
+    '--radius-lg': '18px',
+    '--radius-xl': '22px',
+    '--radius-2xl': '26px',
+    '--style-prose-radius': '20px',
+  },
 };
 
 const CHAMFER_CLIP =
   'polygon(0 0,calc(100% - 8px) 0,100% 8px,100% 100%,8px 100%,0 calc(100% - 8px))';
 
+export function getThemeCssVariables(t: ThemeConfig): Record<string, string> {
+  const { palette: p, isDark, style: s } = t;
+  const accentSoft = hexToRgba(p.accent, isDark ? 0.16 : 0.11);
+  const selectionBg = hexToRgba(p.accent, isDark ? 0.25 : 0.16);
+  return {
+    '--bg-canvas': p.canvas,
+    '--bg-surface': p.surface,
+    '--bg-subtle': p.subtle,
+    '--bg-hover': p.hover,
+    '--text-primary': p.ink,
+    '--text-secondary': p.inkSecondary,
+    '--text-muted': p.inkMuted,
+    '--border-hairline': p.hairline,
+    '--border-strong': p.strong,
+    '--accent': p.accent,
+    '--accent-soft': accentSoft,
+    '--accent-fg': p.accentFg,
+    '--code-bg': p.codeBg,
+    '--code-border': p.codeBorder,
+    '--selection-bg': selectionBg,
+    '--token-keyword': p.kw,
+    '--token-property': p.prop,
+    '--token-string': p.str,
+    '--token-comment': p.inkMuted,
+    '--token-number': p.num,
+    ...RADIUS_SCALE_MAP[s.radiusScale],
+    '--style-border-w': s.borderWidth || '1px',
+    '--style-border-style': s.borderStyle || 'solid',
+    '--style-ctrl-shadow': s.controlShadow || 'none',
+    '--style-card-shadow': s.cardShadow || 'none',
+    '--style-pattern': s.canvasPattern || 'none',
+    '--style-pattern-size': s.canvasPatternSize || 'auto',
+    '--style-clip': s.chamfer ? CHAMFER_CLIP : 'none',
+  };
+}
+
+const BASE_STYLE_DEFAULTS: Readonly<Record<string, string>> = {
+  '--style-border-w': '1px',
+  '--style-border-style': 'solid',
+  '--style-ctrl-shadow': 'none',
+  '--style-card-shadow': 'none',
+  '--style-pattern': 'none',
+  '--style-pattern-size': 'auto',
+  '--style-clip': 'none',
+};
+
 export function buildAllThemesStylesheet(
   themes: readonly ThemeConfig[] = MINIMALIST_THEMES
 ): string {
   const rules = themes.map((t) => {
-    const { palette: p, isDark, style: s } = t;
-    const accentSoft = hexToRgba(p.accent, isDark ? 0.16 : 0.11);
-    const selectionBg = hexToRgba(p.accent, isDark ? 0.25 : 0.16);
-    const radiusVars = RADIUS_SCALE_VARS[s.radiusScale];
-    const extras: string[] = [];
-    if (s.borderWidth !== '1px') extras.push(`--style-border-w:${s.borderWidth}`);
-    if (s.borderStyle && s.borderStyle !== 'solid') extras.push(`--style-border-style:${s.borderStyle}`);
-    if (s.controlShadow && s.controlShadow !== 'none') extras.push(`--style-ctrl-shadow:${s.controlShadow}`);
-    if (s.cardShadow && s.cardShadow !== 'none') extras.push(`--style-card-shadow:${s.cardShadow}`);
-    if (s.canvasPattern) {
-      extras.push(`--style-pattern:${s.canvasPattern}`);
-      if (s.canvasPatternSize) extras.push(`--style-pattern-size:${s.canvasPatternSize}`);
-    }
-    if (s.chamfer) extras.push(`--style-clip:${CHAMFER_CLIP}`);
-    const extraStr = extras.length > 0 ? `${extras.join(';')};` : '';
-    return `[data-theme="${t.id}"]{--bg-canvas:${p.canvas};--bg-surface:${p.surface};--bg-subtle:${p.subtle};--bg-hover:${p.hover};--text-primary:${p.ink};--text-secondary:${p.inkSecondary};--text-muted:${p.inkMuted};--border-hairline:${p.hairline};--border-strong:${p.strong};--accent:${p.accent};--accent-soft:${accentSoft};--accent-fg:${p.accentFg};--code-bg:${p.codeBg};--code-border:${p.codeBorder};--selection-bg:${selectionBg};--token-keyword:${p.kw};--token-property:${p.prop};--token-string:${p.str};--token-comment:${p.inkMuted};--token-number:${p.num};${radiusVars}${extraStr}}`;
+    const vars = getThemeCssVariables(t);
+    const body = Object.entries(vars)
+      .filter(([k, v]) => BASE_STYLE_DEFAULTS[k] !== v)
+      .map(([k, v]) => `${k}:${v}`)
+      .join(';');
+    return `[data-theme="${t.id}"]{${body};}`;
   });
   const baseReset =
     '[data-theme]{--style-border-w:1px;--style-border-style:solid;--style-ctrl-shadow:none;--style-card-shadow:none;--style-pattern:none;--style-pattern-size:auto;--style-clip:none;}';
@@ -809,7 +885,9 @@ export function getThemeById(id?: ThemeId | string | null): ThemeConfig {
 let activeThemeIdState: ThemeId = (() => {
   if (typeof window !== 'undefined') {
     try {
-      const saved = window.localStorage.getItem('marklite:theme');
+      const saved =
+        window.localStorage.getItem('marklite_theme_v2') ||
+        window.localStorage.getItem('marklite:theme');
       if (saved && THEME_MAP.has(saved as ThemeId)) {
         return saved as ThemeId;
       }
@@ -841,11 +919,39 @@ export function subscribeActiveTheme(listener: () => void): () => void {
 }
 
 const THEME_STYLE_EL_ID = 'marklite-theme-sheet';
+let adoptedThemeSheet: CSSStyleSheet | null = null;
+let adoptedThemeCssCache = '';
 
 export function ensureThemeStylesheet(): void {
   if (typeof document === 'undefined') return;
-  let el = document.getElementById(THEME_STYLE_EL_ID) as HTMLStyleElement | null;
   const css = buildAllThemesStylesheet();
+
+  // Constructable Stylesheet (immune to inline <style> CSP restrictions in modern Chromium / WebView2)
+  try {
+    if (
+      typeof CSSStyleSheet !== 'undefined' &&
+      'adoptedStyleSheets' in document &&
+      typeof CSSStyleSheet.prototype.replaceSync === 'function'
+    ) {
+      if (!adoptedThemeSheet) {
+        adoptedThemeSheet = new CSSStyleSheet();
+        adoptedThemeSheet.replaceSync(css);
+        adoptedThemeCssCache = css;
+        document.adoptedStyleSheets = [
+          ...document.adoptedStyleSheets,
+          adoptedThemeSheet,
+        ];
+      } else if (adoptedThemeCssCache !== css) {
+        adoptedThemeSheet.replaceSync(css);
+        adoptedThemeCssCache = css;
+      }
+      return;
+    }
+  } catch {
+    // Fall back to classic <style> tag below
+  }
+
+  let el = document.getElementById(THEME_STYLE_EL_ID) as HTMLStyleElement | null;
   if (!el) {
     el = document.createElement('style');
     el.id = THEME_STYLE_EL_ID;
@@ -853,6 +959,32 @@ export function ensureThemeStylesheet(): void {
     document.head.appendChild(el);
   } else if (el.textContent !== css) {
     el.textContent = css;
+  }
+}
+
+/**
+ * Apply the active theme cleanly onto <html> via both data-* attributes and direct
+ * CSSOM custom properties (`style.setProperty`), guaranteeing theme switching works
+ * even under strict desktop WebView2 CSP policies.
+ */
+export function applyThemeToDocument(themeMeta: ThemeConfig): void {
+  if (typeof document === 'undefined') return;
+  ensureThemeStylesheet();
+  const root = document.documentElement;
+  root.style.removeProperty('background-color');
+  root.setAttribute('data-theme', themeMeta.id);
+  root.setAttribute('data-archetype', themeMeta.style.archetype);
+  root.setAttribute('data-corners', themeMeta.style.radiusScale);
+
+  const vars = getThemeCssVariables(themeMeta);
+  for (const [key, value] of Object.entries(vars)) {
+    root.style.setProperty(key, value);
+  }
+
+  if (themeMeta.isDark) {
+    root.classList.add('dark');
+  } else {
+    root.classList.remove('dark');
   }
 }
 

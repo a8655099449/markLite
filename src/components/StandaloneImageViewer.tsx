@@ -4,7 +4,7 @@ import { ErrorBoundary } from './ErrorBoundary';
 import { FileTypeIcon } from './FileTypeIcon';
 import { ImageViewer } from './ImageViewer';
 import {
-  ensureThemeStylesheet,
+  applyThemeToDocument,
   MINIMALIST_THEMES,
   setActiveThemeId,
 } from '../constants/themes';
@@ -47,20 +47,11 @@ export const StandaloneImageViewer: React.FC = () => {
 
   // Apply persisted MarkLite theme so standalone window matches user preference
   useEffect(() => {
-    ensureThemeStylesheet();
     const savedTheme = safeLocalStorage.getItem(THEME_STORAGE_KEY);
     const themeMeta =
       MINIMALIST_THEMES.find((t) => t.id === savedTheme) || MINIMALIST_THEMES[0];
-    const root = document.documentElement;
-    root.setAttribute('data-theme', themeMeta.id);
-    root.setAttribute('data-archetype', themeMeta.style.archetype);
-    root.setAttribute('data-corners', themeMeta.style.radiusScale);
+    applyThemeToDocument(themeMeta);
     setActiveThemeId(themeMeta.id);
-    if (themeMeta.isDark) {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
   }, []);
 
   // Track window maximize state for restore icon

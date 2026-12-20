@@ -14,10 +14,15 @@ import {
   formatMarkdownDocument,
   isFormattableMarkdownDoc,
 } from './markdownFormat';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   clampContextMenuPosition,
+  formatImageMarkdown,
   resolveEditorContextMenuStates,
 } from './editorContextMenuHelpers';
+import { resolveDesktopImageSaveTarget } from './localFileBridge';
+import { getThemeById, getThemeCssVariables } from '../constants/themes';
 
 // ---------------------------------------------------------------------------
 // Issue 1: SettingsModal initialCategory resolution
@@ -231,3 +236,93 @@ test('resolveEditorContextMenuStates computes disabled states for readOnly and p
   assert.equal(preview.pasteDisabled, true);
   assert.equal(preview.selectAllDisabled, false);
 });
+
+// ---------------------------------------------------------------------------
+// Follow-up fixes: Desktop image save target, preview image copy Markdown,
+// CSP-safe theme CSS variables & index.html inline <style> guard
+// ---------------------------------------------------------------------------
+
+test('resolveDesktopImageSaveTarget prioritizes customImageDir > docFilePath > defaultDocDir > app-default', () => {
+  assert.deepEqual(
+    resolveDesktopImageSaveTarget({
+      docFilePath: 'D:\\Notes\\a.md',
+      customImageDir: 'D:\\ImgStore',
+      defaultDocDir: 'D:\\DefaultDocs',
+    }),
+    {
+      docFilePath: 'D:\\Notes\\a.md',
+      customImageDir: 'D:\\ImgStore',
+      storageKind: 'custom',
+    }
+  );
+
+  assert.deepEqual(
+    resolveDesktopImageSaveTarget({
+      docFilePath: 'D:\\Notes\\a.md',
+      customImageDir: '   ',
+      defaultDocDir: 'D:\\DefaultDocs',
+    }),
+    {
+      docFilePath: 'D:\\Notes\\a.md',
+      customImageDir: null,
+      storageKind: 'doc-sibling',
+    }
+  );
+
+  assert.deepEqual(
+    resolveDesktopImageSaveTarget({
+      docFilePath: undefined,
+      customImageDir: '',
+      defaultDocDir: 'D:\\DefaultDocs',
+    }),
+    {
+      docFilePath: 'D:\\DefaultDocs\\_draft.md',
+      customImageDir: null,
+      storageKind: 'default-doc-sibling',
+    }
+  );
+
+  assert.deepEqual(
+    resolveDesktopImageSaveTarget({
+      docFilePath: undefined,
+      customImageDir: '',
+      defaultDocDir: '',
+    }),
+    {
+      docFilePath: null,
+      customImageDir: null,
+      storageKind: 'app-default',
+    }
+  );
+});
+
+test('formatImageMarkdown outputs clean Markdown syntax and handles special characters', () => {
+  assert.equal(
+    formatImageMarkdown('架构图', 'images/arch.webp'),
+    '![架构图](images/arch.webp)'
+  );
+  assert.equal(formatImageMarkdown('', 'https://example.com/a.png'), '![](https://example.com/a.png)');
+  assert.equal(
+    formatImageMarkdown('图[1]\n说明', 'images/my photo (1).png'),
+    '![图\\[1\\] 说明](<images/my photo (1).png>)'
+  );
+  assert.equal(formatImageMarkdown('ignored', '   '), '');
+});
+
+test('getThemeCssVariables exposes full theme palette and structural tokens for direct CSSOM application', () => {
+  const obsidianVars = getThemeCssVariables(getThemeById('obsidian'));
+  assert.equal(obsidianVars['--bg-canvas'], '#111215');
+  assert.equal(obsidianVars['--text-primary'], '#e6e8ec');
+  assert.equal(obsidianVars['--style-clip'], 'none');
+
+  const cyberVars = getThemeCssVariables(getThemeById('cyberpunk'));
+  assert.equal(cyberVars['--bg-canvas'], '#080911');
+  assert.notEqual(cyberVars['--style-pattern'], 'none');
+  assert.ok(cyberVars['--style-clip'].startsWith('polygon('));
+});
+
+test('index.html contains no inline <style> tags that would disable Tauri CSP unsafe-inline', () => {
+  const html = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+  assert.equal(/<style[\s>]/i.test(html), false, 'index.html must not contain inline <style> tags');
+});
+

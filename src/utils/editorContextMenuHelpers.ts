@@ -56,3 +56,24 @@ export function resolveEditorContextMenuStates(params: {
     selectAllDisabled: false,
   };
 }
+
+export interface EditorContextMenuImageTarget {
+  src: string;
+  alt: string;
+}
+
+/**
+ * Format a clean, valid Markdown image snippet `![alt](src)` suitable for clipboard copy.
+ */
+export function formatImageMarkdown(alt: string, src: string): string {
+  const cleanSrc = (src || '').replace(/[\r\n]+/g, '').trim();
+  if (!cleanSrc) return '';
+  const cleanAlt = (alt || '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/([[\]])/g, '\\$1')
+    .trim();
+  const needsAngleBrackets = /[\s()]/.test(cleanSrc);
+  const formattedSrc = needsAngleBrackets ? `<${cleanSrc}>` : cleanSrc;
+  return `![${cleanAlt}](${formattedSrc})`;
+}
+

@@ -171,7 +171,11 @@ const SafeMarkdownImage: React.FC<{
 
   if (failed || !resolvedSrc || resolvedSrc === '#') {
     return (
-      <span className="inline-flex items-center gap-2 px-3.5 py-2.5 my-2 rounded-lg border bg-subtle border-hairline text-ink-muted text-xs">
+      <span
+        data-md-image-src={src}
+        data-md-image-alt={alt || ''}
+        className="inline-flex items-center gap-2 px-3.5 py-2.5 my-2 rounded-lg border bg-subtle border-hairline text-ink-muted text-xs"
+      >
         <ImageOff className="w-4 h-4 shrink-0" aria-hidden="true" />
         <span>图片：{alt || '未提供描述'}</span>
       </span>
@@ -179,10 +183,16 @@ const SafeMarkdownImage: React.FC<{
   }
 
   return (
-    <span className="group/img relative inline-block my-3 max-w-full">
+    <span
+      data-md-image-src={src}
+      data-md-image-alt={alt || ''}
+      className="group/img relative inline-block my-3 max-w-full"
+    >
       <img
         src={resolvedSrc}
         alt={alt || 'Markdown 插图'}
+        data-md-image-src={src}
+        data-md-image-alt={alt || ''}
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
         onClick={(e) => {
@@ -1808,7 +1818,9 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
         block.endLine,
         nextText
       );
-      onChange(next);
+      if (next !== markdown) {
+        onChange(next);
+      }
       setEditingBlockId(null);
       setSlashDismissed(false);
       onEditorBlur?.();
@@ -1820,7 +1832,9 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
         return;
       }
       const next = replaceBlockLines(markdown, lineIndex, lineIndex, nextText);
-      onChange(next);
+      if (next !== markdown) {
+        onChange(next);
+      }
       setEditingLineIndex(null);
       setSlashDismissed(false);
       onEditorBlur?.();

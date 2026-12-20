@@ -66,6 +66,7 @@ import {
   VALID_PROSE_FONT_MODES,
 } from './constants/fonts';
 import {
+  applyThemeToDocument,
   ensureThemeStylesheet,
   INITIAL_DOCUMENTS,
   MINIMALIST_THEMES,
@@ -189,6 +190,10 @@ import {
   formatMarkdownDocument,
   isFormattableMarkdownDoc,
 } from './utils/markdownFormat';
+import {
+  formatImageMarkdown,
+  type EditorContextMenuImageTarget,
+} from './utils/editorContextMenuHelpers';
 import { parseCrossFormatWikiLink } from './utils/crossFormatLink';
 import { isWebCompatibilityMode, safeLocalStorage } from './utils/safeStorage';
 import { exportWeChatHtml } from './utils/wechatExport';
@@ -508,6 +513,7 @@ export default function App() {
     editable: boolean;
     hasSelection: boolean;
     targetTextarea: HTMLTextAreaElement | null;
+    imageTarget?: EditorContextMenuImageTarget | null;
   } | null>(null);
   const lastFormatUndoRef = useRef<{
     docId: string;
@@ -608,6 +614,10 @@ export default function App() {
   imageAssetsRef.current = imageAssets;
   const documentsRef = useRef<MarkdownDocument[]>(documents);
   documentsRef.current = documents;
+  const activeDocIdRef = useRef<string>(activeDocId);
+  activeDocIdRef.current = activeDocId;
+  const settingsRef = useRef<EditorSettings>(settings);
+  settingsRef.current = settings;
   const statusTimerRef = useRef<number | null>(null);
   const autoSavingIdsRef = useRef<Set<string>>(new Set());
   const lastAutoSavedSigRef = useRef<Map<string, string>>(new Map());
@@ -726,20 +736,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    ensureThemeStylesheet();
-    const root = document.documentElement;
     const themeMeta =
       MINIMALIST_THEMES.find((t) => t.id === theme) || MINIMALIST_THEMES[0];
-    root.setAttribute('data-theme', themeMeta.id);
-    root.setAttribute('data-archetype', themeMeta.style.archetype);
-    root.setAttribute('data-corners', themeMeta.style.radiusScale);
+    applyThemeToDocument(themeMeta);
     setActiveThemeId(themeMeta.id);
     syncThemeFavicon(themeMeta.id);
-    if (themeMeta.isDark) {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
     safeLocalStorage.setItem(STORAGE_KEYS.theme, themeMeta.id);
   }, [theme]);
 
@@ -988,6 +989,7 @@ export default function App() {
   const activeDoc = useMemo(() => {
     return documents.find((d) => d.id === activeDocId) || documents[0];
   }, [documents, activeDocId]);
+  activeDocIdRef.current = activeDoc.id;
   const activeDocKind = getDocumentKind(activeDoc);
 
   const [splitPreviewMarkdown, setSplitPreviewMarkdown] = useState<string>(activeDoc.content);
@@ -1227,8 +1229,12 @@ export default function App() {
       }
 
       inFlightLocalImagesRef.current.add(cacheKey);
+      const fallbackDocHint =
+        !currentDocPath && settings.defaultDocDir?.trim()
+          ? `${settings.defaultDocDir.trim().replace(/[\\/]+$/, '')}/_draft.md`
+          : undefined;
       const loader = isDesktop
-        ? readLocalImageForDocument(currentDocPath, trimmed)
+        ? readLocalImageForDocument(currentDocPath || fallbackDocHint, trimmed)
         : readBrowserWorkspaceRelativeImage(activeDoc.id, trimmed);
       void loader
         .then((dataUrl) => {
@@ -1247,7 +1253,7 @@ export default function App() {
           inFlightLocalImagesRef.current.delete(cacheKey);
         });
     }
-  }, [activeDoc.content, activeDoc.filePath, activeDoc.id, imageRetryTick]);
+  }, [activeDoc.content, activeDoc.filePath, activeDoc.id, imageRetryTick, settings.defaultDocDir]);
 
   const effectiveProseFontClass = useMemo(() => {
     const currentTheme = MINIMALIST_THEMES.find((t) => t.id === theme);
@@ -1262,15 +1268,17 @@ export default function App() {
 
   const updateActiveContent = useCallback(
     (nextContent: string) => {
-      setDocuments((prev) =>
-        prev.map((doc) =>
-          doc.id === activeDoc.id
-            ? { ...doc, content: nextContent, isDirty: true, updatedAt: Date.now() }
-            : doc
-        )
+      const targetId = activeDocIdRef.current;
+      const now = Date.now();
+      const nextDocs = documentsRef.current.map((doc) =>
+        doc.id === targetId
+          ? { ...doc, content: nextContent, isDirty: true, updatedAt: now }
+          : doc
       );
+      documentsRef.current = nextDocs;
+      setDocuments(nextDocs);
     },
-    [activeDoc.id]
+    []
   );
 
   const syncRenamedPathInSidebar = useCallback(
@@ -1456,6 +1464,7 @@ export default function App() {
         const persisted = await persistImageForDocument({
           doc: activeDoc,
           customImageDir: settings.customImageDir,
+          defaultDocDir: settings.defaultDocDir,
           compressed,
         });
         setImageAssets((prev) => ({
@@ -1473,9 +1482,13 @@ export default function App() {
         showToast(`已上传 ${uploadedToHostCount} 张图片至图床`);
       } else if (savedLocalCount > 0) {
         showToast(
-          settings.customImageDir
-            ? `图片已保存至指定目录`
-            : `图片已保存至同级 /images 目录`
+          settings.customImageDir?.trim()
+            ? '图片已保存至指定目录'
+            : activeDoc.filePath
+              ? '图片已保存至同级 /images 目录'
+              : settings.defaultDocDir?.trim()
+                ? '图片已保存至默认文稿 /images 目录'
+                : '图片已保存至本地 MarkLite/images 目录'
         );
       }
 
@@ -1484,6 +1497,7 @@ export default function App() {
     [
       activeDoc,
       settings.customImageDir,
+      settings.defaultDocDir,
       settings.imageHostEnabled,
       settings.imageHostEndpoint,
       settings.imageHostFieldName,
@@ -1697,6 +1711,16 @@ export default function App() {
         hasSelection = Boolean(sel && sel.toString().length > 0);
       }
 
+      const imgContainer =
+        pane === 'preview'
+          ? targetEl?.closest<HTMLElement>('[data-md-image-src]')
+          : null;
+      const rawImgSrc = imgContainer?.getAttribute('data-md-image-src') || '';
+      const rawImgAlt = imgContainer?.getAttribute('data-md-image-alt') || '';
+      const imageTarget: EditorContextMenuImageTarget | null = rawImgSrc
+        ? { src: rawImgSrc, alt: rawImgAlt }
+        : null;
+
       setEditorContextMenu({
         x: e.clientX,
         y: e.clientY,
@@ -1704,6 +1728,7 @@ export default function App() {
         editable,
         hasSelection,
         targetTextarea,
+        imageTarget,
       });
     },
     [activeDoc]
@@ -1995,11 +2020,14 @@ export default function App() {
   ]);
 
   const handleAutoSaveDoc = useCallback(
-    async (docId: string = activeDoc.id, options?: { quiet?: boolean }) => {
-      const effectiveSaveMode = settings.saveMode || 'blur';
+    async (docId?: string, options?: { quiet?: boolean }) => {
+      const effectiveSettings = settingsRef.current;
+      const effectiveSaveMode = effectiveSettings.saveMode || 'blur';
       if (effectiveSaveMode === 'manual') return;
 
-      const targetDoc = documents.find((d) => d.id === docId);
+      const resolvedDocId = docId ?? activeDocIdRef.current;
+      const currentDocs = documentsRef.current;
+      const targetDoc = currentDocs.find((d) => d.id === resolvedDocId);
       if (!targetDoc || !targetDoc.isDirty) return;
 
       const sig = `${targetDoc.id}:${targetDoc.updatedAt}`;
@@ -2009,11 +2037,12 @@ export default function App() {
 
       const canPersistToLocal =
         getDocumentKind(targetDoc) !== 'pdf' &&
-        (hasBoundLocalTarget(targetDoc) || Boolean(settings.defaultDocDir?.trim()));
+        (hasBoundLocalTarget(targetDoc) || Boolean(effectiveSettings.defaultDocDir?.trim()));
 
       if (!canPersistToLocal) {
         try {
-          safeLocalStorage.setItem(STORAGE_KEYS.docs, JSON.stringify(documents));
+          safeLocalStorage.setItem(STORAGE_KEYS.docs, JSON.stringify(currentDocs));
+          void saveDocumentsSnapshotToIdb(currentDocs);
           lastAutoSavedSigRef.current.set(targetDoc.id, sig);
           if (!options?.quiet) {
             showToast('草稿已自动保存');
@@ -2033,7 +2062,7 @@ export default function App() {
           const docxBytes = buildDocxBytes(targetDoc.content, targetDoc.title, preserved);
           const res = await saveDocxDocumentToLocal(targetDoc, docxBytes, {
             forceSaveAs: false,
-            defaultDocDir: settings.defaultDocDir,
+            defaultDocDir: effectiveSettings.defaultDocDir,
             onDownloadFallback: (filename, bytes) =>
               triggerBinaryDownload(
                 filename,
@@ -2043,18 +2072,18 @@ export default function App() {
           });
           if (res.saved) {
             lastAutoSavedSigRef.current.set(targetDoc.id, sig);
-            setDocuments((prev) =>
-              prev.map((d) =>
-                d.id === targetDoc.id && d.updatedAt === targetDoc.updatedAt
-                  ? {
-                      ...d,
-                      filePath: res.path ?? d.filePath,
-                      title: res.name || d.title,
-                      isDirty: false,
-                    }
-                  : d
-              )
+            const nextDocs = documentsRef.current.map((d) =>
+              d.id === targetDoc.id && d.updatedAt === targetDoc.updatedAt
+                ? {
+                    ...d,
+                    filePath: res.path ?? d.filePath,
+                    title: res.name || d.title,
+                    isDirty: false,
+                  }
+                : d
             );
+            documentsRef.current = nextDocs;
+            setDocuments(nextDocs);
             if (!options?.quiet) {
               showToast(`已自动保存：${res.name || targetDoc.title}.docx`);
             }
@@ -2063,9 +2092,9 @@ export default function App() {
         }
         const { result, migratedPreviewMap } = await saveMarkdownDocumentToLocal(targetDoc, {
           forceSaveAs: false,
-          defaultDocDir: settings.defaultDocDir,
-          customImageDir: settings.customImageDir,
-          imageAssets,
+          defaultDocDir: effectiveSettings.defaultDocDir,
+          customImageDir: effectiveSettings.customImageDir,
+          imageAssets: imageAssetsRef.current,
           onDownloadFallback: (filename, content) =>
             triggerDownload(filename, 'text/markdown;charset=utf-8', content),
         });
@@ -2081,38 +2110,37 @@ export default function App() {
             diskBaselineRef.current.set(targetDoc.id, savedContent);
             recordRecentFile(savedTitle, savedPath);
           }
-          setDocuments((prev) =>
-            prev.map((d) =>
-              d.id === targetDoc.id && d.updatedAt === targetDoc.updatedAt
-                ? {
-                    ...d,
-                    filePath: savedPath,
-                    title: savedTitle,
-                    content: savedContent,
-                    isDirty: false,
-                  }
-                : d
-            )
+          const nextDocs = documentsRef.current.map((d) =>
+            d.id === targetDoc.id && d.updatedAt === targetDoc.updatedAt
+              ? {
+                  ...d,
+                  filePath: savedPath,
+                  title: savedTitle,
+                  content: savedContent,
+                  isDirty: false,
+                }
+              : d
           );
+          documentsRef.current = nextDocs;
+          setDocuments(nextDocs);
           if (!options?.quiet) {
             showToast(`已自动保存：${savedTitle || '新文稿'}`);
           }
         }
-      } catch {
-        // Silently skip auto-save failure if browser handle permission lapsed
+      } catch (err) {
+        if (isTauriNativeClient() && !options?.quiet) {
+          showToast(
+            err instanceof Error ? `自动保存失败：${err.message}` : '自动保存失败'
+          );
+        }
       } finally {
         autoSavingIdsRef.current.delete(targetDoc.id);
       }
     },
     [
-      activeDoc.id,
-      documents,
-      imageAssets,
       recordRecentFile,
-      settings.customImageDir,
-      settings.defaultDocDir,
-      settings.saveMode,
       showToast,
+      triggerBinaryDownload,
       triggerDownload,
     ]
   );
@@ -5624,8 +5652,55 @@ export default function App() {
           editable={editorContextMenu.editable}
           hasSelection={editorContextMenu.hasSelection}
           canFormatMarkdown={isFormattableMarkdownDoc(activeDoc)}
+          imageTarget={editorContextMenu.imageTarget}
           onClose={() => setEditorContextMenu(null)}
           onFormatMarkdown={() => handleFormatMarkdown(activeDoc)}
+          onCopyImageMarkdown={(imgTarget) => {
+            const md = formatImageMarkdown(imgTarget.alt, imgTarget.src);
+            if (!md) return;
+            const fallbackCopy = () => {
+              const ta = document.createElement('textarea');
+              ta.value = md;
+              ta.style.position = 'fixed';
+              ta.style.opacity = '0';
+              document.body.appendChild(ta);
+              ta.select();
+              document.execCommand('copy');
+              document.body.removeChild(ta);
+              showToast('已复制图片 Markdown');
+            };
+            if (navigator.clipboard?.writeText) {
+              void navigator.clipboard
+                .writeText(md)
+                .then(() => showToast('已复制图片 Markdown'))
+                .catch(fallbackCopy);
+            } else {
+              fallbackCopy();
+            }
+          }}
+          onCopyImageSrc={(imgTarget) => {
+            const src = imgTarget.src.trim();
+            if (!src) return;
+            const fallbackCopy = () => {
+              const ta = document.createElement('textarea');
+              ta.value = src;
+              ta.style.position = 'fixed';
+              ta.style.opacity = '0';
+              document.body.appendChild(ta);
+              ta.select();
+              document.execCommand('copy');
+              document.body.removeChild(ta);
+              showToast('已复制图片链接');
+            };
+            if (navigator.clipboard?.writeText) {
+              void navigator.clipboard
+                .writeText(src)
+                .then(() => showToast('已复制图片链接'))
+                .catch(fallbackCopy);
+            } else {
+              fallbackCopy();
+            }
+          }}
           onCut={() => {
             if (editorContextMenu.pane === 'source') {
               const cut = sourceEditorRef.current?.cutSelection() || '';

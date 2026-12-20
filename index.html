@@ -13,9 +13,10 @@
     <script>
       (function () {
         try {
-          var t = localStorage.getItem('marklite_theme_v2') || 'paper';
+          var t = localStorage.getItem('marklite_theme_v2') || 'pure';
           var darkMap = {
-            obsidian: '#111113',
+            obsidian: '#111215',
+            cyberpunk: '#080911',
             pico8_dark: '#1d2b53',
             arcade_crt: '#0d091f',
             dos_blue: '#000084',
@@ -23,9 +24,9 @@
             dungeon_8bit: '#18141c'
           };
           var lightMap = {
-            paper: '#ffffff',
-            warm: '#f8f5ee',
-            mist: '#f4f6f8',
+            pure: '#fafafa',
+            paper: '#f6f4ef',
+            mist: '#f1f4f6',
             pixel: '#f0ede4',
             gameboy: '#c4d69b',
             famicom: '#f4efe6',
@@ -35,24 +36,12 @@
           };
           var bg = darkMap[t] || lightMap[t];
           if (bg) {
-            document.documentElement.style.backgroundColor = bg;
+            document.documentElement.style.setProperty('--bg-canvas', bg);
             if (darkMap[t]) document.documentElement.classList.add('dark');
           }
         } catch (e) {}
       })();
     </script>
-    <style>
-      html, body, #root { height: 100%; margin: 0; }
-      .boot-shell {
-        height: 100%;
-        width: 100%;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        font: 12px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
-        color: rgba(120, 120, 128, 0.85);
-      }
-    </style>
   </head>
   <body>
     <div id="root"><div class="boot-shell">MarkLite</div></div>
