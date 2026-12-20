@@ -2,6 +2,14 @@
 
 记录 MarkLite 桌面端与网页版各版本的重点功能迭代与问题修复。
 
+## v0.5.2 (2026-12-20)
+
+### 新增与优化
+- **新增自建服务器镜像更新源（零限流、国内高速）**：
+  - 检查更新改为优先请求 `https://releases.kkjss.top/marklite/latest.json`，不可达时自动无缝兜底 GitHub Releases API。
+  - Rust 原生更新下载器与 CSP 同步放行 `releases.kkjss.top`。
+  - 新增 `scripts/publish-selfhost-release.mjs` 并接入 GitHub Actions 发布流程，自动同步安装包与 `latest.json`（保留最近 5 个版本）。
+
 ## v0.5.1 (2026-12-20)
 
 ### 新增与优化
