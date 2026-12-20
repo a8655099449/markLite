@@ -2,6 +2,11 @@
 
 记录 MarkLite 桌面端与网页版各版本的重点功能迭代与问题修复。
 
+## v0.5.0 (2026-12-20)
+
+### 新增与优化
+- feat(windows): add Windows Explorer Preview Pane handler support (70a2958)
+
 ## v0.4.9 (2026-12-19)
 
 ### 新增与优化
