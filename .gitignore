@@ -8,8 +8,8 @@ coverage/
 !.env.example
 release/
 src-tauri/target/
+src-tauri/preview-handler/target/
+src-tauri/windows/marklite_preview.dll
 public/assets/aistudio/
 __pycache__/
 *.pyc
-
-

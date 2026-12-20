@@ -55,6 +55,12 @@ interface ImageViewerProps {
   onRevealDoc?: (filePath: string) => void;
   onInsertIntoDocument?: (file: File) => void;
   onNotify: (msg: string) => void;
+  /** Enable Tauri frameless window drag-region on empty toolbar space */
+  windowDragRegion?: boolean;
+  /** Double-click handler on empty toolbar space (e.g. toggle maximize) */
+  onToolbarDoubleClick?: () => void;
+  /** Optional pinned right-side controls (e.g. open-in-editor & native window buttons) */
+  trailingSlot?: React.ReactNode;
 }
 
 interface ImageHistoryEntry {
@@ -101,6 +107,9 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
   onRevealDoc,
   onInsertIntoDocument,
   onNotify,
+  windowDragRegion = false,
+  onToolbarDoubleClick,
+  trailingSlot,
 }) => {
   const stageRef = useRef<HTMLDivElement>(null);
   const imgBoxRef = useRef<HTMLDivElement>(null);
@@ -781,15 +790,37 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
 
   return (
     <div className="w-full h-full flex-1 flex flex-col min-w-0 min-h-0 bg-canvas select-none">
-      {/* Main Image Viewer Toolbar */}
-      <div className="no-print h-10 px-3 border-b border-hairline bg-surface flex items-center justify-between gap-2 text-xs shrink-0 overflow-x-auto">
-        <div className="flex items-center gap-2 shrink-0">
+      {/* Main Image Viewer Toolbar (single unified bar in both embedded & standalone modes) */}
+      <div
+        data-testid="image-viewer-toolbar"
+        data-tauri-drag-region={windowDragRegion ? '' : undefined}
+        onDoubleClick={(e) => {
+          if (!onToolbarDoubleClick) return;
+          if ((e.target as HTMLElement).closest('button, input, a, [role="button"]')) {
+            return;
+          }
+          onToolbarDoubleClick();
+        }}
+        className="no-print h-10 px-3 border-b border-hairline bg-surface flex items-center gap-2 text-xs shrink-0"
+      >
+        <div
+          data-tauri-drag-region={windowDragRegion ? '' : undefined}
+          className="flex-1 min-w-0 h-full flex items-center justify-between gap-2 overflow-x-auto"
+        >
+        <div
+          data-tauri-drag-region={windowDragRegion ? '' : undefined}
+          className="flex items-center gap-2 shrink-0"
+        >
           <FileTypeIcon
             kind="image"
             fileName={filePath || title}
             className="w-4 h-4 shrink-0"
           />
-          <span className="font-medium text-ink truncate max-w-[150px]">
+          <span
+            data-tauri-drag-region={windowDragRegion ? '' : undefined}
+            title={filePath || title || '图片预览'}
+            className="font-medium text-ink truncate max-w-[160px]"
+          >
             {title || '图片预览'}
           </span>
           {hasUnsavedEdit && (
@@ -798,12 +829,18 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
             </span>
           )}
           {naturalSize && (
-            <span className="hidden lg:inline text-[11px] text-ink-muted tabular-nums">
+            <span
+              data-tauri-drag-region={windowDragRegion ? '' : undefined}
+              className="hidden lg:inline text-[11px] text-ink-muted tabular-nums"
+            >
               {naturalSize.w} × {naturalSize.h}
             </span>
           )}
           {fileBytes && (
-            <span className="text-[11px] text-ink-muted tabular-nums">
+            <span
+              data-tauri-drag-region={windowDragRegion ? '' : undefined}
+              className="hidden lg:inline text-[11px] text-ink-muted tabular-nums"
+            >
               · {formatBytes(fileBytes.byteLength)}
             </span>
           )}
@@ -1043,6 +1080,13 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
             </button>
           )}
         </div>
+        </div>
+
+        {trailingSlot && (
+          <div className="shrink-0 flex items-center gap-1 pl-2 border-l border-hairline">
+            {trailingSlot}
+          </div>
+        )}
       </div>
 
       {/* Contextual Sub-Bar: 1. 3-Tier Compression */}

@@ -577,6 +577,30 @@ function collectLiteArtifacts(version) {
   return copied;
 }
 
+function buildWindowsPreviewHandlerDll() {
+  if (process.platform !== 'win32') return;
+  const crateDir = path.join(ROOT_DIR, 'src-tauri', 'preview-handler');
+  const manifestPath = path.join(crateDir, 'Cargo.toml');
+  if (!fs.existsSync(manifestPath)) {
+    return;
+  }
+  logStep('PREVIEW-DLL', '编译 Windows 资源管理器预览窗格组件 (marklite_preview.dll)...');
+  runCommandOrThrow('cargo', [
+    'build',
+    '--release',
+    '--manifest-path',
+    manifestPath,
+  ]);
+  const builtDll = path.join(crateDir, 'target', 'release', 'marklite_preview.dll');
+  const targetDll = path.join(ROOT_DIR, 'src-tauri', 'windows', 'marklite_preview.dll');
+  if (!fs.existsSync(builtDll)) {
+    throw new Error(`预览组件构建完成但未找到产物: ${builtDll}`);
+  }
+  fs.copyFileSync(builtDll, targetDll);
+  const size = fs.statSync(targetDll).size;
+  logStep('PREVIEW-DLL', `已就绪: src-tauri/windows/marklite_preview.dll (${formatBytes(size)})`);
+}
+
 function buildLiteEngine(version) {
   logStep('LITE', '启动 Lite 轻量引擎打包 (Tauri v2 + OS Native WebView, 目标 < 2MB)...');
   if (!commandExists('cargo')) {
@@ -584,6 +608,9 @@ function buildLiteEngine(version) {
       '未检测到 Rust/Cargo 编译链。请先安装 Rust (https://rustup.rs) 或推送至 GitHub 使用内置 GitHub Actions 云端自动构建。'
     );
   }
+
+  // Compile optional Windows Explorer Preview Pane COM DLL before NSIS bundling
+  buildWindowsPreviewHandlerDll();
 
   const bundles = getLiteBundlesForCurrentOs();
   const hasAppleSigning =

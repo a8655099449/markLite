@@ -1,0 +1,20 @@
+[package]
+name = "marklite-preview-handler"
+version = "0.5.0"
+description = "MarkLite Windows File Explorer Preview Pane COM Handler (IPreviewHandler)"
+authors = ["MarkLite Contributors"]
+license = "MIT"
+edition = "2021"
+
+[lib]
+name = "marklite_preview"
+crate-type = ["cdylib"]
+
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

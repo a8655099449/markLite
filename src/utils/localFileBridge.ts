@@ -1,5 +1,11 @@
 import type { DocKind, MarkdownDocument, TextFileEncoding } from '../types/editor';
 import {
+  DEFAULT_WINDOWS_PREVIEW_STATUS,
+  normalizeWindowsPreviewStatus,
+  type WindowsPreviewGroupId,
+  type WindowsPreviewHandlerStatus,
+} from './windowsPreviewHandler';
+import {
   detectDocKindFromName,
   isSupportedDocFileName,
   isZipBundleFileName,
@@ -2313,6 +2319,53 @@ export async function setImageContextMenu(enabled: boolean): Promise<boolean> {
     throw new Error('仅桌面客户端支持配置图片右键菜单');
   }
   return Boolean(await invoke<boolean>('set_image_context_menu', { enabled }));
+}
+
+export async function getWindowsPreviewHandlerStatus(): Promise<WindowsPreviewHandlerStatus> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    return {
+      ...DEFAULT_WINDOWS_PREVIEW_STATUS,
+      enabledGroups: { ...DEFAULT_WINDOWS_PREVIEW_STATUS.enabledGroups },
+    };
+  }
+  try {
+    const raw = await invoke<Partial<WindowsPreviewHandlerStatus>>(
+      'get_windows_preview_handler_status'
+    );
+    return normalizeWindowsPreviewStatus(raw);
+  } catch {
+    return {
+      ...DEFAULT_WINDOWS_PREVIEW_STATUS,
+      enabledGroups: { ...DEFAULT_WINDOWS_PREVIEW_STATUS.enabledGroups },
+    };
+  }
+}
+
+export async function setWindowsPreviewHandlerGroup(
+  group: WindowsPreviewGroupId,
+  enabled: boolean
+): Promise<WindowsPreviewHandlerStatus> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    throw new Error('仅 Windows 桌面客户端支持配置文件资源管理器预览窗格');
+  }
+  const raw = await invoke<Partial<WindowsPreviewHandlerStatus>>(
+    'set_windows_preview_handler_group',
+    { group, enabled }
+  );
+  return normalizeWindowsPreviewStatus(raw);
+}
+
+export async function restoreWindowsDefaultPreviews(): Promise<WindowsPreviewHandlerStatus> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    throw new Error('仅 Windows 桌面客户端支持还原系统默认预览');
+  }
+  const raw = await invoke<Partial<WindowsPreviewHandlerStatus>>(
+    'restore_windows_default_previews'
+  );
+  return normalizeWindowsPreviewStatus(raw);
 }
 
 export interface NativeLosslessCompressOutcome {

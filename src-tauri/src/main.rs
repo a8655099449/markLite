@@ -2935,9 +2935,336 @@ fn open_windows_default_apps() -> Result<(), String> {
             .map_err(|e| format!("无法打开系统默认应用设置: {e}"))?;
         Ok(())
     }
-#[cfg(not(windows))]
+    #[cfg(not(windows))]
     {
         Err("仅 Windows 支持跳转系统默认应用设置。".to_string())
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WindowsPreviewEnabledGroups {
+    markdown: bool,
+    images: bool,
+    structured: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WindowsPreviewHandlerStatus {
+    supported: bool,
+    dll_installed: bool,
+    dll_path: Option<String>,
+    enabled_groups: WindowsPreviewEnabledGroups,
+}
+
+#[cfg(windows)]
+const PREVIEW_HANDLER_CLSID: &str = "{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}";
+#[cfg(windows)]
+const PREVIEW_HANDLER_IID: &str = "{8895b1c6-b41f-4c1c-a562-0d564250836f}";
+#[cfg(windows)]
+const PREVHOST_APP_ID: &str = "{6d2b5079-2f0b-48dd-ab7f-97cec514d30b}";
+#[cfg(windows)]
+const PREVIEW_BACKUP_KEY: &str = r"HKCU\Software\MarkLite\PreviewHandlerBackup";
+#[cfg(windows)]
+const PREVIEW_MARKDOWN_EXTS: [&str; 2] = [".md", ".markdown"];
+#[cfg(windows)]
+const PREVIEW_IMAGE_EXTS: [&str; 6] = [".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico"];
+#[cfg(windows)]
+const PREVIEW_STRUCTURED_EXTS: [&str; 8] = [
+    ".json", ".yaml", ".yml", ".toml", ".ini", ".log", ".csv", ".tsv",
+];
+
+#[cfg(windows)]
+#[link(name = "shell32")]
+extern "system" {
+    fn SHChangeNotify(
+        w_event_id: i32,
+        u_flags: u32,
+        dw_item1: *const std::ffi::c_void,
+        dw_item2: *const std::ffi::c_void,
+    );
+}
+
+#[cfg(windows)]
+fn notify_windows_shell_assoc_changed() {
+    const SHCNE_ASSOCCHANGED: i32 = 0x0800_0000;
+    const SHCNF_IDLIST: u32 = 0x0000;
+    unsafe {
+        SHChangeNotify(
+            SHCNE_ASSOCCHANGED,
+            SHCNF_IDLIST,
+            std::ptr::null(),
+            std::ptr::null(),
+        );
+    }
+}
+
+#[cfg(windows)]
+fn resolve_preview_handler_dll_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let candidate = dir.join("marklite_preview.dll");
+    if candidate.is_file() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+#[cfg(windows)]
+fn query_reg_sz_value(key: &str, value_arg: &str, value_name: Option<&str>) -> Option<String> {
+    let mut cmd = Command::new("reg.exe");
+    cmd.args(["QUERY", key, value_arg]);
+    if let Some(name) = value_name {
+        cmd.arg(name);
+    }
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for line in stdout.lines() {
+        if let Some(idx) = line.find("REG_SZ") {
+            let val = line[idx + "REG_SZ".len()..].trim();
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn query_preview_handler_for_ext(ext: &str) -> Option<String> {
+    let key = format!(r"HKCU\Software\Classes\{ext}\ShellEx\{PREVIEW_HANDLER_IID}");
+    query_reg_sz_value(&key, "/ve", None)
+}
+
+#[cfg(windows)]
+fn is_preview_group_registered(exts: &[&str]) -> bool {
+    exts.iter().all(|ext| {
+        query_preview_handler_for_ext(ext)
+            .map(|v| v.eq_ignore_ascii_case(PREVIEW_HANDLER_CLSID))
+            .unwrap_or(false)
+    })
+}
+
+#[cfg(windows)]
+fn ensure_preview_handler_com_registered(dll_path: &Path) -> Result<(), String> {
+    let dll_str = clean_display_path(dll_path);
+    let clsid_key = format!(r"HKCU\Software\Classes\CLSID\{PREVIEW_HANDLER_CLSID}");
+    let inproc_key = format!(r"{clsid_key}\InprocServer32");
+
+    if !run_reg_hidden(&["ADD", &clsid_key, "/ve", "/d", "MarkLite Preview Handler", "/f"])? {
+        return Err("注册 MarkLite 预览组件 CLSID 失败。".to_string());
+    }
+    let _ = run_reg_hidden(&[
+        "ADD",
+        &clsid_key,
+        "/v",
+        "DisplayName",
+        "/d",
+        "MarkLite 极简预览",
+        "/f",
+    ]);
+    let _ = run_reg_hidden(&[
+        "ADD",
+        &clsid_key,
+        "/v",
+        "AppID",
+        "/d",
+        PREVHOST_APP_ID,
+        "/f",
+    ]);
+    let _ = run_reg_hidden(&[
+        "ADD",
+        &clsid_key,
+        "/v",
+        "DisableLowILProcessIsolation",
+        "/t",
+        "REG_DWORD",
+        "/d",
+        "0",
+        "/f",
+    ]);
+    if !run_reg_hidden(&["ADD", &inproc_key, "/ve", "/d", &dll_str, "/f"])? {
+        return Err("写入预览组件 InprocServer32 路径失败。".to_string());
+    }
+    let _ = run_reg_hidden(&[
+        "ADD",
+        &inproc_key,
+        "/v",
+        "ThreadingModel",
+        "/d",
+        "Apartment",
+        "/f",
+    ]);
+    let _ = run_reg_hidden(&[
+        "ADD",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\PreviewHandlers",
+        "/v",
+        PREVIEW_HANDLER_CLSID,
+        "/d",
+        "MarkLite Preview Handler",
+        "/f",
+    ]);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn enable_preview_handler_for_ext(ext: &str) -> Result<(), String> {
+    // Back up any pre-existing user-level preview handler so we can restore cleanly later
+    if let Some(existing) = query_preview_handler_for_ext(ext) {
+        if !existing.eq_ignore_ascii_case(PREVIEW_HANDLER_CLSID) {
+            let _ = run_reg_hidden(&[
+                "ADD",
+                PREVIEW_BACKUP_KEY,
+                "/v",
+                ext,
+                "/d",
+                &existing,
+                "/f",
+            ]);
+        }
+    }
+    let key = format!(r"HKCU\Software\Classes\{ext}\ShellEx\{PREVIEW_HANDLER_IID}");
+    if !run_reg_hidden(&["ADD", &key, "/ve", "/d", PREVIEW_HANDLER_CLSID, "/f"])? {
+        return Err(format!("写入 {ext} 预览窗格注册表失败。"));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn disable_preview_handler_for_ext(ext: &str) {
+    let key = format!(r"HKCU\Software\Classes\{ext}\ShellEx\{PREVIEW_HANDLER_IID}");
+    let current = query_preview_handler_for_ext(ext);
+    let owned_by_marklite = current
+        .as_deref()
+        .map(|v| v.eq_ignore_ascii_case(PREVIEW_HANDLER_CLSID))
+        .unwrap_or(false);
+    if !owned_by_marklite {
+        return;
+    }
+
+    if let Some(backup) = query_reg_sz_value(PREVIEW_BACKUP_KEY, "/v", Some(ext)) {
+        if !backup.eq_ignore_ascii_case(PREVIEW_HANDLER_CLSID) {
+            let _ = run_reg_hidden(&["ADD", &key, "/ve", "/d", &backup, "/f"]);
+            let _ = run_reg_hidden(&["DELETE", PREVIEW_BACKUP_KEY, "/v", ext, "/f"]);
+            return;
+        }
+    }
+    let _ = run_reg_hidden(&["DELETE", &key, "/f"]);
+}
+
+#[cfg(windows)]
+fn collect_windows_preview_status() -> WindowsPreviewHandlerStatus {
+    let dll = resolve_preview_handler_dll_path();
+    let dll_installed = dll.is_some();
+    let dll_path = dll.as_deref().map(clean_display_path);
+    WindowsPreviewHandlerStatus {
+        supported: true,
+        dll_installed,
+        dll_path,
+        enabled_groups: WindowsPreviewEnabledGroups {
+            markdown: dll_installed && is_preview_group_registered(&PREVIEW_MARKDOWN_EXTS),
+            images: dll_installed && is_preview_group_registered(&PREVIEW_IMAGE_EXTS),
+            structured: dll_installed && is_preview_group_registered(&PREVIEW_STRUCTURED_EXTS),
+        },
+    }
+}
+
+#[tauri::command]
+fn get_windows_preview_handler_status() -> WindowsPreviewHandlerStatus {
+    #[cfg(windows)]
+    {
+        collect_windows_preview_status()
+    }
+    #[cfg(not(windows))]
+    {
+        WindowsPreviewHandlerStatus {
+            supported: false,
+            dll_installed: false,
+            dll_path: None,
+            enabled_groups: WindowsPreviewEnabledGroups {
+                markdown: false,
+                images: false,
+                structured: false,
+            },
+        }
+    }
+}
+
+#[tauri::command]
+fn set_windows_preview_handler_group(
+    group: String,
+    enabled: bool,
+) -> Result<WindowsPreviewHandlerStatus, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (group, enabled);
+        return Err("仅 Windows 客户端支持配置文件资源管理器预览窗格。".to_string());
+    }
+
+    #[cfg(windows)]
+    {
+        let exts: &[&str] = match group.as_str() {
+            "markdown" => &PREVIEW_MARKDOWN_EXTS,
+            "images" => &PREVIEW_IMAGE_EXTS,
+            "structured" => &PREVIEW_STRUCTURED_EXTS,
+            _ => return Err("不支持的预览格式分组。".to_string()),
+        };
+
+        if enabled {
+            let Some(dll_path) = resolve_preview_handler_dll_path() else {
+                return Err(
+                    "未检测到 marklite_preview.dll，请使用 Windows 安装版（setup.exe）安装 MarkLite 后启用。".to_string()
+                );
+            };
+            ensure_preview_handler_com_registered(&dll_path)?;
+            for ext in exts {
+                enable_preview_handler_for_ext(ext)?;
+            }
+        } else {
+            for ext in exts {
+                disable_preview_handler_for_ext(ext);
+            }
+        }
+
+        notify_windows_shell_assoc_changed();
+        Ok(collect_windows_preview_status())
+    }
+}
+
+#[tauri::command]
+fn restore_windows_default_previews() -> Result<WindowsPreviewHandlerStatus, String> {
+    #[cfg(not(windows))]
+    {
+        return Err("仅 Windows 客户端支持还原系统默认预览。".to_string());
+    }
+
+    #[cfg(windows)]
+    {
+        for ext in PREVIEW_MARKDOWN_EXTS
+            .iter()
+            .chain(PREVIEW_IMAGE_EXTS.iter())
+            .chain(PREVIEW_STRUCTURED_EXTS.iter())
+        {
+            disable_preview_handler_for_ext(ext);
+        }
+        let clsid_key = format!(r"HKCU\Software\Classes\CLSID\{PREVIEW_HANDLER_CLSID}");
+        let _ = run_reg_hidden(&["DELETE", &clsid_key, "/f"]);
+        let _ = run_reg_hidden(&[
+            "DELETE",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\PreviewHandlers",
+            "/v",
+            PREVIEW_HANDLER_CLSID,
+            "/f",
+        ]);
+        let _ = run_reg_hidden(&["DELETE", PREVIEW_BACKUP_KEY, "/f"]);
+        notify_windows_shell_assoc_changed();
+        Ok(collect_windows_preview_status())
     }
 }
 
@@ -4042,6 +4369,9 @@ fn main() {
             is_image_context_menu_registered,
             set_image_context_menu,
             open_windows_default_apps,
+            get_windows_preview_handler_status,
+            set_windows_preview_handler_group,
+            restore_windows_default_previews,
             compress_image_lossless,
             pick_save_image_file,
             list_sibling_images,

@@ -197,88 +197,97 @@ export const StandaloneImageViewer: React.FC = () => {
     [currentPath]
   );
 
+  const showFallbackHeader = loadingPath || !currentPath;
+
+  const standaloneTrailingControls = isNative ? (
+    <>
+      {currentPath && (
+        <button
+          type="button"
+          onClick={handleOpenInMainEditor}
+          title="在 MarkLite 主编辑器中打开此图片"
+          className="h-7 px-2 inline-flex items-center gap-1 rounded-md text-[11px] font-medium text-ink-muted hover:text-ink hover:bg-canvas border border-transparent hover:border-hairline transition-colors cursor-pointer"
+        >
+          <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden xl:inline">主编辑器打开</span>
+        </button>
+      )}
+      <div className="flex items-center">
+        <button
+          type="button"
+          onClick={() => void minimizeNativeWindow()}
+          title="最小化"
+          aria-label="最小化"
+          className="w-8 h-7 inline-flex items-center justify-center rounded text-ink-muted hover:text-ink hover:bg-canvas transition-colors cursor-pointer"
+        >
+          <Minus className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => void toggleMaximizeNativeWindow()}
+          title={maximized ? '还原' : '最大化'}
+          aria-label={maximized ? '还原' : '最大化'}
+          className="w-8 h-7 inline-flex items-center justify-center rounded text-ink-muted hover:text-ink hover:bg-canvas transition-colors cursor-pointer"
+        >
+          {maximized ? (
+            <Copy className="w-3 h-3" />
+          ) : (
+            <Square className="w-3 h-3" />
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => void closeNativeWindow()}
+          title="关闭"
+          aria-label="关闭"
+          className="w-8 h-7 inline-flex items-center justify-center rounded text-ink-muted hover:text-white hover:bg-rose-500 transition-colors cursor-pointer"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    </>
+  ) : null;
+
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden bg-canvas text-ink select-none">
-      {/* Compact frameless titlebar */}
-      <header
-        data-tauri-drag-region
-        onDoubleClick={() => {
-          if (isNative) void toggleMaximizeNativeWindow();
-        }}
-        className="h-10 shrink-0 flex items-center justify-between gap-2 px-3 bg-surface border-b border-hairline"
-      >
-        <div
+      {/* Fallback frameless header only when loading or no image is active */}
+      {showFallbackHeader && (
+        <header
+          data-testid="standalone-fallback-header"
           data-tauri-drag-region
-          className="min-w-0 flex items-center gap-2 overflow-hidden"
+          onDoubleClick={(e) => {
+            if ((e.target as HTMLElement).closest('button, input, a')) return;
+            if (isNative) void toggleMaximizeNativeWindow();
+          }}
+          className="h-10 shrink-0 flex items-center justify-between gap-2 px-3 bg-surface border-b border-hairline"
         >
-          <FileTypeIcon
-            kind="image"
-            fileName={fileName}
-            className="w-4 h-4 shrink-0"
-          />
-          <span
+          <div
             data-tauri-drag-region
-            className="text-xs font-medium text-ink truncate"
-            title={currentPath || undefined}
+            className="min-w-0 flex items-center gap-2 overflow-hidden"
           >
-            {fileName}
-          </span>
-          {siblingPaths.length > 1 && siblingIndex >= 0 && (
-            <span className="shrink-0 text-[11px] text-ink-muted tabular-nums px-1.5 py-0.5 rounded bg-canvas border border-hairline/70">
-              {siblingIndex + 1} / {siblingPaths.length}
-            </span>
-          )}
-        </div>
-
-        <div className="shrink-0 flex items-center gap-1">
-          {isNative && currentPath && (
-            <button
-              type="button"
-              onClick={handleOpenInMainEditor}
-              title="在 MarkLite 主编辑器中打开此图片"
-              className="h-7 px-2.5 inline-flex items-center gap-1.5 rounded-md text-[11px] font-medium text-ink-muted hover:text-ink hover:bg-canvas border border-transparent hover:border-hairline transition-colors cursor-pointer"
+            <FileTypeIcon
+              kind="image"
+              fileName={fileName}
+              className="w-4 h-4 shrink-0"
+            />
+            <span
+              data-tauri-drag-region
+              className="text-xs font-medium text-ink truncate"
+              title={currentPath || undefined}
             >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>主编辑器打开</span>
-            </button>
-          )}
+              {fileName}
+            </span>
+          </div>
 
-          {isNative && (
-            <div className="ml-1 flex items-center">
-              <button
-                type="button"
-                onClick={() => void minimizeNativeWindow()}
-                title="最小化"
-                className="w-8 h-7 inline-flex items-center justify-center rounded text-ink-muted hover:text-ink hover:bg-canvas transition-colors cursor-pointer"
-              >
-                <Minus className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => void toggleMaximizeNativeWindow()}
-                title={maximized ? '还原' : '最大化'}
-                className="w-8 h-7 inline-flex items-center justify-center rounded text-ink-muted hover:text-ink hover:bg-canvas transition-colors cursor-pointer"
-              >
-                {maximized ? (
-                  <Copy className="w-3 h-3" />
-                ) : (
-                  <Square className="w-3 h-3" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => void closeNativeWindow()}
-                title="关闭"
-                className="w-8 h-7 inline-flex items-center justify-center rounded text-ink-muted hover:text-white hover:bg-rose-500 transition-colors cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
+          {standaloneTrailingControls && (
+            <div className="shrink-0 flex items-center gap-1">
+              {standaloneTrailingControls}
             </div>
           )}
-        </div>
-      </header>
+        </header>
+      )}
 
-      {/* Main image viewer canvas */}
+      {/* Main image viewer canvas (renders single unified top bar when image is active) */}
       <main className="relative flex-1 min-h-0 flex flex-col overflow-hidden bg-canvas">
         {loadingPath ? (
           <div className="h-full w-full flex items-center justify-center text-xs text-ink-muted">
@@ -313,6 +322,11 @@ export const StandaloneImageViewer: React.FC = () => {
               }
               onRevealDoc={isNative ? handleRevealDoc : undefined}
               onNotify={handleNotify}
+              windowDragRegion
+              onToolbarDoubleClick={
+                isNative ? () => void toggleMaximizeNativeWindow() : undefined
+              }
+              trailingSlot={standaloneTrailingControls}
             />
           </ErrorBoundary>
         )}

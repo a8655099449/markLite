@@ -1,0 +1,4 @@
+LIBRARY marklite_preview
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE

@@ -414,6 +414,15 @@ Section Install
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"
 
+  ; Release idle Windows Preview Handler host if overwriting existing marklite_preview.dll
+  ${If} ${FileExists} "$INSTDIR\marklite_preview.dll"
+    nsExec::ExecToStack 'cmd.exe /c taskkill /F /IM prevhost.exe >nul 2>&1'
+    Pop $0
+    Pop $1
+  ${EndIf}
+  ; Copy Windows File Explorer Preview Handler COM DLL (if built for Windows release)
+  File /nonfatal "${TAURIDIR}\windows\marklite_preview.dll"
+
   ; Copy resources
   {{#each resources_dirs}}
     CreateDirectory "$INSTDIR\\{{this}}"
@@ -540,6 +549,36 @@ Section Install
   WriteRegStr HKCU "Software\${PRODUCTNAME}\Capabilities\FileAssociations" ".pdf" "MarkLite.Document"
   WriteRegStr HKCU "Software\RegisteredApplications" "${PRODUCTNAME}" "Software\${PRODUCTNAME}\Capabilities"
 
+  ; Register MarkLite Windows Explorer Preview Pane Handler (HKCU, Low-IL prevhost.exe surrogate)
+  ${If} ${FileExists} "$INSTDIR\marklite_preview.dll"
+    WriteRegStr HKCU "Software\Classes\CLSID\{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}" "" "MarkLite Preview Handler"
+    WriteRegStr HKCU "Software\Classes\CLSID\{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}" "DisplayName" "MarkLite 极简预览"
+    WriteRegStr HKCU "Software\Classes\CLSID\{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}" "AppID" "{6d2b5079-2f0b-48dd-ab7f-97cec514d30b}"
+    WriteRegDWORD HKCU "Software\Classes\CLSID\{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}" "DisableLowILProcessIsolation" 0
+    WriteRegStr HKCU "Software\Classes\CLSID\{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}\InprocServer32" "" "$INSTDIR\marklite_preview.dll"
+    WriteRegStr HKCU "Software\Classes\CLSID\{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}\InprocServer32" "ThreadingModel" "Apartment"
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\PreviewHandlers" "{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}" "MarkLite Preview Handler"
+
+    ; Default recommended preview pane formats (can be toggled individually or restored in MarkLite Settings)
+    WriteRegStr HKCU "Software\Classes\.md\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}" "" "{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}"
+    WriteRegStr HKCU "Software\Classes\.markdown\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}" "" "{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}"
+    WriteRegStr HKCU "Software\Classes\.png\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}" "" "{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}"
+    WriteRegStr HKCU "Software\Classes\.jpg\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}" "" "{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}"
+    WriteRegStr HKCU "Software\Classes\.jpeg\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}" "" "{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}"
+    WriteRegStr HKCU "Software\Classes\.gif\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}" "" "{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}"
+    WriteRegStr HKCU "Software\Classes\.bmp\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}" "" "{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}"
+    WriteRegStr HKCU "Software\Classes\.ico\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}" "" "{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}"
+    WriteRegStr HKCU "Software\Classes\.json\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}" "" "{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}"
+    WriteRegStr HKCU "Software\Classes\.yaml\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}" "" "{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}"
+    WriteRegStr HKCU "Software\Classes\.yml\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}" "" "{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}"
+    WriteRegStr HKCU "Software\Classes\.toml\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}" "" "{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}"
+    WriteRegStr HKCU "Software\Classes\.ini\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}" "" "{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}"
+    WriteRegStr HKCU "Software\Classes\.log\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}" "" "{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}"
+    WriteRegStr HKCU "Software\Classes\.csv\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}" "" "{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}"
+    WriteRegStr HKCU "Software\Classes\.tsv\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}" "" "{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}"
+    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+  ${EndIf}
+
   ; Auto close this page for passive mode
   ${If} $PassiveMode = 1
     SetAutoClose true
@@ -609,6 +648,13 @@ Section Uninstall
   ; Delete the app directory and its content from disk
   ; Copy main executable
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
+
+  ${If} ${FileExists} "$INSTDIR\marklite_preview.dll"
+    nsExec::ExecToStack 'cmd.exe /c taskkill /F /IM prevhost.exe >nul 2>&1'
+    Pop $0
+    Pop $1
+    Delete /REBOOTOK "$INSTDIR\marklite_preview.dll"
+  ${EndIf}
 
   ; Delete resources
   {{#each resources}}
@@ -684,6 +730,34 @@ Section Uninstall
     DeleteRegValue HKCU "Software\Classes\.pdf\OpenWithProgids" "MarkLite.Document"
     DeleteRegKey HKCU "Software\${PRODUCTNAME}\Capabilities"
     DeleteRegValue HKCU "Software\RegisteredApplications" "${PRODUCTNAME}"
+
+    ; Cleanly unregister MarkLite Explorer Preview Handler (only remove keys pointing to MarkLite)
+    DeleteRegKey HKCU "Software\Classes\CLSID\{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\PreviewHandlers" "{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}"
+    DeleteRegKey HKCU "Software\MarkLite\PreviewHandlerBackup"
+    !macro RemoveMarkLitePreviewExt EXT
+      ReadRegStr $0 HKCU "Software\Classes\${EXT}\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}" ""
+      ${If} $0 == "{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}"
+        DeleteRegKey HKCU "Software\Classes\${EXT}\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}"
+      ${EndIf}
+    !macroend
+    !insertmacro RemoveMarkLitePreviewExt ".md"
+    !insertmacro RemoveMarkLitePreviewExt ".markdown"
+    !insertmacro RemoveMarkLitePreviewExt ".png"
+    !insertmacro RemoveMarkLitePreviewExt ".jpg"
+    !insertmacro RemoveMarkLitePreviewExt ".jpeg"
+    !insertmacro RemoveMarkLitePreviewExt ".gif"
+    !insertmacro RemoveMarkLitePreviewExt ".bmp"
+    !insertmacro RemoveMarkLitePreviewExt ".ico"
+    !insertmacro RemoveMarkLitePreviewExt ".json"
+    !insertmacro RemoveMarkLitePreviewExt ".yaml"
+    !insertmacro RemoveMarkLitePreviewExt ".yml"
+    !insertmacro RemoveMarkLitePreviewExt ".toml"
+    !insertmacro RemoveMarkLitePreviewExt ".ini"
+    !insertmacro RemoveMarkLitePreviewExt ".log"
+    !insertmacro RemoveMarkLitePreviewExt ".csv"
+    !insertmacro RemoveMarkLitePreviewExt ".tsv"
+    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   ${EndIf}
 
   ; Remove registry information for add/remove programs

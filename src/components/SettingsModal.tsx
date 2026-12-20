@@ -40,6 +40,7 @@ import type {
 } from '../types/editor';
 import {
   getPdfRuntimeStatus,
+  getWindowsPreviewHandlerStatus,
   hasBrowserDirectoryPicker,
   installPdfRuntime,
   isImageContextMenuRegistered,
@@ -47,10 +48,19 @@ import {
   isTauriNativeClient,
   openWindowsDefaultApps,
   removePdfRuntime,
+  restoreWindowsDefaultPreviews,
   setImageContextMenu,
   setMarkdownContextMenu,
+  setWindowsPreviewHandlerGroup,
   type PdfRuntimeStatus,
 } from '../utils/localFileBridge';
+import {
+  WINDOWS_PREVIEW_GROUPS,
+  countEnabledWindowsPreviewGroups,
+  getWindowsPreviewGroupTitle,
+  isAnyWindowsPreviewGroupEnabled,
+  type WindowsPreviewHandlerStatus,
+} from '../utils/windowsPreviewHandler';
 import {
   queryWorkspaceGitStatus,
   runWorkspaceGitQuickSync,
@@ -246,6 +256,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [imageMenuEnabled, setImageMenuEnabled] = useState(false);
   const [imageMenuBusy, setImageMenuBusy] = useState(false);
   const [integrationHint, setIntegrationHint] = useState<string | null>(null);
+  const [previewStatus, setPreviewStatus] =
+    useState<WindowsPreviewHandlerStatus | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewHint, setPreviewHint] = useState<string | null>(null);
   const [pdfExtStatus, setPdfExtStatus] = useState<PdfRuntimeStatus | null>(
     null
   );
@@ -276,6 +290,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!open || !isWindowsNative) return;
     void isMarkdownContextMenuRegistered().then(setContextMenuEnabled);
     void isImageContextMenuRegistered().then(setImageMenuEnabled);
+    void getWindowsPreviewHandlerStatus().then(setPreviewStatus);
   }, [open, isWindowsNative]);
 
   useEffect(() => {
@@ -1719,6 +1734,130 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           }
                         }}
                       />
+
+                      <div className="pt-3 mt-1 border-t border-hairline/70 space-y-2.5">
+                        <div className="flex items-start justify-between gap-4">
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="text-xs font-medium text-ink">
+                              Windows 资源管理器预览窗格
+                            </div>
+                            <div className="text-[11px] text-ink-muted leading-relaxed">
+                              使用独立轻量的原生预览组件，在文件资源管理器右侧（Alt+P）直接预览文档、图片与配置文件，无需启动主程序。
+                            </div>
+                          </div>
+                          <span
+                            className={`text-[11px] font-medium px-2 py-0.5 rounded border whitespace-nowrap shrink-0 ${
+                              previewStatus?.dllInstalled
+                                ? isAnyWindowsPreviewGroupEnabled(previewStatus)
+                                  ? 'text-accent border-accent/40 bg-accent-soft/50'
+                                  : 'text-ink-secondary border-hairline bg-subtle/60'
+                                : 'text-ink-muted border-hairline bg-canvas'
+                            }`}
+                          >
+                            {previewStatus === null
+                              ? '检测中...'
+                              : !previewStatus.dllInstalled
+                                ? '需安装版启用'
+                                : isAnyWindowsPreviewGroupEnabled(previewStatus)
+                                  ? `已启用 ${countEnabledWindowsPreviewGroups(previewStatus)}/${WINDOWS_PREVIEW_GROUPS.length} 项`
+                                  : '组件已就绪'}
+                          </span>
+                        </div>
+
+                        {previewStatus && !previewStatus.dllInstalled && (
+                          <p className="text-[11px] text-ink-muted bg-subtle/50 border border-hairline/70 rounded-lg px-2.5 py-2 leading-relaxed">
+                            当前目录未检测到独立预览组件（marklite_preview.dll）。绿色单文件版不包含资源管理器扩展，请使用 Windows 安装版（setup.exe）以启用预览窗格集成。
+                          </p>
+                        )}
+
+                        <div className="rounded-lg border border-hairline/70 bg-canvas/50 px-3">
+                          {WINDOWS_PREVIEW_GROUPS.map((group) => {
+                            const checked = Boolean(
+                              previewStatus?.enabledGroups[group.id]
+                            );
+                            return (
+                              <SettingToggleRow
+                                key={group.id}
+                                title={group.title}
+                                description={group.description}
+                                checked={checked}
+                                disabled={
+                                  previewBusy || !previewStatus?.dllInstalled
+                                }
+                                onChange={async (next) => {
+                                  setPreviewBusy(true);
+                                  setPreviewHint(null);
+                                  try {
+                                    const updated =
+                                      await setWindowsPreviewHandlerGroup(
+                                        group.id,
+                                        next
+                                      );
+                                    setPreviewStatus(updated);
+                                    const title = getWindowsPreviewGroupTitle(
+                                      group.id
+                                    );
+                                    setPreviewHint(
+                                      updated.enabledGroups[group.id]
+                                        ? `已启用「${title}」，在资源管理器按 Alt+P 即可预览`
+                                        : `已关闭「${title}」并还原原有预览设置`
+                                    );
+                                  } catch (err) {
+                                    setPreviewHint(
+                                      err instanceof Error
+                                        ? err.message
+                                        : '切换资源管理器预览失败'
+                                    );
+                                  } finally {
+                                    setPreviewBusy(false);
+                                  }
+                                }}
+                              />
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                          <span className="text-[11px] text-ink-muted">
+                            提示：在文件资源管理器中按 Alt+P 开启右侧预览窗格即可生效。
+                          </span>
+                          <button
+                            type="button"
+                            disabled={
+                              previewBusy ||
+                              !isAnyWindowsPreviewGroupEnabled(previewStatus)
+                            }
+                            onClick={async () => {
+                              setPreviewBusy(true);
+                              setPreviewHint(null);
+                              try {
+                                const updated =
+                                  await restoreWindowsDefaultPreviews();
+                                setPreviewStatus(updated);
+                                setPreviewHint(
+                                  '已还原全部文件类型的 Windows 默认预览处理程序'
+                                );
+                              } catch (err) {
+                                setPreviewHint(
+                                  err instanceof Error
+                                    ? err.message
+                                    : '还原默认预览失败'
+                                );
+                              } finally {
+                                setPreviewBusy(false);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs text-ink-secondary hover:text-ink disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                            <span>一键还原系统默认预览</span>
+                          </button>
+                        </div>
+
+                        {previewHint && (
+                          <p className="text-xs text-accent">{previewHint}</p>
+                        )}
+                      </div>
 
                       <div className="pt-3 flex flex-wrap items-center gap-2">
                         <button
