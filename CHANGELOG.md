@@ -2,6 +2,11 @@
 
 记录 MarkLite 桌面端与网页版各版本的重点功能迭代与问题修复。
 
+## v0.5.3 (2026-12-20)
+
+### 新增与优化
+- refactor: standardize icons to understated linear SVGs (3491611)
+
 ## v0.5.2 (2026-12-20)
 
 ### 新增与优化
