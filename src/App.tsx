@@ -323,6 +323,7 @@ function getDefaultSettings(): EditorSettings {
     autoCheckUpdates: false,
     closeToTray: true,
     customImageDir: '',
+    imagePathStyle: 'absolute',
     imageHostEnabled: false,
     imageHostMode: 'picgo',
     imageHostEndpoint: 'http://127.0.0.1:36677/upload',
@@ -421,6 +422,11 @@ function loadInitialSettings(): EditorSettings {
           typeof parsed.customImageDir === 'string'
             ? parsed.customImageDir
             : defaults.customImageDir,
+        imagePathStyle:
+          parsed.imagePathStyle === 'relative' ||
+          parsed.imagePathStyle === 'absolute'
+            ? parsed.imagePathStyle
+            : defaults.imagePathStyle,
         imageHostEnabled:
           typeof parsed.imageHostEnabled === 'boolean'
             ? parsed.imageHostEnabled
@@ -1610,8 +1616,11 @@ export default function App() {
     [showToast]
   );
 
-  const persistImagesForActiveDoc = useCallback(
-    async (files: File[]): Promise<PastedImageMarkdownItem[]> => {
+  const persistImagesForDoc = useCallback(
+    async (
+      targetDoc: MarkdownDocument,
+      files: File[]
+    ): Promise<PastedImageMarkdownItem[]> => {
       const imageFiles = files.filter((f) => f.type.startsWith('image/'));
       if (imageFiles.length === 0) return [];
 
@@ -1643,14 +1652,18 @@ export default function App() {
 
         const compressed = await compressImageFile(file, { persistToDb: false });
         const persisted = await persistImageForDocument({
-          doc: activeDoc,
+          doc: targetDoc,
           customImageDir: settings.customImageDir,
           defaultDocDir: settings.defaultDocDir,
+          imagePathStyle: settings.imagePathStyle || 'absolute',
           compressed,
         });
         setImageAssets((prev) => ({
           ...prev,
           [persisted.cacheKey]: persisted.previewDataUrl,
+          ...(persisted.markdownSrc !== persisted.cacheKey
+            ? { [persisted.markdownSrc]: persisted.previewDataUrl }
+            : {}),
         }));
         if (persisted.savedToDisk) savedLocalCount += 1;
         results.push({
@@ -1664,9 +1677,9 @@ export default function App() {
       } else if (savedLocalCount > 0) {
         showToast(
           settings.customImageDir?.trim()
-            ? '图片已保存至指定目录'
-            : activeDoc.filePath
-              ? '图片已保存至同级 /images 目录'
+            ? '图片已保存至指定本地目录'
+            : targetDoc.filePath
+              ? '图片已保存至本地同级 /images 目录'
               : settings.defaultDocDir?.trim()
                 ? '图片已保存至默认文稿 /images 目录'
                 : '图片已保存至本地 MarkLite/images 目录'
@@ -1676,7 +1689,6 @@ export default function App() {
       return results;
     },
     [
-      activeDoc,
       settings.customImageDir,
       settings.defaultDocDir,
       settings.imageHostEnabled,
@@ -1685,8 +1697,14 @@ export default function App() {
       settings.imageHostMode,
       settings.imageHostResponsePath,
       settings.imageHostToken,
+      settings.imagePathStyle,
       showToast,
     ]
+  );
+
+  const persistImagesForActiveDoc = useCallback(
+    (files: File[]) => persistImagesForDoc(activeDoc, files),
+    [activeDoc, persistImagesForDoc]
   );
 
   const handleUploadImages = useCallback(
@@ -2338,6 +2356,7 @@ export default function App() {
           forceSaveAs: false,
           defaultDocDir: effectiveSettings.defaultDocDir,
           customImageDir: effectiveSettings.customImageDir,
+          imagePathStyle: effectiveSettings.imagePathStyle || 'absolute',
           imageAssets: imageAssetsRef.current,
           onDownloadFallback: (filename, content) =>
             triggerDownload(filename, 'text/markdown;charset=utf-8', content),
@@ -2744,6 +2763,7 @@ export default function App() {
           forceSaveAs,
           defaultDocDir: settings.defaultDocDir,
           customImageDir: settings.customImageDir,
+          imagePathStyle: settings.imagePathStyle || 'absolute',
           imageAssets,
           onDownloadFallback: (filename, content) =>
             triggerDownload(filename, 'text/markdown;charset=utf-8', content),
@@ -2801,6 +2821,8 @@ export default function App() {
       imageAssets,
       recordRecentFile,
       settings.customImageDir,
+      settings.defaultDocDir,
+      settings.imagePathStyle,
       showToast,
       triggerDownload,
     ]
@@ -3691,7 +3713,7 @@ export default function App() {
     scrollSyncTimerRef.current = window.setTimeout(() => {
       scrollSyncLockRef.current = null;
       scrollSyncTimerRef.current = null;
-    }, 80);
+    }, 220);
   }, []);
 
   const handleSourceScrollLine = useCallback(
@@ -5406,24 +5428,47 @@ export default function App() {
                         showToast('请先新建或打开一篇 Markdown 文稿后再插入图片');
                         return;
                       }
-                      void persistImagesForActiveDoc([file]).then((items) => {
-                        if (!items || items.length === 0) return;
-                        const mdImg = `![${items[0].altText}](${items[0].markdownSrc})\n`;
-                        const sep = targetNote.content.endsWith('\n') ? '\n' : '\n\n';
+                      const appendInsertedImage = (altText: string, markdownSrc: string) => {
                         setDocuments((prev) =>
-                          prev.map((d) =>
-                            d.id === targetNote.id
-                              ? {
-                                  ...d,
-                                  content: `${d.content}${sep}${mdImg}`,
-                                  updatedAt: Date.now(),
-                                  isDirty: true,
-                                }
-                              : d
-                          )
+                          prev.map((d) => {
+                            if (d.id !== targetNote.id) return d;
+                            const res = insertImageMarkdown(
+                              d.content,
+                              d.content.length,
+                              d.content.length,
+                              altText,
+                              markdownSrc
+                            );
+                            return {
+                              ...d,
+                              content: res.value,
+                              updatedAt: Date.now(),
+                              isDirty: true,
+                            };
+                          })
                         );
                         setSecondaryDocId(targetNote.id);
                         showToast(`已将图片插入「${targetNote.title || '无标题'}」`);
+                      };
+
+                      if (
+                        isTauriNativeClient() &&
+                        activeDoc.filePath &&
+                        !settings.imageHostEnabled
+                      ) {
+                        const localSrc = activeDoc.filePath.replace(/\\/g, '/');
+                        const altText =
+                          (activeDoc.title || file.name)
+                            .replace(/\.[^.]+$/, '')
+                            .replace(/[[\]\n\r]/g, '')
+                            .trim() || '图片';
+                        appendInsertedImage(altText, localSrc);
+                        return;
+                      }
+
+                      void persistImagesForDoc(targetNote, [file]).then((items) => {
+                        if (!items || items.length === 0) return;
+                        appendInsertedImage(items[0].altText, items[0].markdownSrc);
                       });
                     }}
                     onNotify={showToast}
@@ -5797,7 +5842,9 @@ export default function App() {
                             focusMode={Boolean(settings.focusMode)}
                             isSplitPane={true}
                             onScrollLine={(line) => {
-                              setActiveOutlineLine(line);
+                              if (settings.outlineOpen) {
+                                setActiveOutlineLine((prev) => (prev === line ? prev : line));
+                              }
                               handleSourceScrollLine(line);
                             }}
                             searchMatches={sourceSearchMatches}

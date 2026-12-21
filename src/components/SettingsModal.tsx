@@ -1084,6 +1084,53 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       )}
                     </div>
                   </div>
+
+                  {isNative && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="text-xs font-medium text-ink">
+                          Markdown 图片引用路径
+                        </span>
+                        <span className="text-[11px] text-ink-muted">
+                          {(settings.imagePathStyle || 'absolute') === 'relative'
+                            ? '仅已保存文档生效（./images/...）'
+                            : '默认写入完整本地路径，跨位置不丢图'}
+                        </span>
+                      </div>
+                      <div
+                        role="group"
+                        aria-label="Markdown 图片引用路径"
+                        className="inline-flex items-center p-0.5 rounded-lg bg-subtle border border-hairline"
+                      >
+                        {(
+                          [
+                            { id: 'absolute', label: '完整本地路径' },
+                            { id: 'relative', label: '相对路径 (./images)' },
+                          ] as const
+                        ).map((opt) => {
+                          const active =
+                            (settings.imagePathStyle || 'absolute') === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() =>
+                                onUpdateSettings({ imagePathStyle: opt.id })
+                              }
+                              className={`px-3 py-1 rounded-md text-xs transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-canvas text-ink font-medium shadow-xs'
+                                  : 'text-ink-secondary hover:text-ink'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Image Host Upload */}

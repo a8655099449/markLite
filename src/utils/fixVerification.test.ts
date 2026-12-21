@@ -21,7 +21,15 @@ import {
   formatImageMarkdown,
   resolveEditorContextMenuStates,
 } from './editorContextMenuHelpers';
-import { resolveDesktopImageSaveTarget } from './localFileBridge';
+import {
+  resolveDesktopImageSaveTarget,
+  resolveDesktopMarkdownImageSrc,
+} from './localFileBridge';
+import {
+  extractImageSources,
+  insertImageMarkdown,
+  parseInlineTokens,
+} from './markdown';
 import { getThemeById, getThemeCssVariables } from '../constants/themes';
 
 // ---------------------------------------------------------------------------
@@ -242,7 +250,7 @@ test('resolveEditorContextMenuStates computes disabled states for readOnly and p
 // CSP-safe theme CSS variables & index.html inline <style> guard
 // ---------------------------------------------------------------------------
 
-test('resolveDesktopImageSaveTarget prioritizes customImageDir > docFilePath > defaultDocDir > app-default', () => {
+test('resolveDesktopImageSaveTarget prioritizes customImageDir > docFilePath > defaultDocDir > app-default and defaults to full local paths', () => {
   assert.deepEqual(
     resolveDesktopImageSaveTarget({
       docFilePath: 'D:\\Notes\\a.md',
@@ -253,6 +261,7 @@ test('resolveDesktopImageSaveTarget prioritizes customImageDir > docFilePath > d
       docFilePath: 'D:\\Notes\\a.md',
       customImageDir: 'D:\\ImgStore',
       storageKind: 'custom',
+      preferRelativePath: false,
     }
   );
 
@@ -266,19 +275,38 @@ test('resolveDesktopImageSaveTarget prioritizes customImageDir > docFilePath > d
       docFilePath: 'D:\\Notes\\a.md',
       customImageDir: null,
       storageKind: 'doc-sibling',
+      preferRelativePath: false,
     }
   );
 
   assert.deepEqual(
     resolveDesktopImageSaveTarget({
+      docFilePath: 'D:\\Notes\\a.md',
+      customImageDir: '',
+      defaultDocDir: 'D:\\DefaultDocs',
+      imagePathStyle: 'relative',
+    }),
+    {
+      docFilePath: 'D:\\Notes\\a.md',
+      customImageDir: null,
+      storageKind: 'doc-sibling',
+      preferRelativePath: true,
+    }
+  );
+
+  // Unsaved drafts with defaultDocDir must still use full local paths so Save As elsewhere never breaks images
+  assert.deepEqual(
+    resolveDesktopImageSaveTarget({
       docFilePath: undefined,
       customImageDir: '',
       defaultDocDir: 'D:\\DefaultDocs',
+      imagePathStyle: 'relative',
     }),
     {
       docFilePath: 'D:\\DefaultDocs\\_draft.md',
       customImageDir: null,
       storageKind: 'default-doc-sibling',
+      preferRelativePath: false,
     }
   );
 
@@ -292,8 +320,54 @@ test('resolveDesktopImageSaveTarget prioritizes customImageDir > docFilePath > d
       docFilePath: null,
       customImageDir: null,
       storageKind: 'app-default',
+      preferRelativePath: false,
     }
   );
+});
+
+test('resolveDesktopMarkdownImageSrc always resolves full local disk path in absolute mode and honors relative mode when requested', () => {
+  assert.equal(
+    resolveDesktopMarkdownImageSrc(
+      {
+        filePath: 'D:\\Notes\\images\\img-abc.webp',
+        markdownSrc: 'images/img-abc.webp',
+      },
+      false
+    ),
+    'D:/Notes/images/img-abc.webp'
+  );
+
+  assert.equal(
+    resolveDesktopMarkdownImageSrc(
+      {
+        filePath: 'D:\\Notes\\images\\img-abc.webp',
+        markdownSrc: './images/img-abc.webp',
+      },
+      true
+    ),
+    './images/img-abc.webp'
+  );
+});
+
+test('insertImageMarkdown & parseInlineTokens handle local paths with spaces and parentheses cleanly', () => {
+  const insertedSimple = insertImageMarkdown(
+    '1、',
+    2,
+    2,
+    'image',
+    'D:/Notes/images/img-1.webp'
+  );
+  assert.equal(insertedSimple.value, '1、\n![image](D:/Notes/images/img-1.webp)\n');
+
+  const pathWithSpaces = 'C:/Users/Zhang San/Documents/MarkLite/images/img (1).webp';
+  const insertedSpaced = insertImageMarkdown('', 0, 0, 'image', pathWithSpaces);
+  assert.equal(insertedSpaced.value, `![image](<${pathWithSpaces}>)\n`);
+
+  const tokens = parseInlineTokens(insertedSpaced.value.trim());
+  assert.deepEqual(tokens, [
+    { type: 'image', alt: 'image', src: pathWithSpaces },
+  ]);
+  assert.deepEqual(extractImageSources(insertedSpaced.value), [pathWithSpaces]);
 });
 
 test('formatImageMarkdown outputs clean Markdown syntax and handles special characters', () => {

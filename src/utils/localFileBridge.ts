@@ -709,7 +709,8 @@ async function materializePendingAssetImagesForDesktop(
   docFilePath: string,
   content: string,
   customImageDir: string,
-  imageAssets: Record<string, string>
+  imageAssets: Record<string, string>,
+  imagePathStyle: 'absolute' | 'relative' = 'absolute'
 ): Promise<{
   nextContent: string;
   migratedPreviewMap: Record<string, string>;
@@ -727,6 +728,7 @@ async function materializePendingAssetImagesForDesktop(
   let nextContent = content;
   const migratedPreviewMap: Record<string, string> = {};
   let dbFallbackMap: Record<string, string> | null = null;
+  const preferRelativePath = imagePathStyle === 'relative';
 
   for (const assetId of assetIds) {
     let dataUrl = imageAssets[assetId];
@@ -744,10 +746,13 @@ async function materializePendingAssetImagesForDesktop(
       customImageDir: customImageDir.trim() || null,
       fileName: `${assetId}.${ext}`,
       base64Data: dataUrl,
+      preferRelativePath,
     });
+    const finalSrc = resolveDesktopMarkdownImageSrc(saved, preferRelativePath);
     const oldUri = `asset://${assetId}`;
-    nextContent = nextContent.split(oldUri).join(saved.markdownSrc);
-    migratedPreviewMap[`${docFilePath}::${saved.markdownSrc}`] = dataUrl;
+    nextContent = nextContent.split(oldUri).join(finalSrc);
+    migratedPreviewMap[`${docFilePath}::${finalSrc}`] = dataUrl;
+    migratedPreviewMap[finalSrc] = dataUrl;
   }
 
   return { nextContent, migratedPreviewMap };
@@ -765,6 +770,7 @@ export async function saveMarkdownDocumentToLocal(
     forceSaveAs?: boolean;
     defaultDocDir?: string;
     customImageDir: string;
+    imagePathStyle?: 'absolute' | 'relative';
     imageAssets: Record<string, string>;
     onDownloadFallback: (filename: string, content: string) => void;
   }
@@ -805,7 +811,8 @@ export async function saveMarkdownDocumentToLocal(
         targetPath,
         finalContent,
         options.customImageDir,
-        options.imageAssets
+        options.imageAssets,
+        options.imagePathStyle || 'absolute'
       );
       finalContent = migrated.nextContent;
       migratedPreviewMap = migrated.migratedPreviewMap;
@@ -843,7 +850,8 @@ export async function saveMarkdownDocumentToLocal(
       targetPath,
       finalContent,
       options.customImageDir,
-      options.imageAssets
+      options.imageAssets,
+      options.imagePathStyle || 'absolute'
     );
     if (migrated.nextContent !== finalContent) {
       finalContent = migrated.nextContent;
@@ -1253,22 +1261,26 @@ export interface DesktopImageSaveTarget {
   docFilePath: string | null;
   customImageDir: string | null;
   storageKind: DesktopImageStorageKind;
+  preferRelativePath: boolean;
 }
 
 export function resolveDesktopImageSaveTarget(params: {
   docFilePath?: string;
   customImageDir?: string;
   defaultDocDir?: string;
+  imagePathStyle?: 'absolute' | 'relative';
 }): DesktopImageSaveTarget {
   const custom = (params.customImageDir || '').trim();
   const docPath = (params.docFilePath || '').trim();
   const defaultDir = (params.defaultDocDir || '').trim();
+  const preferRelativePath = Boolean(docPath) && params.imagePathStyle === 'relative';
 
   if (custom) {
     return {
       docFilePath: docPath || null,
       customImageDir: custom,
       storageKind: 'custom',
+      preferRelativePath,
     };
   }
   if (docPath) {
@@ -1276,6 +1288,7 @@ export function resolveDesktopImageSaveTarget(params: {
       docFilePath: docPath,
       customImageDir: null,
       storageKind: 'doc-sibling',
+      preferRelativePath,
     };
   }
   if (defaultDir) {
@@ -1283,22 +1296,37 @@ export function resolveDesktopImageSaveTarget(params: {
       docFilePath: joinDirPath(defaultDir, '_draft.md'),
       customImageDir: null,
       storageKind: 'default-doc-sibling',
+      preferRelativePath: false,
     };
   }
   return {
     docFilePath: null,
     customImageDir: null,
     storageKind: 'app-default',
+    preferRelativePath: false,
   };
+}
+
+export function resolveDesktopMarkdownImageSrc(
+  saved: { filePath?: string; markdownSrc?: string },
+  preferRelativePath: boolean
+): string {
+  const normalizedDiskPath = (saved.filePath || '').trim().replace(/\\/g, '/');
+  const rawMarkdownSrc = (saved.markdownSrc || '').trim().replace(/\\/g, '/');
+  if (!preferRelativePath) {
+    return normalizedDiskPath || rawMarkdownSrc;
+  }
+  return rawMarkdownSrc || normalizedDiskPath;
 }
 
 export async function persistImageForDocument(params: {
   doc: MarkdownDocument;
   customImageDir: string;
   defaultDocDir?: string;
+  imagePathStyle?: 'absolute' | 'relative';
   compressed: CompressedImageResult;
 }): Promise<PersistedImageOutcome & { storageKind?: DesktopImageStorageKind }> {
-  const { doc, customImageDir, defaultDocDir, compressed } = params;
+  const { doc, customImageDir, defaultDocDir, imagePathStyle, compressed } = params;
   const invoke = getTauriInvoke();
   const fileName = `${compressed.assetId}.${compressed.extension}`;
 
@@ -1307,19 +1335,25 @@ export async function persistImageForDocument(params: {
       docFilePath: doc.filePath,
       customImageDir,
       defaultDocDir,
+      imagePathStyle,
     });
     const saved = await invoke<TauriSavedImageResult>('save_local_image', {
       docFilePath: target.docFilePath,
       customImageDir: target.customImageDir,
       fileName,
       base64Data: compressed.dataUrl,
+      preferRelativePath: target.preferRelativePath,
     });
+    const finalMarkdownSrc = resolveDesktopMarkdownImageSrc(
+      saved,
+      target.preferRelativePath
+    );
 
     return {
-      markdownSrc: saved.markdownSrc,
+      markdownSrc: finalMarkdownSrc,
       cacheKey: doc.filePath
-        ? `${doc.filePath}::${saved.markdownSrc}`
-        : saved.markdownSrc,
+        ? `${doc.filePath}::${finalMarkdownSrc}`
+        : finalMarkdownSrc,
       previewDataUrl: compressed.dataUrl,
       savedToDisk: true,
       storageKind: target.storageKind,

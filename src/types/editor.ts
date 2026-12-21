@@ -82,6 +82,8 @@ export type SaveMode = 'auto' | 'blur' | 'manual';
 
 export type DiskSearchScope = 'all-drives' | 'user-home' | 'custom';
 
+export type ImagePathStyle = 'absolute' | 'relative';
+
 export interface EditorSettings {
   proseFont: ProseFontMode;
   canvasWidth: CanvasWidthMode;
@@ -100,6 +102,7 @@ export interface EditorSettings {
   autoCheckUpdates: boolean;
   closeToTray?: boolean;
   customImageDir: string;
+  imagePathStyle?: ImagePathStyle;
   imageHostEnabled?: boolean;
   imageHostMode?: 'picgo' | 'custom';
   imageHostEndpoint?: string;

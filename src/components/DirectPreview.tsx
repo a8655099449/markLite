@@ -37,6 +37,10 @@ import type {
 } from '../types/editor';
 import { convertClipboardHtmlToMarkdown } from '../utils/richPasteToMarkdown';
 import {
+  computeInterpolatedBlockScrollTop,
+  shouldEmitUserScrollSync,
+} from '../utils/editorHistory';
+import {
   appendTableColumn,
   appendTableRow,
   applyFormatAction,
@@ -1664,6 +1668,8 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
     markdownRef.current = markdown;
     const onChangeRef = useRef(onChange);
     onChangeRef.current = onChange;
+    const programmaticScrollUntilRef = useRef<number>(0);
+    const lastUserScrollAtRef = useRef<number>(0);
 
     useImperativeHandle(ref, () => ({
       scrollToLineSilent: (lineOneBased: number) => {
@@ -1689,10 +1695,26 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
           }
           const containerRect = container.getBoundingClientRect();
           const elRect = targetEl.getBoundingClientRect();
-          container.scrollTop = Math.max(
-            0,
-            elRect.top - containerRect.top + container.scrollTop - 24
+          const blockOffsetTop = elRect.top - containerRect.top + container.scrollTop;
+          const blockStartLine = Number(targetEl.dataset.startLine || '1');
+          const blockEndLine = Number(
+            targetEl.dataset.endLine || String(blockStartLine)
           );
+          const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+          const targetTop = Math.min(
+            maxScroll,
+            computeInterpolatedBlockScrollTop({
+              lineOneBased,
+              blockStartLine,
+              blockEndLine,
+              blockOffsetTop,
+              blockHeight: elRect.height,
+              topPadding: 24,
+            })
+          );
+          if (Math.abs(container.scrollTop - targetTop) < 2) return;
+          programmaticScrollUntilRef.current = performance.now() + 220;
+          container.scrollTop = targetTop;
         };
 
         const targetIdx = blocks.findIndex(
@@ -1765,7 +1787,7 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
         requestAnimationFrame(() => {
           const ta = blockTextareaRef.current;
           if (!ta) return;
-          ta.focus();
+          ta.focus({ preventScroll: true });
           const pos = mode === 'end' ? ta.value.length : 0;
           ta.setSelectionRange(pos, pos);
         });
@@ -2198,8 +2220,28 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
         <div
           ref={scrollContainerRef}
           onContextMenu={onContextMenu}
+          onWheel={() => {
+            lastUserScrollAtRef.current = performance.now();
+          }}
+          onPointerDown={() => {
+            lastUserScrollAtRef.current = performance.now();
+          }}
+          onTouchStart={() => {
+            lastUserScrollAtRef.current = performance.now();
+          }}
           onScroll={() => {
             if (!onScrollLine || !scrollContainerRef.current) return;
+            const now = performance.now();
+            if (
+              !shouldEmitUserScrollSync({
+                now,
+                programmaticUntil: programmaticScrollUntilRef.current,
+                lastUserInteractAt: lastUserScrollAtRef.current,
+              })
+            ) {
+              return;
+            }
+            lastUserScrollAtRef.current = now;
             const container = scrollContainerRef.current;
             const containerRect = container.getBoundingClientRect();
             const blockEls = container.querySelectorAll<HTMLElement>('[data-start-line]');

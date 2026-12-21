@@ -35,6 +35,15 @@ import {
   type SlashCommandItem,
 } from '../utils/multiCursor';
 import { convertClipboardHtmlToMarkdown } from '../utils/richPasteToMarkdown';
+import {
+  commitEditorHistoryEntry,
+  createInitialEditorHistory,
+  resolvePreservedScrollTop,
+  shouldEmitUserScrollSync,
+  stepEditorHistoryRedo,
+  stepEditorHistoryUndo,
+  type EditorHistoryState,
+} from '../utils/editorHistory';
 import { SlashMenuPopup } from './SlashMenuPopup';
 
 export interface SourceEditorHandle {
@@ -70,12 +79,6 @@ interface SourceEditorProps {
   onScrollLine?: (lineOneBased: number) => void;
   searchMatches?: TextMatch[];
   activeSearchMatchIndex?: number;
-}
-
-interface HistorySnapshot {
-  value: string;
-  selections: CursorSelection[];
-  primaryIndex: number;
 }
 
 interface SyntaxSpan {
@@ -136,7 +139,7 @@ function tokenizeMarkdownSourceLine(
   }
 
   const inlineRegex =
-    /(`[^`\n]+`|\[\[[^\]\n]+\]\]|!?\[[^\]\n]*\]\([^)\n]*\)|\*\*[^*\n]+\*\*|==[^=\n]+==|~~[^~\n]+~~|\$[^$\n]+\$|(?:^|\s)#[\u4e00-\u9fa5A-Za-z][A-Za-z0-9_\u4e00-\u9fa5/-]{0,31})/g;
+    /(`[^`\n]+`|\[\[[^\]\n]+\]\]|!?\[[^\]\n]*\]\((?:<[^>\n]+>|[^)\n]*)\)|\*\*[^*\n]+\*\*|==[^=\n]+==|~~[^~\n]+~~|\$[^$\n]+\$|(?:^|\s)#[\u4e00-\u9fa5A-Za-z][A-Za-z0-9_\u4e00-\u9fa5/-]{0,31})/g;
   inlineRegex.lastIndex = bodyOffset;
   let m: RegExpExecArray | null;
   while ((m = inlineRegex.exec(lineText)) !== null) {
@@ -182,9 +185,6 @@ function tokenizeMarkdownSourceLine(
   return spans;
 }
 
-const MAX_HISTORY_ENTRIES = 200;
-const TYPING_COALESCE_MS = 450;
-
 export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorProps>(
   (
     {
@@ -227,7 +227,10 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
       sels: CursorSelection[];
       pIdx: number;
       focusEditor: boolean;
+      preservedScrollTop?: number;
     } | null>(null);
+    const programmaticScrollUntilRef = useRef<number>(0);
+    const lastUserScrollAtRef = useRef<number>(0);
     const suppressNextInsertRef = useRef<{
       key: string;
       expectedValue: string;
@@ -247,23 +250,9 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
       null
     );
 
-    const historyRef = useRef<{
-      docId?: string;
-      stack: HistorySnapshot[];
-      index: number;
-      lastInputAt: number;
-    }>({
-      docId,
-      stack: [
-        {
-          value,
-          selections: [{ anchor: 0, focus: 0 }],
-          primaryIndex: 0,
-        },
-      ],
-      index: 0,
-      lastInputAt: 0,
-    });
+    const historyRef = useRef<EditorHistoryState>(
+      createInitialEditorHistory(docId, value)
+    );
 
     const isMulti = selections.length > 1;
 
@@ -271,12 +260,7 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
     useEffect(() => {
       if (historyRef.current.docId !== docId) {
         const initSel = [{ anchor: 0, focus: 0 }];
-        historyRef.current = {
-          docId,
-          stack: [{ value, selections: initSel, primaryIndex: 0 }],
-          index: 0,
-          lastInputAt: 0,
-        };
+        historyRef.current = createInitialEditorHistory(docId, value);
         setSelections(initSel);
         setPrimaryIndex(0);
         setSlashDismissedAt(null);
@@ -290,19 +274,14 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
       if (h.docId !== docId) return;
       const current = h.stack[h.index];
       if (!current || current.value !== value) {
-        const clamped = clampSelections(selections, value.length, primaryIndex);
-        const nextStack = h.stack.slice(0, h.index + 1);
-        nextStack.push({
-          value,
-          selections: clamped.selections,
-          primaryIndex: clamped.primaryIndex,
+        const clamped = commitEditorHistoryEntry(h, {
+          nextValue: value,
+          nextSelections: selections,
+          nextPrimaryIndex: primaryIndex,
+          beforeSelections: selections,
+          beforePrimaryIndex: primaryIndex,
+          coalesce: false,
         });
-        if (nextStack.length > MAX_HISTORY_ENTRIES) {
-          nextStack.shift();
-        }
-        h.stack = nextStack;
-        h.index = nextStack.length - 1;
-        h.lastInputAt = 0;
         setSelections(clamped.selections);
         setPrimaryIndex(clamped.primaryIndex);
       }
@@ -357,20 +336,39 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
     );
 
     const applyNativeSelection = useCallback(
-      (sels: CursorSelection[], pIdx: number, focusEditor: boolean = true) => {
-        pendingNativeSelRef.current = { sels, pIdx, focusEditor };
+      (
+        sels: CursorSelection[],
+        pIdx: number,
+        focusEditor: boolean = true,
+        preservedScrollTop?: number
+      ) => {
+        pendingNativeSelRef.current = {
+          sels,
+          pIdx,
+          focusEditor,
+          preservedScrollTop,
+        };
       },
       []
     );
 
     useLayoutEffect(() => {
       const pending = pendingNativeSelRef.current;
-      if (!pending) return;
-      pendingNativeSelRef.current = null;
       const el = textareaRef.current;
+      if (!pending) {
+        if (el) {
+          syncScrollToMirror();
+        }
+        return;
+      }
+      pendingNativeSelRef.current = null;
       if (!el) return;
+      const scrollBeforeSelection =
+        typeof pending.preservedScrollTop === 'number'
+          ? pending.preservedScrollTop
+          : el.scrollTop;
       if (pending.focusEditor) {
-        el.focus();
+        el.focus({ preventScroll: true });
       }
       const primary =
         pending.sels[Math.min(pending.pIdx, pending.sels.length - 1)] || {
@@ -384,7 +382,30 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
         norm.reversed ? 'backward' : 'forward'
       );
       if (typewriterScroll && pending.sels.length === 1) {
+        programmaticScrollUntilRef.current = performance.now() + 180;
         centerCaretInViewport(primary.focus);
+      } else if (typeof pending.preservedScrollTop === 'number') {
+        const mirror = mirrorRef.current;
+        const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+        let nextScrollTop = Math.max(0, Math.min(maxScrollTop, scrollBeforeSelection));
+        if (mirror && maxScrollTop > 0) {
+          const lineIdx = value.slice(0, primary.focus).split('\n').length - 1;
+          const lineEl = mirror.querySelector<HTMLElement>(
+            `[data-line-idx="${lineIdx}"]`
+          );
+          if (lineEl) {
+            nextScrollTop = resolvePreservedScrollTop({
+              currentScrollTop: scrollBeforeSelection,
+              viewportHeight: el.clientHeight,
+              maxScrollTop,
+              caretTop: lineEl.offsetTop,
+              caretBottom: lineEl.offsetTop + Math.max(24, lineEl.offsetHeight),
+            });
+          }
+        }
+        programmaticScrollUntilRef.current = performance.now() + 180;
+        el.scrollTop = nextScrollTop;
+        syncScrollToMirror();
       } else {
         syncScrollToMirror();
       }
@@ -395,76 +416,58 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
         nextValue: string,
         nextSelections: CursorSelection[],
         nextPrimaryIndex: number,
-        options?: { coalesce?: boolean; focus?: boolean }
-      ) => {
-        const clamped = clampSelections(nextSelections, nextValue.length, nextPrimaryIndex);
-        const h = historyRef.current;
-        const now = Date.now();
-        const current = h.stack[h.index];
-        const canCoalesce =
-          Boolean(options?.coalesce) &&
-          h.index > 0 &&
-          current &&
-          current.selections.length === clamped.selections.length &&
-          now - h.lastInputAt < TYPING_COALESCE_MS &&
-          Math.abs(nextValue.length - current.value.length) <= 4;
-
-        if (canCoalesce) {
-          h.stack[h.index] = {
-            value: nextValue,
-            selections: clamped.selections,
-            primaryIndex: clamped.primaryIndex,
-          };
-        } else {
-          const nextStack = h.stack.slice(0, h.index + 1);
-          nextStack.push({
-            value: nextValue,
-            selections: clamped.selections,
-            primaryIndex: clamped.primaryIndex,
-          });
-          if (nextStack.length > MAX_HISTORY_ENTRIES) {
-            nextStack.shift();
-          }
-          h.stack = nextStack;
-          h.index = nextStack.length - 1;
+        options?: {
+          coalesce?: boolean;
+          focus?: boolean;
+          skipNativeSelection?: boolean;
+          beforeSelections?: CursorSelection[];
+          beforePrimaryIndex?: number;
         }
-        h.lastInputAt = options?.coalesce ? now : 0;
+      ) => {
+        const prevScrollTop = textareaRef.current?.scrollTop;
+        const clamped = commitEditorHistoryEntry(historyRef.current, {
+          nextValue,
+          nextSelections,
+          nextPrimaryIndex,
+          beforeSelections: options?.beforeSelections ?? selections,
+          beforePrimaryIndex: options?.beforePrimaryIndex ?? primaryIndex,
+          coalesce: options?.coalesce,
+        });
 
         setSelections(clamped.selections);
         setPrimaryIndex(clamped.primaryIndex);
         onChange(nextValue);
 
-        if (options?.focus !== false) {
-          applyNativeSelection(clamped.selections, clamped.primaryIndex, true);
-        } else {
-          applyNativeSelection(clamped.selections, clamped.primaryIndex, false);
+        if (!options?.skipNativeSelection) {
+          applyNativeSelection(
+            clamped.selections,
+            clamped.primaryIndex,
+            options?.focus !== false,
+            prevScrollTop
+          );
         }
       },
-      [applyNativeSelection, onChange]
+      [applyNativeSelection, onChange, primaryIndex, selections]
     );
 
     const performUndo = () => {
-      const h = historyRef.current;
-      if (h.index <= 0) return;
-      h.index -= 1;
-      h.lastInputAt = 0;
-      const snap = h.stack[h.index];
-      setSelections(snap.selections);
-      setPrimaryIndex(snap.primaryIndex);
-      onChange(snap.value);
-      applyNativeSelection(snap.selections, snap.primaryIndex, true);
+      const savedScrollTop = textareaRef.current?.scrollTop ?? 0;
+      const step = stepEditorHistoryUndo(historyRef.current);
+      if (!step) return;
+      setSelections(step.selections);
+      setPrimaryIndex(step.primaryIndex);
+      onChange(step.value);
+      applyNativeSelection(step.selections, step.primaryIndex, true, savedScrollTop);
     };
 
     const performRedo = () => {
-      const h = historyRef.current;
-      if (h.index >= h.stack.length - 1) return;
-      h.index += 1;
-      h.lastInputAt = 0;
-      const snap = h.stack[h.index];
-      setSelections(snap.selections);
-      setPrimaryIndex(snap.primaryIndex);
-      onChange(snap.value);
-      applyNativeSelection(snap.selections, snap.primaryIndex, true);
+      const savedScrollTop = textareaRef.current?.scrollTop ?? 0;
+      const step = stepEditorHistoryRedo(historyRef.current);
+      if (!step) return;
+      setSelections(step.selections);
+      setPrimaryIndex(step.primaryIndex);
+      onChange(step.value);
+      applyNativeSelection(step.selections, step.primaryIndex, true, savedScrollTop);
     };
 
     const runFormat = (action: FormatActionType) => {
@@ -538,9 +541,10 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
           `[data-line-idx="${Math.max(0, lineOneBased - 1)}"]`
         );
         if (lineEl) {
-          const mirrorRect = mirror.getBoundingClientRect();
-          const lineRect = lineEl.getBoundingClientRect();
-          const targetTop = Math.max(0, lineRect.top - mirrorRect.top + el.scrollTop - 24);
+          const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+          const targetTop = Math.max(0, Math.min(maxScroll, lineEl.offsetTop - 24));
+          if (Math.abs(el.scrollTop - targetTop) < 2) return;
+          programmaticScrollUntilRef.current = performance.now() + 220;
           el.scrollTop = targetTop;
           syncScrollToMirror();
         }
@@ -972,7 +976,11 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
 
       if (!isMulti) {
         const nextSel = [{ anchor: el.selectionStart, focus: el.selectionEnd }];
-        commitEdit(nextVal, nextSel, 0, { coalesce: true, focus: false });
+        commitEdit(nextVal, nextSel, 0, {
+          coalesce: true,
+          focus: false,
+          skipNativeSelection: !typewriterScroll,
+        });
         return;
       }
 
@@ -1018,7 +1026,11 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
 
       if (!pre || pre.selections.length <= 1) {
         const nextSel = [{ anchor: el.selectionStart, focus: el.selectionEnd }];
-        commitEdit(el.value, nextSel, 0, { coalesce: true, focus: false });
+        commitEdit(el.value, nextSel, 0, {
+          coalesce: true,
+          focus: false,
+          skipNativeSelection: !typewriterScroll,
+        });
         return;
       }
 
@@ -1041,6 +1053,16 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
     const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
       if (e.nativeEvent.isComposing || isComposingRef.current) return;
       suppressNextInsertRef.current = null;
+      if (
+        e.key === 'PageUp' ||
+        e.key === 'PageDown' ||
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown' ||
+        e.key === 'Home' ||
+        e.key === 'End'
+      ) {
+        lastUserScrollAtRef.current = performance.now();
+      }
 
       const el = e.currentTarget;
       const isMod = e.metaKey || e.ctrlKey;
@@ -1662,11 +1684,31 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
             onCopy={(e) => handleCopyOrCut(e, false)}
             onCut={(e) => handleCopyOrCut(e, true)}
             onContextMenu={onContextMenu}
+            onWheel={() => {
+              lastUserScrollAtRef.current = performance.now();
+            }}
+            onPointerDown={() => {
+              lastUserScrollAtRef.current = performance.now();
+            }}
+            onTouchStart={() => {
+              lastUserScrollAtRef.current = performance.now();
+            }}
             onBlur={() => {
               onEditorBlur?.();
             }}
             onScroll={(e) => {
               syncScrollToMirror();
+              const now = performance.now();
+              if (
+                !shouldEmitUserScrollSync({
+                  now,
+                  programmaticUntil: programmaticScrollUntilRef.current,
+                  lastUserInteractAt: lastUserScrollAtRef.current,
+                })
+              ) {
+                return;
+              }
+              lastUserScrollAtRef.current = now;
               const el = e.currentTarget;
               if (onScrollRatio) {
                 const maxScroll = el.scrollHeight - el.clientHeight;

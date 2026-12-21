@@ -107,6 +107,55 @@ export function extractImageSources(markdown: string): string[] {
   return Array.from(sources);
 }
 
+function parseMarkdownDestination(
+  input: string,
+  openParenIdx: number
+): { dest: string; closeParenIdx: number } | null {
+  if (input[openParenIdx] !== '(') return null;
+  let pos = openParenIdx + 1;
+  while (pos < input.length && (input[pos] === ' ' || input[pos] === '\t')) {
+    pos++;
+  }
+  if (pos >= input.length) return null;
+
+  if (input[pos] === '<') {
+    const closeAngle = input.indexOf('>', pos + 1);
+    if (closeAngle !== -1 && !input.slice(pos + 1, closeAngle).includes('\n')) {
+      const dest = input.slice(pos + 1, closeAngle).trim();
+      const closeParenIdx = input.indexOf(')', closeAngle + 1);
+      if (closeParenIdx !== -1) {
+        return { dest, closeParenIdx };
+      }
+    }
+  }
+
+  let depth = 0;
+  let i = pos;
+  while (i < input.length) {
+    const ch = input[i];
+    if (ch === '\n') return null;
+    if (ch === '\\' && i + 1 < input.length) {
+      i += 2;
+      continue;
+    }
+    if (ch === '(') {
+      depth++;
+    } else if (ch === ')') {
+      if (depth === 0) {
+        let raw = input.slice(pos, i).trim();
+        const titleMatch = raw.match(/^(.*?)\s+(?:"[^"]*"|'[^']*')$/);
+        if (titleMatch && titleMatch[1].trim()) {
+          raw = titleMatch[1].trim();
+        }
+        return { dest: raw, closeParenIdx: i };
+      }
+      depth--;
+    }
+    i++;
+  }
+  return null;
+}
+
 export function parseInlineTokens(input: string): InlineToken[] {
   const tokens: InlineToken[] = [];
   let i = 0;
@@ -164,13 +213,13 @@ export function parseInlineTokens(input: string): InlineToken[] {
     if (input[i] === '!' && input[i + 1] === '[') {
       const closeBracket = input.indexOf(']', i + 2);
       if (closeBracket !== -1 && input[closeBracket + 1] === '(') {
-        const closeParen = input.indexOf(')', closeBracket + 2);
-        if (closeParen !== -1) {
+        const parsedDest = parseMarkdownDestination(input, closeBracket + 1);
+        if (parsedDest) {
           flushPlain();
           const alt = input.slice(i + 2, closeBracket);
-          const src = sanitizeUrl(input.slice(closeBracket + 2, closeParen));
+          const src = sanitizeUrl(parsedDest.dest);
           tokens.push({ type: 'image', alt, src });
-          i = closeParen + 1;
+          i = parsedDest.closeParenIdx + 1;
           continue;
         }
       }
@@ -212,17 +261,17 @@ export function parseInlineTokens(input: string): InlineToken[] {
     if (input[i] === '[') {
       const closeBracket = input.indexOf(']', i + 1);
       if (closeBracket !== -1 && input[closeBracket + 1] === '(') {
-        const closeParen = input.indexOf(')', closeBracket + 2);
-        if (closeParen !== -1) {
+        const parsedDest = parseMarkdownDestination(input, closeBracket + 1);
+        if (parsedDest) {
           flushPlain();
           const labelRaw = input.slice(i + 1, closeBracket);
-          const href = sanitizeUrl(input.slice(closeBracket + 2, closeParen));
+          const href = sanitizeUrl(parsedDest.dest);
           tokens.push({
             type: 'link',
             label: parseInlineTokens(labelRaw),
             href,
           });
-          i = closeParen + 1;
+          i = parsedDest.closeParenIdx + 1;
           continue;
         }
       }
@@ -1567,9 +1616,16 @@ export function insertImageMarkdown(
   const before = text.slice(0, selStart);
   const after = text.slice(selEnd);
   const safeAlt = alt.replace(/[[\]\n\r]/g, '').trim() || '图片';
+  const trimmedUri = uri.trim();
+  const safeUri =
+    trimmedUri.startsWith('<') && trimmedUri.endsWith('>')
+      ? trimmedUri
+      : /[\s()]/.test(trimmedUri)
+        ? `<${trimmedUri}>`
+        : trimmedUri;
   const lead = before === '' || before.endsWith('\n') ? '' : '\n';
   const trail = after.startsWith('\n') ? '' : '\n';
-  const snippet = `${lead}![${safeAlt}](${uri})${trail}`;
+  const snippet = `${lead}![${safeAlt}](${safeUri})${trail}`;
   const cursor = selStart + snippet.length;
   return {
     value: before + snippet + after,

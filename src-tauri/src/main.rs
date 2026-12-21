@@ -1765,11 +1765,12 @@ fn scan_single_root_into_chunk(
                 Err(_) => (0, 0),
             };
 
+            let ext_boxed = ext_lower.to_string().into_boxed_str();
             out.entries.push(DiskIndexEntry {
                 dir_id,
                 name: name_str.into_owned().into_boxed_str(),
                 name_lower: name_lower.into_boxed_str(),
-                ext_lower: ext_lower.to_string().into_boxed_str(),
+                ext_lower: ext_boxed,
                 size,
                 modified,
             });
@@ -2468,6 +2469,7 @@ fn save_local_image(
     custom_image_dir: Option<String>,
     file_name: String,
     base64_data: String,
+    prefer_relative_path: Option<bool>,
 ) -> Result<SavedImageResult, String> {
     let bytes = decode_base64(&base64_data)?;
     let safe_name = sanitize_file_name(&file_name, "image.png");
@@ -2521,16 +2523,19 @@ fn save_local_image(
 
     fs::write(&dest_path, &bytes).map_err(|e| format!("保存图片失败: {e}"))?;
 
-    let final_name = dest_path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(&safe_name);
-
-    let markdown_src = if custom_dir.is_none() && doc_dir.is_some() {
-        format!("images/{final_name}")
-    } else if let Some(ref dd) = doc_dir {
-        if let Ok(rel) = dest_path.strip_prefix(dd) {
-            normalize_slashes(rel)
+    let prefer_relative = prefer_relative_path.unwrap_or(false);
+    let markdown_src = if prefer_relative {
+        if let Some(ref dd) = doc_dir {
+            if let Ok(rel) = dest_path.strip_prefix(dd) {
+                let norm_rel = normalize_slashes(rel);
+                if norm_rel.starts_with("./") || norm_rel.starts_with("../") {
+                    norm_rel
+                } else {
+                    format!("./{norm_rel}")
+                }
+            } else {
+                normalize_slashes(&dest_path)
+            }
         } else {
             normalize_slashes(&dest_path)
         }
@@ -2549,7 +2554,15 @@ fn read_local_image(
     doc_file_path: Option<String>,
     image_src: String,
 ) -> Result<Option<String>, String> {
-    let trimmed = image_src.trim();
+    let raw_trimmed = image_src.trim();
+    let trimmed = if raw_trimmed.starts_with('<')
+        && raw_trimmed.ends_with('>')
+        && raw_trimmed.len() >= 2
+    {
+        raw_trimmed[1..raw_trimmed.len() - 1].trim()
+    } else {
+        raw_trimmed
+    };
     if trimmed.is_empty() {
         return Ok(None);
     }
