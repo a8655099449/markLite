@@ -469,6 +469,7 @@ fn is_supported_markdown_path(path: &Path) -> bool {
                 | "epub"
                 | "ipa"
                 | "apk"
+                | "dxf"
                 | "pdf"
                 | "png"
                 | "jpg"
@@ -494,6 +495,7 @@ fn infer_doc_kind_from_path(path: &Path) -> &'static str {
         Some("xlsx" | "csv" | "tsv") => "sheet",
         Some("epub") => "epub",
         Some("ipa" | "apk") => "app",
+        Some("dxf") => "dxf",
         Some("todo") => "todo",
         Some("pdf") => "pdf",
         Some("zip") => "zip",
@@ -509,7 +511,7 @@ fn build_local_file_payload(display_path: String, path: &Path, bytes: Vec<u8>) -
         .and_then(|s| s.to_str())
         .unwrap_or("无标题")
         .to_string();
-    if matches!(doc_kind, "docx" | "pdf" | "image" | "epub" | "app" | "sheet" | "zip") {
+    if matches!(doc_kind, "docx" | "pdf" | "image" | "epub" | "app" | "dxf" | "sheet" | "zip") {
         return LocalFilePayload {
             path: display_path,
             name,
@@ -764,15 +766,16 @@ async fn pick_open_markdown_file(
         let mut builder = app
             .dialog()
             .file()
-            .set_title("打开文件（Markdown / 待办卡片 / Word / 表格 / EPUB / IPA / APK / PDF / 配置与日志 / 图片）")
+            .set_title("打开文件（Markdown / 待办卡片 / CAD 图纸 / Word / 表格 / EPUB / IPA / APK / PDF / 配置与日志 / 图片）")
             .add_filter(
                 "全部支持文件",
                 &[
-                    "md", "markdown", "txt", "json", "todo", "yaml", "yml", "toml", "ini", "log",
+                    "md", "markdown", "txt", "json", "todo", "dxf", "yaml", "yml", "toml", "ini", "log",
                     "docx", "xlsx", "csv", "tsv", "epub", "ipa", "apk", "pdf", "zip", "png",
                     "jpg", "jpeg", "webp", "gif", "bmp", "svg", "ico", "avif",
                 ],
             )
+            .add_filter("CAD 工程图纸 (.dxf)", &["dxf"])
             .add_filter("待办卡片 (.todo)", &["todo"])
             .add_filter(
                 "Markdown 与配置文本",
@@ -1632,6 +1635,7 @@ fn is_disk_index_supported_ext(ext_lower: &str) -> bool {
             | "log"
             | "apk"
             | "ipa"
+            | "dxf"
             | "png"
             | "jpg"
             | "jpeg"
@@ -3269,7 +3273,7 @@ fn rename_local_file(old_path: String, new_name: String) -> Result<LocalFilePayl
     }
     let lower = clean_name.to_ascii_lowercase();
     let has_supported_ext = [
-        ".md", ".markdown", ".txt", ".json", ".todo", ".yaml", ".yml", ".toml", ".ini", ".log",
+        ".md", ".markdown", ".txt", ".json", ".todo", ".dxf", ".yaml", ".yml", ".toml", ".ini", ".log",
         ".docx", ".xlsx", ".csv", ".tsv", ".epub", ".ipa", ".apk", ".pdf", ".png", ".jpg",
         ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".ico", ".avif",
     ]

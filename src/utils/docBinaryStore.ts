@@ -83,15 +83,17 @@ export const MAX_IN_MEMORY_BINARIES_PER_KIND = 4;
 const memoryPdfBytes = new LruBinaryCache<Uint8Array>(MAX_IN_MEMORY_BINARIES_PER_KIND);
 const memoryEpubBytes = new LruBinaryCache<Uint8Array>(MAX_IN_MEMORY_BINARIES_PER_KIND);
 const memoryAppPackageBytes = new LruBinaryCache<Uint8Array>(2);
+const memoryDxfBytes = new LruBinaryCache<Uint8Array>(MAX_IN_MEMORY_BINARIES_PER_KIND);
 const memoryImageBytes = new LruBinaryCache<StoredImageBinary>(MAX_IN_MEMORY_BINARIES_PER_KIND);
 const memoryDocxPreserved = new LruBinaryCache<DocxPreservedContext>(MAX_IN_MEMORY_BINARIES_PER_KIND);
 const memoryProgressCache = new Map<string, ReadingProgressRecord>();
 
 interface StoredRecord {
-  kind: 'pdf' | 'epub' | 'app' | 'docx-preserved' | 'image' | 'docs-snapshot' | 'reading-progress';
+  kind: 'pdf' | 'epub' | 'app' | 'dxf' | 'docx-preserved' | 'image' | 'docs-snapshot' | 'reading-progress';
   pdfBytes?: Uint8Array;
   epubBytes?: Uint8Array;
   appBytes?: Uint8Array;
+  dxfBytes?: Uint8Array;
   imageBytes?: Uint8Array;
   mimeType?: string;
   preservedEntries?: Record<string, Uint8Array>;
@@ -281,10 +283,34 @@ export async function loadAppPackageBytesForDoc(
   return null;
 }
 
+export async function saveDxfBytesForDoc(
+  docId: string,
+  bytes: Uint8Array
+): Promise<void> {
+  memoryDxfBytes.set(docId, bytes);
+  if (bytes.byteLength <= 40 * 1024 * 1024) {
+    await putRecord(docId, { kind: 'dxf', dxfBytes: bytes });
+  }
+}
+
+export async function loadDxfBytesForDoc(
+  docId: string
+): Promise<Uint8Array | null> {
+  const mem = memoryDxfBytes.get(docId);
+  if (mem) return mem;
+  const rec = await getRecord(docId);
+  if (rec?.kind === 'dxf' && rec.dxfBytes) {
+    memoryDxfBytes.set(docId, rec.dxfBytes);
+    return rec.dxfBytes;
+  }
+  return null;
+}
+
 export async function removeBinaryAssetsForDoc(docId: string): Promise<void> {
   memoryPdfBytes.delete(docId);
   memoryEpubBytes.delete(docId);
   memoryAppPackageBytes.delete(docId);
+  memoryDxfBytes.delete(docId);
   memoryImageBytes.delete(docId);
   memoryDocxPreserved.delete(docId);
   memoryProgressCache.delete(docId);
@@ -360,6 +386,7 @@ export function clearInMemoryBinaryCache(): void {
   memoryPdfBytes.clear();
   memoryEpubBytes.clear();
   memoryAppPackageBytes.clear();
+  memoryDxfBytes.clear();
   memoryImageBytes.clear();
   memoryDocxPreserved.clear();
   memoryProgressCache.clear();

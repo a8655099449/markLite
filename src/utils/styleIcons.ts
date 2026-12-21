@@ -19,7 +19,7 @@ export interface StyledFileColors {
  * without heavy opaque solid blocks.
  */
 const LIGHT_KIND_COLORS: Record<
-  'markdown' | 'docx' | 'sheet' | 'epub' | 'pdf' | 'image' | 'config' | 'apk' | 'ipa' | 'app' | 'todo',
+  'markdown' | 'docx' | 'sheet' | 'epub' | 'pdf' | 'image' | 'config' | 'apk' | 'ipa' | 'app' | 'todo' | 'dxf',
   { base: string; fold: string; glyph: string }
 > = {
   markdown: { base: '#0284c7', fold: '#7dd3fc', glyph: '#0369a1' },
@@ -33,10 +33,11 @@ const LIGHT_KIND_COLORS: Record<
   ipa: { base: '#0284c7', fold: '#7dd3fc', glyph: '#0369a1' },
   app: { base: '#7c3aed', fold: '#c4b5fd', glyph: '#6d28d9' },
   todo: { base: '#059669', fold: '#6ee7b7', glyph: '#047857' },
+  dxf: { base: '#0369a1', fold: '#7dd3fc', glyph: '#075985' },
 };
 
 const DARK_KIND_COLORS: Record<
-  'markdown' | 'docx' | 'sheet' | 'epub' | 'pdf' | 'image' | 'config' | 'apk' | 'ipa' | 'app' | 'todo',
+  'markdown' | 'docx' | 'sheet' | 'epub' | 'pdf' | 'image' | 'config' | 'apk' | 'ipa' | 'app' | 'todo' | 'dxf',
   { base: string; fold: string; glyph: string }
 > = {
   markdown: { base: '#38bdf8', fold: '#0ea5e9', glyph: '#7dd3fc' },
@@ -50,6 +51,7 @@ const DARK_KIND_COLORS: Record<
   ipa: { base: '#38bdf8', fold: '#0ea5e9', glyph: '#bae6fd' },
   app: { base: '#a78bfa', fold: '#8b5cf6', glyph: '#c4b5fd' },
   todo: { base: '#34d399', fold: '#10b981', glyph: '#6ee7b7' },
+  dxf: { base: '#38bdf8', fold: '#0284c7', glyph: '#bae6fd' },
 };
 
 export type NormalizedFileIconKind = keyof typeof LIGHT_KIND_COLORS;
@@ -114,6 +116,7 @@ export function resolveStyledFileColors(
       ipa: '#38bdf8',
       app: '#e879f9',
       todo: '#34d399',
+      dxf: '#38bdf8',
     };
     const accent = techMap[kind];
     return {
@@ -786,6 +789,7 @@ export function normalizeFileIconKind(
   if (resolvedKind === 'sheet') return 'sheet';
   if (resolvedKind === 'epub') return 'epub';
   if (resolvedKind === 'todo') return 'todo';
+  if (resolvedKind === 'dxf') return 'dxf';
   if (resolvedKind === 'app') {
     const lower = (fileName || '').trim().toLowerCase();
     if (lower.endsWith('.apk')) return 'apk';

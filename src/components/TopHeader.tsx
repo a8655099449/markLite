@@ -1226,6 +1226,56 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                 </div>
               );
             }
+            if (activeKind === 'dxf') {
+              const dxfActiveMode: 'preview' | 'source' =
+                mode === 'source' ? 'source' : 'preview';
+              return (
+                <div
+                  role="tablist"
+                  aria-label="DXF 图纸查看模式"
+                  className={`flex items-center gap-0.5 p-0.5 rounded-lg bg-subtle border border-hairline shrink-0 ${
+                    isNativeDesktop ? 'mr-1.5' : 'mr-2.5'
+                  }`}
+                >
+                  {(
+                    [
+                      { id: 'preview', label: '2D 图纸', shortcut: 'Ctrl+1', iconName: 'preview' },
+                      { id: 'source', label: 'DXF 源码', shortcut: 'Ctrl+2', iconName: 'source' },
+                    ] as ReadonlyArray<{
+                      id: 'preview' | 'source';
+                      label: string;
+                      shortcut: string;
+                      iconName: StyleIconName;
+                    }>
+                  ).map((item) => {
+                    const active = dxfActiveMode === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        aria-label={item.label}
+                        title={`${item.label} (${item.shortcut})`}
+                        onClick={() => onModeChange(item.id)}
+                        className={`h-7 px-2 flex items-center gap-1 rounded-md text-[11px] font-medium transition-colors shrink-0 cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-accent ${
+                          active
+                            ? 'bg-surface text-ink shadow-2xs'
+                            : 'text-ink-muted hover:text-ink'
+                        }`}
+                      >
+                        <StyleIcon
+                          name={item.iconName}
+                          active={active}
+                          className="w-3.5 h-3.5 shrink-0"
+                        />
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            }
             if (activeKind === 'app') {
               const appActiveMode: 'preview' | 'source' =
                 mode === 'source' ? 'source' : 'preview';

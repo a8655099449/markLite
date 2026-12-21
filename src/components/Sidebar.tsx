@@ -4,15 +4,12 @@ import {
   PinOff,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   X,
 } from './ThemedIcons';
 import type { MarkdownDocument, RecentFileEntry } from '../types/editor';
 import { getDocumentKind, stripDocExtension } from '../utils/docType';
 import { isFormattableMarkdownDoc } from '../utils/markdownFormat';
-import {
-  filterWorkspaceTree,
-  type SidebarFileFilterType,
-} from '../utils/diffAndLinks';
 import { extractMarkdownTags } from '../utils/markdown';
 import {
   isTauriNativeClient,
@@ -24,8 +21,26 @@ import {
   getCreatableFileTypeOption,
   type CreatableFileTypeId,
 } from '../utils/newFileTemplates';
+import {
+  SIDEBAR_FILTER_CATEGORIES,
+  SIDEBAR_TREE_STATE_STORAGE_KEY,
+  countTreeFilesBySidebarCategory,
+  filterTreeByProjectAllowedTypes,
+  filterTreeByQuickCriteria,
+  getSubDirPersistKey,
+  getWorkspaceFolderPersistKey,
+  isProjectTypeRestricted,
+  parseSidebarTreeState,
+  resolveFolderExpanded,
+  serializeSidebarTreeState,
+  type ProjectFileTypeId,
+  type SidebarFilterCategoryId,
+  type SidebarTreeExpansionState,
+} from '../utils/projectFilter';
+import { safeLocalStorage } from '../utils/safeStorage';
 import { DocContextMenu } from './DocContextMenu';
 import { FileTypeIcon } from './FileTypeIcon';
+import { ProjectSettingsModal } from './ProjectSettingsModal';
 import { StyleIcon } from './StyleIcon';
 
 export interface WorkspaceFolderState {
@@ -34,6 +49,7 @@ export interface WorkspaceFolderState {
   rootPath?: string;
   rootDirHandle?: unknown;
   entries: WorkspaceTreeEntry[];
+  allowedFileTypes?: ProjectFileTypeId[];
 }
 
 interface SidebarProps {
@@ -99,6 +115,10 @@ interface SidebarProps {
       pin?: boolean;
       action?: 'export-html' | 'print-pdf' | 'copy-rich';
     }
+  ) => void;
+  onUpdateProjectAllowedFileTypes?: (
+    folderId: string,
+    allowedFileTypes: ProjectFileTypeId[] | undefined
   ) => void;
 }
 
@@ -169,12 +189,15 @@ const WORKSPACE_DRAG_MIME = 'application/x-marklite-file-path';
 
 interface WorkspaceTreeListProps {
   folderId: string;
+  folderPersistKey: string;
   entries: WorkspaceTreeEntry[];
   depth?: number;
   normActiveFilePath?: string;
-  collapsedSubDirs: Record<string, boolean>;
+  persistedExpandedSubDirs: Record<string, boolean>;
+  isFiltering: boolean;
+  filterSubDirOverrides: Record<string, boolean>;
   visitedSubDirs: Record<string, boolean>;
-  onToggleSubDir: (dirKey: string) => void;
+  onToggleSubDir: (dirKey: string, currentlyExpanded: boolean) => void;
   renamingPathKey?: string | null;
   renameDraft: string;
   renameInputRef: React.RefObject<HTMLInputElement | null>;
@@ -203,10 +226,13 @@ interface WorkspaceTreeListProps {
 const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
   ({
     folderId,
+    folderPersistKey,
     entries,
     depth = 0,
     normActiveFilePath,
-    collapsedSubDirs,
+    persistedExpandedSubDirs,
+    isFiltering,
+    filterSubDirOverrides,
     visitedSubDirs,
     onToggleSubDir,
     renamingPathKey,
@@ -228,9 +254,14 @@ const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
         {entries.map((entry) => {
           const padLeft = `${Math.min(depth, 5) * 12 + 12}px`;
           if (entry.isDir) {
-            const dirKey = `${folderId}::${entry.relativePath}`;
-            // Subfolders default to expanded on first depth=0? Keep existing behavior: expanded unless collapsedSubDirs[dirKey] is true
-            const isExpanded = !collapsedSubDirs[dirKey];
+            const dirKey = getSubDirPersistKey(folderPersistKey, entry.relativePath);
+            const isExpanded = resolveFolderExpanded({
+              key: dirKey,
+              persistedExpanded: persistedExpandedSubDirs,
+              isFiltering,
+              hasFilterMatches: Boolean(entry.children && entry.children.length > 0),
+              filterOverrides: filterSubDirOverrides,
+            });
             const shouldMountChildren =
               Boolean(entry.children && entry.children.length > 0) &&
               (isExpanded || Boolean(visitedSubDirs[dirKey]));
@@ -241,7 +272,7 @@ const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
                 <button
                   type="button"
                   aria-expanded={isExpanded}
-                  onClick={() => onToggleSubDir(dirKey)}
+                  onClick={() => onToggleSubDir(dirKey, isExpanded)}
                   onContextMenu={(e) => {
                     if (onContextMenuDir) {
                       onContextMenuDir(e, folderId, entry);
@@ -304,10 +335,13 @@ const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
                     >
                       <WorkspaceTreeList
                         folderId={folderId}
+                        folderPersistKey={folderPersistKey}
                         entries={entry.children}
                         depth={depth + 1}
                         normActiveFilePath={normActiveFilePath}
-                        collapsedSubDirs={collapsedSubDirs}
+                        persistedExpandedSubDirs={persistedExpandedSubDirs}
+                        isFiltering={isFiltering}
+                        filterSubDirOverrides={filterSubDirOverrides}
                         visitedSubDirs={visitedSubDirs}
                         onToggleSubDir={onToggleSubDir}
                         renamingPathKey={renamingPathKey}
@@ -442,15 +476,20 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onTrashWorkspaceFile,
   onMoveWorkspaceFile,
   onOpenWorkspaceEntry,
+  onUpdateProjectAllowedFileTypes,
 }) => {
-  const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
+  const [treeExpansion, setTreeExpansion] = useState<SidebarTreeExpansionState>(() =>
+    parseSidebarTreeState(safeLocalStorage.getItem(SIDEBAR_TREE_STATE_STORAGE_KEY))
+  );
   const [visitedRootFolders, setVisitedRootFolders] = useState<Record<string, boolean>>({});
-  const [collapsedSubDirs, setCollapsedSubDirs] = useState<Record<string, boolean>>({});
   const [visitedSubDirs, setVisitedSubDirs] = useState<Record<string, boolean>>({});
+  const [filterFolderOverrides, setFilterFolderOverrides] = useState<Record<string, boolean>>({});
+  const [filterSubDirOverrides, setFilterSubDirOverrides] = useState<Record<string, boolean>>({});
   const [recentExpanded, setRecentExpanded] = useState(false);
   const [tagsExpanded, setTagsExpanded] = useState(false);
   const [fileContext, setFileContext] = useState<FileContextState | null>(null);
   const [folderContext, setFolderContext] = useState<FolderContextState | null>(null);
+  const [projectSettingsFolderId, setProjectSettingsFolderId] = useState<string | null>(null);
   const [creatingInFolder, setCreatingInFolder] = useState<{
     folderId: string;
     mode: 'file' | 'dir';
@@ -463,7 +502,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const [renameDraft, setRenameDraft] = useState('');
   const [dragOverRootFolderId, setDragOverRootFolderId] = useState<string | null>(null);
   const [fileFilterQuery, setFileFilterQuery] = useState('');
-  const [fileFilterType, setFileFilterType] = useState<SidebarFileFilterType>('all');
+  const [selectedFilterCategories, setSelectedFilterCategories] = useState<
+    SidebarFilterCategoryId[]
+  >([]);
+  const [typeFilterOpen, setTypeFilterOpen] = useState(false);
 
   const folderMenuRef = useRef<HTMLDivElement>(null);
   const newFileInputRef = useRef<HTMLInputElement>(null);
@@ -530,21 +572,111 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     }
   }, [renamingTarget]);
 
-  const handleToggleRootFolder = useCallback((folderId: string) => {
-    setVisitedRootFolders((prev) => (prev[folderId] ? prev : { ...prev, [folderId]: true }));
-    setCollapsedFolders((prev) => ({
-      ...prev,
-      [folderId]: !prev[folderId],
-    }));
+  const isQuickFiltering = Boolean(
+    fileFilterQuery.trim() || selectedFilterCategories.length > 0
+  );
+  const isQuickFilteringRef = useRef(isQuickFiltering);
+  isQuickFilteringRef.current = isQuickFiltering;
+
+  useEffect(() => {
+    safeLocalStorage.setItem(
+      SIDEBAR_TREE_STATE_STORAGE_KEY,
+      serializeSidebarTreeState(treeExpansion)
+    );
+  }, [treeExpansion]);
+
+  // Reset temporary filter collapse overrides whenever filter criteria change
+  useEffect(() => {
+    setFilterFolderOverrides({});
+    setFilterSubDirOverrides({});
+  }, [fileFilterQuery, selectedFilterCategories]);
+
+  const handleToggleRootFolder = useCallback(
+    (folderPersistKey: string, currentlyExpanded: boolean) => {
+      setVisitedRootFolders((prev) =>
+        prev[folderPersistKey] ? prev : { ...prev, [folderPersistKey]: true }
+      );
+      if (isQuickFilteringRef.current) {
+        setFilterFolderOverrides((prev) => ({
+          ...prev,
+          [folderPersistKey]: !currentlyExpanded,
+        }));
+        return;
+      }
+      setTreeExpansion((prev) => ({
+        ...prev,
+        expandedFolders: {
+          ...prev.expandedFolders,
+          [folderPersistKey]: !currentlyExpanded,
+        },
+      }));
+    },
+    []
+  );
+
+  const handleToggleSubDir = useCallback(
+    (dirKey: string, currentlyExpanded: boolean) => {
+      setVisitedSubDirs((prev) => (prev[dirKey] ? prev : { ...prev, [dirKey]: true }));
+      if (isQuickFilteringRef.current) {
+        setFilterSubDirOverrides((prev) => ({
+          ...prev,
+          [dirKey]: !currentlyExpanded,
+        }));
+        return;
+      }
+      setTreeExpansion((prev) => ({
+        ...prev,
+        expandedSubDirs: {
+          ...prev.expandedSubDirs,
+          [dirKey]: !currentlyExpanded,
+        },
+      }));
+    },
+    []
+  );
+
+  const toggleFilterCategory = useCallback((catId: SidebarFilterCategoryId) => {
+    setSelectedFilterCategories((prev) =>
+      prev.includes(catId) ? prev.filter((id) => id !== catId) : [...prev, catId]
+    );
   }, []);
 
-  const handleToggleSubDir = useCallback((dirKey: string) => {
-    setVisitedSubDirs((prev) => (prev[dirKey] ? prev : { ...prev, [dirKey]: true }));
-    setCollapsedSubDirs((prev) => ({
-      ...prev,
-      [dirKey]: !prev[dirKey],
-    }));
+  const resetQuickFilters = useCallback(() => {
+    setFileFilterQuery('');
+    setSelectedFilterCategories([]);
   }, []);
+
+  const preparedFolders = useMemo(() => {
+    return workspaceFolders.map((folder) => {
+      const persistKey = getWorkspaceFolderPersistKey(folder);
+      const projectEntries = filterTreeByProjectAllowedTypes(
+        folder.entries,
+        folder.allowedFileTypes
+      );
+      const quick = filterTreeByQuickCriteria(
+        projectEntries,
+        fileFilterQuery,
+        selectedFilterCategories
+      );
+      return {
+        folder,
+        persistKey,
+        projectEntries,
+        visibleEntries: quick.entries,
+        matchedFileCount: quick.matchedFileCount,
+      };
+    });
+  }, [fileFilterQuery, selectedFilterCategories, workspaceFolders]);
+
+  const categoryCounts = useMemo(
+    () => countTreeFilesBySidebarCategory(preparedFolders.map((item) => item.projectEntries)),
+    [preparedFolders]
+  );
+
+  const totalQuickMatchedFiles = useMemo(
+    () => preparedFolders.reduce((sum, item) => sum + item.matchedFileCount, 0),
+    [preparedFolders]
+  );
 
   const findDocByPath = useCallback((filePath: string): MarkdownDocument | undefined => {
     const norm = filePath.replace(/\\/g, '/').toLowerCase();
@@ -623,8 +755,23 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     targetDir?: string,
     label?: string
   ) => {
-    setVisitedRootFolders((prev) => ({ ...prev, [folderId]: true }));
-    setCollapsedFolders((prev) => ({ ...prev, [folderId]: false }));
+    const targetFolder = workspaceFolders.find((f) => f.id === folderId);
+    if (targetFolder) {
+      const fKey = getWorkspaceFolderPersistKey(targetFolder);
+      setVisitedRootFolders((prev) => ({ ...prev, [fKey]: true }));
+      if (isQuickFiltering) {
+        setFilterFolderOverrides((prev) => ({ ...prev, [fKey]: true }));
+      }
+      setTreeExpansion((prev) => {
+        const nextSubDirs = label
+          ? { ...prev.expandedSubDirs, [getSubDirPersistKey(fKey, label)]: true }
+          : prev.expandedSubDirs;
+        return {
+          expandedFolders: { ...prev.expandedFolders, [fKey]: true },
+          expandedSubDirs: nextSubDirs,
+        };
+      });
+    }
     setCreatingInFolder({ folderId, mode, targetDir, label });
     setNewFileNameDraft('');
     setNewFileType('md');
@@ -781,60 +928,143 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
             {workspaceFolders.length > 0 && (
               <div className="px-1.5 space-y-1.5 pb-1">
-                <div className="relative flex items-center">
-                  <Search
-                    className="w-3 h-3 text-ink-muted absolute left-2 pointer-events-none"
-                    aria-hidden="true"
-                  />
-                  <input
-                    type="text"
-                    value={fileFilterQuery}
-                    onChange={(e) => setFileFilterQuery(e.target.value)}
-                    aria-label="筛选工作区文件名"
-                    placeholder="筛选文件名..."
-                    className="w-full h-6.5 pl-6 pr-6 rounded-md border border-hairline bg-canvas text-[11px] text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
-                  />
-                  {fileFilterQuery && (
-                    <button
-                      type="button"
-                      onClick={() => setFileFilterQuery('')}
-                      aria-label="清除文件名筛选"
-                      className="absolute right-1.5 text-ink-muted hover:text-ink cursor-pointer"
-                    >
-                      <X className="w-3 h-3" aria-hidden="true" />
-                    </button>
-                  )}
+                <div className="flex items-center gap-1">
+                  <div className="relative flex-1 min-w-0 flex items-center">
+                    <Search
+                      className="w-3 h-3 text-ink-muted absolute left-2 pointer-events-none"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="text"
+                      value={fileFilterQuery}
+                      onChange={(e) => setFileFilterQuery(e.target.value)}
+                      aria-label="筛选工作区文件名"
+                      placeholder="筛选文件名..."
+                      className="w-full h-7 pl-6 pr-6 rounded-md border border-hairline bg-canvas text-[11px] text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
+                    />
+                    {fileFilterQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setFileFilterQuery('')}
+                        aria-label="清除文件名筛选"
+                        className="absolute right-1.5 text-ink-muted hover:text-ink cursor-pointer"
+                      >
+                        <X className="w-3 h-3" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    aria-label="按文件类型筛选"
+                    aria-expanded={typeFilterOpen}
+                    onClick={() => setTypeFilterOpen((prev) => !prev)}
+                    title="展开或收起文件类型筛选面板"
+                    className={`h-7 px-2 rounded-md border text-[11px] inline-flex items-center gap-1 shrink-0 whitespace-nowrap transition-colors cursor-pointer ${
+                      selectedFilterCategories.length > 0
+                        ? 'border-accent/45 bg-accent/15 text-accent font-medium'
+                        : typeFilterOpen
+                          ? 'border-strong/50 bg-subtle text-ink'
+                          : 'border-hairline bg-canvas text-ink-secondary hover:text-ink hover:bg-hover/60'
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    <span>
+                      {selectedFilterCategories.length === 0
+                        ? '类型'
+                        : selectedFilterCategories.length === 1
+                          ? SIDEBAR_FILTER_CATEGORIES.find(
+                              (c) => c.id === selectedFilterCategories[0]
+                            )?.shortLabel || '1 类'
+                          : `${selectedFilterCategories.length} 类`}
+                    </span>
+                  </button>
                 </div>
 
+                {/* Collapsible Multi-Category Type Filter Drawer */}
                 <div
-                  role="group"
-                  aria-label="按文件类型筛选"
-                  className="flex items-center gap-1 flex-wrap"
+                  aria-hidden={!typeFilterOpen}
+                  className={`grid transition-[grid-template-rows,opacity] duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                    typeFilterOpen
+                      ? 'grid-rows-[1fr] opacity-100'
+                      : 'grid-rows-[0fr] opacity-0 pointer-events-none'
+                  }`}
                 >
-                  {(
-                    [
-                      { id: 'all', label: '全部' },
-                      { id: 'docs', label: '文档' },
-                      { id: 'sheet', label: '表格' },
-                      { id: 'books', label: '书籍' },
-                      { id: 'image', label: '图片' },
-                    ] as const
-                  ).map((chip) => (
-                    <button
-                      key={chip.id}
-                      type="button"
-                      aria-pressed={fileFilterType === chip.id}
-                      onClick={() => setFileFilterType(chip.id)}
-                      className={`px-1.5 py-0.5 rounded text-[10px] transition-colors cursor-pointer ${
-                        fileFilterType === chip.id
-                          ? 'bg-accent/15 text-accent font-medium'
-                          : 'bg-subtle/70 text-ink-muted hover:text-ink'
-                      }`}
+                  <div
+                    className="overflow-hidden"
+                    {...(!typeFilterOpen
+                      ? ({ inert: true } as unknown as React.HTMLAttributes<HTMLDivElement>)
+                      : {})}
+                  >
+                    <div
+                      role="group"
+                      aria-label="文件类型多选筛选"
+                      className="rounded-lg border border-hairline bg-canvas/80 p-1.5 space-y-1.5"
                     >
-                      {chip.label}
-                    </button>
-                  ))}
+                      <div className="flex items-center justify-between px-1 text-[10px] text-ink-muted">
+                        <span>文件类型（可多选）</span>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedFilterCategories([])}
+                          disabled={selectedFilterCategories.length === 0}
+                          className="text-accent hover:underline disabled:text-ink-muted/50 disabled:no-underline cursor-pointer tabular-nums"
+                        >
+                          全部 ({categoryCounts.total})
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1">
+                        {SIDEBAR_FILTER_CATEGORIES.map((cat) => {
+                          const active = selectedFilterCategories.includes(cat.id);
+                          const count = categoryCounts.byCategory[cat.id] || 0;
+                          return (
+                            <button
+                              key={cat.id}
+                              type="button"
+                              aria-pressed={active}
+                              title={`${cat.label} (${cat.extensionsLabel})`}
+                              onClick={() => toggleFilterCategory(cat.id)}
+                              className={`flex items-center justify-between gap-1 px-1.5 py-1 rounded-md text-[11px] transition-colors cursor-pointer min-w-0 ${
+                                active
+                                  ? 'bg-accent/16 text-accent font-medium ring-1 ring-accent/40'
+                                  : count > 0
+                                    ? 'bg-subtle/60 text-ink-secondary hover:text-ink hover:bg-hover'
+                                    : 'bg-subtle/30 text-ink-muted/65 hover:text-ink-secondary'
+                              }`}
+                            >
+                              <span className="flex items-center gap-1 min-w-0">
+                                <FileTypeIcon
+                                  fileName={cat.sampleFileName}
+                                  className="w-3.5 h-3.5 shrink-0"
+                                />
+                                <span className="truncate">{cat.shortLabel}</span>
+                              </span>
+                              <span className="text-[10px] tabular-nums shrink-0 opacity-80">
+                                {count}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
                 </div>
+
+                {/* Active Filter Status & Quick Reset Strip */}
+                {isQuickFiltering && (
+                  <div className="flex items-center justify-between gap-1.5 px-1 text-[11px] text-ink-muted">
+                    <span className="truncate tabular-nums">
+                      匹配 {totalQuickMatchedFiles} 个文件
+                    </span>
+                    <button
+                      type="button"
+                      onClick={resetQuickFilters}
+                      className="text-accent hover:underline shrink-0 cursor-pointer whitespace-nowrap"
+                    >
+                      重置筛选
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -850,15 +1080,18 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 </button>
               )}
 
-              {workspaceFolders.map((folder) => {
-                const isFiltering = Boolean(fileFilterQuery.trim() || fileFilterType !== 'all');
-                const filteredEntries = isFiltering
-                  ? filterWorkspaceTree(folder.entries, fileFilterQuery, fileFilterType)
-                  : folder.entries;
-                const isExpanded = isFiltering ? true : !collapsedFolders[folder.id];
+              {preparedFolders.map(({ folder, persistKey, visibleEntries }) => {
+                const isExpanded = resolveFolderExpanded({
+                  key: persistKey,
+                  persistedExpanded: treeExpansion.expandedFolders,
+                  isFiltering: isQuickFiltering,
+                  hasFilterMatches: visibleEntries.length > 0,
+                  filterOverrides: filterFolderOverrides,
+                });
                 const shouldMountTree =
-                  isExpanded || Boolean(visitedRootFolders[folder.id]);
+                  isExpanded || Boolean(visitedRootFolders[persistKey]);
                 const isRootDropTarget = dragOverRootFolderId === folder.id;
+                const isTypeRestricted = isProjectTypeRestricted(folder.allowedFileTypes);
 
                 return (
                   <div key={folder.id} className="space-y-0.5">
@@ -867,7 +1100,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                         e.preventDefault();
                         e.stopPropagation();
                         setFileContext(null);
-                        const pos = clampMenuPos(e.clientX, e.clientY, 240);
+                        const pos = clampMenuPos(e.clientX, e.clientY, 275);
                         setFolderContext({ folder, ...pos });
                       }}
                       onDragOver={(e) => {
@@ -906,7 +1139,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                       <button
                         type="button"
                         aria-expanded={isExpanded}
-                        onClick={() => handleToggleRootFolder(folder.id)}
+                        onClick={() => handleToggleRootFolder(persistKey, isExpanded)}
                         className="flex-1 min-w-0 flex items-center gap-1.5 text-left text-xs font-medium text-ink-secondary hover:text-ink cursor-pointer"
                       >
                         <StyleIcon
@@ -918,6 +1151,20 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                       </button>
 
                       <div className="flex items-center gap-0.5 shrink-0">
+                        {isTypeRestricted && folder.allowedFileTypes && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setProjectSettingsFolderId(folder.id);
+                            }}
+                            aria-label={`${folder.folderName} 项目设置（已限制 ${folder.allowedFileTypes.length} 类文件）`}
+                            title={`已设置只展示 ${folder.allowedFileTypes.length} 类文件（点击修改项目设置）`}
+                            className="px-1 py-0.5 rounded text-[10px] text-accent bg-accent/12 hover:bg-accent/22 transition-colors cursor-pointer tabular-nums whitespace-nowrap"
+                          >
+                            {folder.allowedFileTypes.length}类
+                          </button>
+                        )}
                         {onRefreshWorkspaceFolder && (
                           <button
                             type="button"
@@ -1079,16 +1326,21 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                               } as unknown as React.HTMLAttributes<HTMLDivElement>)
                             : {})}
                         >
-                          {filteredEntries.length === 0 ? (
+                          {visibleEntries.length === 0 ? (
                             <p className="pl-7 pr-2 py-1 text-[11px] text-ink-muted">
-                              {isFiltering ? '无匹配文件' : '暂无支持文档'}
+                              {isQuickFiltering || isTypeRestricted
+                                ? '无匹配文件'
+                                : '暂无支持文档'}
                             </p>
                           ) : (
                             <WorkspaceTreeList
                               folderId={folder.id}
-                              entries={filteredEntries}
+                              folderPersistKey={persistKey}
+                              entries={visibleEntries}
                               normActiveFilePath={normActiveFilePath}
-                              collapsedSubDirs={collapsedSubDirs}
+                              persistedExpandedSubDirs={treeExpansion.expandedSubDirs}
+                              isFiltering={isQuickFiltering}
+                              filterSubDirOverrides={filterSubDirOverrides}
                               visitedSubDirs={visitedSubDirs}
                               onToggleSubDir={handleToggleSubDir}
                               renamingPathKey={
@@ -1537,6 +1789,22 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 </button>
               )}
 
+              {!folderContext.subDirEntry && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const fid = folderContext.folder.id;
+                    setFolderContext(null);
+                    setProjectSettingsFolderId(fid);
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                >
+                  <StyleIcon name="settings" className="w-3.5 h-3.5 shrink-0" />
+                  <span>项目设置...</span>
+                </button>
+              )}
+
               {(folderContext.subDirEntry
                 ? Boolean(
                     onTrashWorkspaceFile &&
@@ -1589,6 +1857,19 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             </div>
           );
         })()}
+
+      {/* Per-Project Settings Modal (Allowed File Types Configuration) */}
+      <ProjectSettingsModal
+        folder={
+          projectSettingsFolderId
+            ? workspaceFolders.find((f) => f.id === projectSettingsFolderId) || null
+            : null
+        }
+        onClose={() => setProjectSettingsFolderId(null)}
+        onSaveAllowedFileTypes={(folderId, allowedFileTypes) => {
+          onUpdateProjectAllowedFileTypes?.(folderId, allowedFileTypes);
+        }}
+      />
     </>
   );
 });

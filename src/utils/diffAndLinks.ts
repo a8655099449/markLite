@@ -1,5 +1,7 @@
-import { getDocumentKind } from './docType';
-import type { DocKind } from '../types/editor';
+import {
+  detectSidebarFilterCategory,
+  type SidebarFilterCategoryId,
+} from './projectFilter';
 
 /* ============================================================================
  * 1. Zero-Dependency Line Diff Engine (LCS with Large-File Guard)
@@ -302,7 +304,7 @@ export function parseCrossFormatWikiLink(rawInput: string): ParsedCrossFormatLin
  * 3. Sidebar Workspace File Tree Filter Helper (Pure & Recursive)
  * ============================================================================ */
 
-export type SidebarFileFilterType = 'all' | 'docs' | 'sheet' | 'books' | 'image';
+export type SidebarFileFilterType = 'all' | 'docs' | SidebarFilterCategoryId;
 
 export interface FilterableTreeEntry {
   name: string;
@@ -316,12 +318,10 @@ export function matchesSidebarFilterType(
   filterType: SidebarFileFilterType
 ): boolean {
   if (filterType === 'all') return true;
-  const kind: DocKind = getDocumentKind({ title: fileName, filePath: fileName });
-  if (filterType === 'docs') return kind === 'markdown' || kind === 'docx';
-  if (filterType === 'sheet') return kind === 'sheet';
-  if (filterType === 'books') return kind === 'pdf' || kind === 'epub';
-  if (filterType === 'image') return kind === 'image';
-  return true;
+  const cat = detectSidebarFilterCategory(fileName);
+  if (!cat) return false;
+  if (filterType === 'docs') return cat === 'markdown' || cat === 'docx';
+  return cat === filterType;
 }
 
 export function filterWorkspaceTree<T extends FilterableTreeEntry>(

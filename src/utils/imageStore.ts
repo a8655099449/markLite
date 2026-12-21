@@ -159,6 +159,7 @@ export interface StoredBrowserFolderRecord {
   id: string;
   folderName: string;
   handle: unknown;
+  allowedFileTypes?: string[];
 }
 
 export function saveBrowserWorkspaceFolders(

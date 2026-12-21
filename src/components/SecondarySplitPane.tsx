@@ -14,6 +14,7 @@ const LazyAppPackageViewer = lazy(() =>
   import('./AppPackageViewer').then((m) => ({ default: m.AppPackageViewer }))
 );
 const LazyTodoBoardViewer = lazy(() => import('./TodoBoardViewer'));
+const LazyDxfViewer = lazy(() => import('./DxfViewer'));
 
 interface SecondarySplitPaneProps {
   documents: MarkdownDocument[];
@@ -64,6 +65,7 @@ export const SecondarySplitPane: React.FC<SecondarySplitPaneProps> = ({
   const [mdViewMode, setMdViewMode] = useState<'preview' | 'edit'>('preview');
   const [appViewMode, setAppViewMode] = useState<'preview' | 'source'>('preview');
   const [todoViewMode, setTodoViewMode] = useState<'preview' | 'source'>('preview');
+  const [dxfViewMode, setDxfViewMode] = useState<'preview' | 'source'>('preview');
 
   const widthStyle: React.CSSProperties =
     typeof widthPercent === 'number'
@@ -129,6 +131,41 @@ export const SecondarySplitPane: React.FC<SecondarySplitPaneProps> = ({
                 title="编辑源码"
                 className={`h-5 px-1.5 rounded inline-flex items-center justify-center transition-colors cursor-pointer ${
                   mdViewMode === 'edit'
+                    ? 'bg-surface text-ink'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                <Code2 className="w-3 h-3" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+          {kind === 'dxf' && (
+            <div
+              role="group"
+              aria-label="DXF 图纸查看模式"
+              className="flex items-center p-0.5 rounded bg-subtle border border-hairline"
+            >
+              <button
+                type="button"
+                aria-pressed={dxfViewMode === 'preview'}
+                onClick={() => setDxfViewMode('preview')}
+                title="2D 图纸视图"
+                className={`h-5 px-1.5 rounded inline-flex items-center justify-center transition-colors cursor-pointer ${
+                  dxfViewMode === 'preview'
+                    ? 'bg-surface text-ink'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                <Eye className="w-3 h-3" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                aria-pressed={dxfViewMode === 'source'}
+                onClick={() => setDxfViewMode('source')}
+                title="DXF 源码"
+                className={`h-5 px-1.5 rounded inline-flex items-center justify-center transition-colors cursor-pointer ${
+                  dxfViewMode === 'source'
                     ? 'bg-surface text-ink'
                     : 'text-ink-muted hover:text-ink'
                 }`}
@@ -349,6 +386,21 @@ export const SecondarySplitPane: React.FC<SecondarySplitPaneProps> = ({
               filePath={secondaryDoc.filePath}
               viewMode={appViewMode}
               onViewModeChange={setAppViewMode}
+              onConvertToMarkdown={onConvertToMarkdown}
+              onNotify={onNotify}
+            />
+          </Suspense>
+        )}
+
+        {kind === 'dxf' && (
+          <Suspense fallback={<PaneFallback />}>
+            <LazyDxfViewer
+              docId={secondaryDoc.id}
+              title={secondaryDoc.title}
+              filePath={secondaryDoc.filePath}
+              fallbackText={secondaryDoc.content}
+              viewMode={dxfViewMode}
+              onViewModeChange={setDxfViewMode}
               onConvertToMarkdown={onConvertToMarkdown}
               onNotify={onNotify}
             />

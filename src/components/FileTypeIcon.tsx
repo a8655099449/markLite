@@ -203,6 +203,26 @@ function renderLinearInnerGlyph(
           />
         </>
       );
+    case 'dxf':
+      return (
+        <>
+          <circle
+            cx="12"
+            cy="14.4"
+            r="2.8"
+            fill={color}
+            fillOpacity={0.16}
+            stroke={color}
+            strokeWidth={1.3}
+          />
+          <path
+            d="M12 10.4v8M8 14.4h8"
+            stroke={color}
+            strokeWidth={1.2}
+            strokeLinecap={linecap}
+          />
+        </>
+      );
     default:
       return (
         <path

@@ -162,7 +162,8 @@ export function decodeOpenedFileFromBytes(
     docKind === 'pdf' ||
     docKind === 'image' ||
     docKind === 'epub' ||
-    docKind === 'app'
+    docKind === 'app' ||
+    docKind === 'dxf'
   ) {
     return {
       path: fileNameOrPath,
@@ -227,7 +228,8 @@ function normalizeTauriOpenedPayload(res: TauriLocalFilePayload): OpenedLocalFil
     res.docKind === 'sheet' ||
     res.docKind === 'epub' ||
     res.docKind === 'app' ||
-    res.docKind === 'todo'
+    res.docKind === 'todo' ||
+    res.docKind === 'dxf'
       ? res.docKind
       : detectDocKindFromName(res.path);
 
@@ -537,19 +539,27 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
         types: [
           {
             description:
-              '全部支持文件（Markdown / 待办卡片 / Word / 表格 / EPUB / PDF / IPA / APK / 配置与日志 / 图片）',
+              '全部支持文件（Markdown / 待办卡片 / CAD 图纸 / Word / 表格 / EPUB / PDF / IPA / APK / 配置与日志 / 图片）',
             accept: {
               'text/markdown': ['.md', '.markdown'],
-              'text/plain': ['.txt', '.json', '.todo', '.yaml', '.yml', '.toml', '.ini', '.log', '.csv', '.tsv'],
+              'text/plain': ['.txt', '.json', '.todo', '.dxf', '.yaml', '.yml', '.toml', '.ini', '.log', '.csv', '.tsv'],
               'application/json': ['.json', '.todo'],
+              'application/dxf': ['.dxf'],
               'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
               'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
               'application/epub+zip': ['.epub'],
               'application/pdf': ['.pdf'],
               'application/zip': ['.zip'],
               'application/vnd.android.package-archive': ['.apk'],
-              'application/octet-stream': ['.ipa', '.apk'],
+              'application/octet-stream': ['.ipa', '.apk', '.dxf'],
               'image/*': ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg', '.ico', '.avif'],
+            },
+          },
+          {
+            description: 'CAD 工程图纸 (.dxf)',
+            accept: {
+              'application/dxf': ['.dxf'],
+              'text/plain': ['.dxf'],
             },
           },
           {
@@ -2762,6 +2772,7 @@ export async function openDiskFileByPathNative(
     kind === 'image' ||
     kind === 'epub' ||
     kind === 'app' ||
+    kind === 'dxf' ||
     (kind === 'sheet' && /\.xlsx$/i.test(filePath))
   ) {
     const rawBytes = await readLocalBinaryFile(filePath);

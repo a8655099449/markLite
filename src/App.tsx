@@ -54,6 +54,7 @@ const AppPackageViewer = lazy(() =>
   }))
 );
 const TodoBoardViewer = lazy(() => import('./components/TodoBoardViewer'));
+const DxfViewer = lazy(() => import('./components/DxfViewer'));
 const SpreadsheetViewer = lazy(() => import('./components/SpreadsheetViewer'));
 const SecondarySplitPane = lazy(() => import('./components/SecondarySplitPane'));
 import type { SettingsCategoryId } from './components/SettingsModal';
@@ -100,6 +101,7 @@ import {
   saveAppPackageBytesForDoc,
   saveDocumentsSnapshotToIdb,
   saveDocxPreservedContext,
+  saveDxfBytesForDoc,
   saveEpubBytesForDoc,
   saveImageBytesForDoc,
   savePdfBytesForDoc,
@@ -246,6 +248,15 @@ import {
   validateSearchRegex,
   type FindTextOptions,
 } from './utils/markdown';
+import {
+  PROJECT_SETTINGS_STORAGE_KEY,
+  filterTreeByProjectAllowedTypes,
+  getWorkspaceFolderPersistKey,
+  normalizeAllowedFileTypes,
+  parseProjectSettingsMap,
+  serializeProjectSettingsMap,
+  type ProjectFileTypeId,
+} from './utils/projectFilter';
 
 const STORAGE_KEYS = {
   docs: 'marklite_docs_v2',
@@ -278,6 +289,52 @@ function loadInitialRecentFiles(): RecentFileEntry[] {
   return [];
 }
 
+function resolveSavedAllowedTypesForFolder(
+  folder: { id: string; folderName: string; rootPath?: string },
+  inlineAllowed?: readonly string[] | null
+): ProjectFileTypeId[] | undefined {
+  const map = parseProjectSettingsMap(
+    safeLocalStorage.getItem(PROJECT_SETTINGS_STORAGE_KEY)
+  );
+  const key = getWorkspaceFolderPersistKey(folder);
+  if (map[key]?.allowedFileTypes) {
+    return map[key].allowedFileTypes;
+  }
+  return normalizeAllowedFileTypes(inlineAllowed);
+}
+
+function persistAllowedTypesForFolder(
+  folder: { id: string; folderName: string; rootPath?: string },
+  allowedFileTypes: ProjectFileTypeId[] | undefined
+): void {
+  const map = parseProjectSettingsMap(
+    safeLocalStorage.getItem(PROJECT_SETTINGS_STORAGE_KEY)
+  );
+  const key = getWorkspaceFolderPersistKey(folder);
+  const normalized = normalizeAllowedFileTypes(allowedFileTypes);
+  if (normalized) {
+    map[key] = { allowedFileTypes: normalized };
+  } else {
+    delete map[key];
+  }
+  safeLocalStorage.setItem(
+    PROJECT_SETTINGS_STORAGE_KEY,
+    serializeProjectSettingsMap(map)
+  );
+}
+
+function canPersistVirtualRootToIndexedDb(handle: unknown): boolean {
+  if (!isVirtualWorkspaceRoot(handle)) return true;
+  let totalBytes = 0;
+  for (const file of handle.filesMap.values()) {
+    totalBytes += file.size || 0;
+    if (totalBytes > 25 * 1024 * 1024) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function loadInitialWorkspaceFolders(): WorkspaceFolderState[] {
   try {
     const raw = safeLocalStorage.getItem(STORAGE_KEYS.workspaceFolders);
@@ -286,14 +343,24 @@ function loadInitialWorkspaceFolders(): WorkspaceFolderState[] {
       if (Array.isArray(parsed)) {
         return parsed
           .filter(
-            (item): item is { id: string; folderName: string; rootPath?: string } =>
-              item && typeof item.id === 'string' && typeof item.folderName === 'string'
+            (
+              item
+            ): item is {
+              id: string;
+              folderName: string;
+              rootPath?: string;
+              allowedFileTypes?: string[];
+            } => item && typeof item.id === 'string' && typeof item.folderName === 'string'
           )
           .map((item) => ({
             id: item.id,
             folderName: item.folderName,
             rootPath: item.rootPath,
             entries: [],
+            allowedFileTypes: resolveSavedAllowedTypesForFolder(
+              item,
+              item.allowedFileTypes
+            ),
           }));
       }
     }
@@ -678,6 +745,7 @@ export default function App() {
   const autoSavingIdsRef = useRef<Set<string>>(new Set());
   const lastAutoSavedSigRef = useRef<Map<string, string>>(new Map());
   const diskBaselineRef = useRef<Map<string, string>>(new Map());
+  const browserFoldersHydratedRef = useRef<boolean>(isTauriNativeClient());
   const scrollSyncLockRef = useRef<'source' | 'preview' | null>(null);
   const scrollSyncTimerRef = useRef<number | null>(null);
 
@@ -730,11 +798,16 @@ export default function App() {
               rootDirHandle: rec.handle,
             });
             if (refreshed) {
+              const folderName = refreshed.folderName || rec.folderName;
               hydrated.push({
                 id: rec.id,
-                folderName: refreshed.folderName || rec.folderName,
+                folderName,
                 rootDirHandle: rec.handle,
                 entries: refreshed.entries,
+                allowedFileTypes: resolveSavedAllowedTypesForFolder(
+                  { id: rec.id, folderName },
+                  rec.allowedFileTypes
+                ),
               });
             }
           }
@@ -742,7 +815,10 @@ export default function App() {
             setWorkspaceFolders((prev) => (prev.length > 0 ? prev : hydrated));
           }
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          browserFoldersHydratedRef.current = true;
+        });
     } else {
       // Refresh persisted workspace project trees on native desktop startup
       const savedFolders = loadInitialWorkspaceFolders();
@@ -969,11 +1045,15 @@ export default function App() {
   }, [recentFiles]);
 
   useEffect(() => {
+    if (!isTauriNativeClient() && !browserFoldersHydratedRef.current && workspaceFolders.length === 0) {
+      return;
+    }
     try {
       const meta = workspaceFolders.map((f) => ({
         id: f.id,
         folderName: f.folderName,
         rootPath: f.rootPath,
+        allowedFileTypes: f.allowedFileTypes,
       }));
       safeLocalStorage.setItem(STORAGE_KEYS.workspaceFolders, JSON.stringify(meta));
     } catch {
@@ -983,12 +1063,15 @@ export default function App() {
       void saveBrowserWorkspaceFolders(
         workspaceFolders
           .filter(
-            (f) => Boolean(f.rootDirHandle) && !isVirtualWorkspaceRoot(f.rootDirHandle)
+            (f) =>
+              Boolean(f.rootDirHandle) &&
+              canPersistVirtualRootToIndexedDb(f.rootDirHandle)
           )
           .map((f) => ({
             id: f.id,
             folderName: f.folderName,
             handle: f.rootDirHandle,
+            allowedFileTypes: f.allowedFileTypes,
           }))
       );
     }
@@ -2571,6 +2654,10 @@ export default function App() {
         showToast('安装包为只读解析模式，可导出 Markdown 报告或进入源码模式查看');
         return false;
       }
+      if (kind === 'dxf') {
+        showToast('DXF 图纸为只读看图模式，可导出 PNG 快照或提取 Markdown 摘要');
+        return false;
+      }
 
       if (kind === 'todo') {
         try {
@@ -2875,6 +2962,7 @@ export default function App() {
         let imageBytes: Uint8Array | undefined;
         let epubBytes: Uint8Array | undefined;
         let appBytes: Uint8Array | undefined;
+        let dxfBytes: Uint8Array | undefined;
 
         if (docKind === 'docx' && rawPayload.binaryBytes) {
           const parsed = parseDocxBytes(rawPayload.binaryBytes);
@@ -2892,13 +2980,17 @@ export default function App() {
         } else if (docKind === 'app' && rawPayload.binaryBytes) {
           payload = { ...payload, content: '' };
           appBytes = rawPayload.binaryBytes;
+        } else if (docKind === 'dxf' && rawPayload.binaryBytes) {
+          payload = { ...payload, content: '' };
+          dxfBytes = rawPayload.binaryBytes;
         }
 
         const isReadOnlyFormat =
           docKind === 'pdf' ||
           docKind === 'image' ||
           docKind === 'epub' ||
-          docKind === 'app';
+          docKind === 'app' ||
+          docKind === 'dxf';
 
         let targetDocId: string | null = null;
         if (payload.path) {
@@ -2978,6 +3070,9 @@ export default function App() {
         if (appBytes) {
           void saveAppPackageBytesForDoc(targetDocId, appBytes);
         }
+        if (dxfBytes) {
+          void saveDxfBytesForDoc(targetDocId, dxfBytes);
+        }
         if (pdfBytes) {
           const capturedId = targetDocId;
           const capturedBytes = pdfBytes;
@@ -3039,15 +3134,27 @@ export default function App() {
       },
       viaCompatInput: boolean = false
     ) => {
-      const nextFolder: WorkspaceFolderState = {
-        id: `ws-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      const nextId = `ws-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const savedAllowed = resolveSavedAllowedTypesForFolder({
+        id: nextId,
         folderName: res.folderName,
         rootPath: res.rootPath,
-        rootDirHandle: res.rootDirHandle,
-        entries: res.entries,
-      };
+      });
       setWorkspaceFolders((prev) => {
-        const existingIdx = prev.findIndex((f) => f.folderName === res.folderName);
+        const existingIdx = prev.findIndex(
+          (f) =>
+            (res.rootPath && f.rootPath === res.rootPath) ||
+            f.folderName === res.folderName
+        );
+        const existing = existingIdx !== -1 ? prev[existingIdx] : undefined;
+        const nextFolder: WorkspaceFolderState = {
+          id: existing?.id || nextId,
+          folderName: res.folderName,
+          rootPath: res.rootPath,
+          rootDirHandle: res.rootDirHandle,
+          entries: res.entries,
+          allowedFileTypes: existing?.allowedFileTypes ?? savedAllowed,
+        };
         if (existingIdx !== -1) {
           const copy = [...prev];
           copy[existingIdx] = nextFolder;
@@ -3336,6 +3443,40 @@ export default function App() {
     setWorkspaceFolders((prev) => prev.filter((f) => f.id !== folderId));
   }, []);
 
+  const handleUpdateProjectAllowedFileTypes = useCallback(
+    (folderId: string, allowedFileTypes: ProjectFileTypeId[] | undefined) => {
+      const normalized = normalizeAllowedFileTypes(allowedFileTypes);
+      setWorkspaceFolders((prev) =>
+        prev.map((folder) => {
+          if (folder.id !== folderId) return folder;
+          persistAllowedTypesForFolder(folder, normalized);
+          return {
+            ...folder,
+            allowedFileTypes: normalized,
+          };
+        })
+      );
+      showToast(
+        normalized
+          ? `已更新项目展示类型（仅展示 ${normalized.length} 类文件）`
+          : '已恢复展示全部支持的文件类型'
+      );
+    },
+    [showToast]
+  );
+
+  const searchVisibleWorkspaceFolders = useMemo<WorkspaceFolderState[]>(
+    () =>
+      workspaceFolders.map((folder) => ({
+        ...folder,
+        entries: filterTreeByProjectAllowedTypes(
+          folder.entries,
+          folder.allowedFileTypes
+        ),
+      })),
+    [workspaceFolders]
+  );
+
   const handleTogglePinDoc = useCallback((docId: string) => {
     setDocuments((prev) =>
       prev.map((d) => (d.id === docId ? { ...d, isPinned: !d.isPinned } : d))
@@ -3443,6 +3584,7 @@ export default function App() {
         kind === 'image' ||
         kind === 'epub' ||
         kind === 'app' ||
+        kind === 'dxf' ||
         kind === 'sheet'
       ) {
         const binaryBytes = await readLocalBinaryFile(entry.filePath);
@@ -4885,6 +5027,7 @@ export default function App() {
         activeDocKind === 'pdf' ||
         activeDocKind === 'image' ||
         activeDocKind === 'app' ||
+        activeDocKind === 'dxf' ||
         activeDocKind === 'todo'
       ) {
         for (const imgFile of imageFiles) {
@@ -4899,7 +5042,7 @@ export default function App() {
     }
 
     const docFile = files.find((f) =>
-      /\.(md|markdown|txt|docx|xlsx|csv|tsv|epub|ipa|apk|todo|json|ya?ml|toml|ini|log|zip|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i.test(
+      /\.(md|markdown|txt|docx|xlsx|csv|tsv|epub|ipa|apk|todo|dxf|json|ya?ml|toml|ini|log|zip|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i.test(
         f.name
       )
     );
@@ -4946,8 +5089,8 @@ export default function App() {
       <input
         ref={browserFileInputRef}
         type="file"
-        accept=".md,.markdown,.txt,.docx,.xlsx,.csv,.tsv,.epub,.ipa,.apk,.todo,.json,.yaml,.yml,.toml,.ini,.log,.zip,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.ico,.avif"
-        aria-label="打开本地文档（Markdown / 待办卡片 / Word / 表格 / EPUB / IPA / APK / PDF / 配置 / ZIP）"
+        accept=".md,.markdown,.txt,.docx,.xlsx,.csv,.tsv,.epub,.ipa,.apk,.todo,.dxf,.json,.yaml,.yml,.toml,.ini,.log,.zip,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.ico,.avif"
+        aria-label="打开本地文档（Markdown / 待办卡片 / CAD 图纸 / Word / 表格 / EPUB / IPA / APK / PDF / 配置 / ZIP）"
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -5187,6 +5330,7 @@ export default function App() {
             onOpenWorkspaceEntry={(entry, options) => {
               void handleOpenWorkspaceEntry(entry, options);
             }}
+            onUpdateProjectAllowedFileTypes={handleUpdateProjectAllowedFileTypes}
           />
 
           {!zenMode && sidebarOpen && (
@@ -5583,6 +5727,29 @@ export default function App() {
                     docId={activeDoc.id}
                     title={activeDoc.title}
                     filePath={activeDoc.filePath}
+                    viewMode={mode === 'source' ? 'source' : 'preview'}
+                    onViewModeChange={(nextMode) => setMode(nextMode)}
+                    onConvertToMarkdown={handleOpenConvertedMarkdown}
+                    onNotify={showToast}
+                  />
+                </Suspense>
+              </div>
+            )}
+
+            {activeDocKind === 'dxf' && (
+              <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
+                <Suspense
+                  fallback={
+                    <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
+                      正在加载 2D DXF 看图器...
+                    </div>
+                  }
+                >
+                  <DxfViewer
+                    docId={activeDoc.id}
+                    title={activeDoc.title}
+                    filePath={activeDoc.filePath}
+                    fallbackText={activeDoc.content}
                     viewMode={mode === 'source' ? 'source' : 'preview'}
                     onViewModeChange={(nextMode) => setMode(nextMode)}
                     onConvertToMarkdown={handleOpenConvertedMarkdown}
@@ -6145,9 +6312,11 @@ export default function App() {
                   ? '当前 EPUB 未包含章节目录'
                   : activeDocKind === 'app'
                     ? '安装包无文档大纲，可切换源码模式浏览清单与包内文件'
-                    : activeDocKind === 'todo'
-                      ? '待办卡片看板支持在顶部快速筛选任务或切换 JSON / 双屏视图'
-                      : '当前文档暂无标题大纲'
+                    : activeDocKind === 'dxf'
+                      ? 'CAD 图纸支持在右侧「图层」面板按图层开关显隐或切换 DXF 源码模式'
+                      : activeDocKind === 'todo'
+                        ? '待办卡片看板支持在顶部快速筛选任务或切换 JSON / 双屏视图'
+                        : '当前文档暂无标题大纲'
             }
             showBacklinksTab={activeDocKind === 'markdown'}
             backlinks={activeBacklinks}
@@ -6335,7 +6504,7 @@ export default function App() {
             initialQuery={globalSearchSeedQuery}
             documents={documents}
             activeDocId={activeDoc.id}
-            workspaceFolders={workspaceFolders}
+            workspaceFolders={searchVisibleWorkspaceFolders}
             workspaceRootPaths={workspaceRootPaths}
             diskSearchEnabled={settings.diskSearchEnabled ?? true}
             diskIndexStatus={diskIndexStatus}
@@ -6445,7 +6614,7 @@ export default function App() {
         initialMode={paletteState.mode}
         documents={documents}
         activeDocId={activeDoc.id}
-        workspaceFolders={workspaceFolders}
+        workspaceFolders={searchVisibleWorkspaceFolders}
         workspaceRootPaths={workspaceRootPaths}
         diskSearchEnabled={settings.diskSearchEnabled ?? true}
         diskIndexStatus={diskIndexStatus}
