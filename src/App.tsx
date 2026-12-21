@@ -7,6 +7,7 @@ import React, {
   Suspense,
   lazy,
   useCallback,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -52,6 +53,7 @@ const AppPackageViewer = lazy(() =>
     default: m.AppPackageViewer,
   }))
 );
+const TodoBoardViewer = lazy(() => import('./components/TodoBoardViewer'));
 const SpreadsheetViewer = lazy(() => import('./components/SpreadsheetViewer'));
 const SecondarySplitPane = lazy(() => import('./components/SecondarySplitPane'));
 import type { SettingsCategoryId } from './components/SettingsModal';
@@ -201,6 +203,18 @@ import {
   type EditorContextMenuImageTarget,
 } from './utils/editorContextMenuHelpers';
 import { parseCrossFormatWikiLink } from './utils/crossFormatLink';
+import { convertClipboardHtmlToMarkdown } from './utils/richPasteToMarkdown';
+import {
+  createInitialTodoBoard,
+  parseTodoJson,
+  serializeTodoBoard,
+  todoBoardToMarkdown,
+} from './utils/todoCodec';
+import {
+  buildInitialContentForFileType,
+  getCreatableFileTypeOption,
+  type CreatableFileTypeId,
+} from './utils/newFileTemplates';
 import { isWebCompatibilityMode, safeLocalStorage } from './utils/safeStorage';
 import { exportWeChatHtml } from './utils/wechatExport';
 import { extractPdfContent, setPdfRuntimeRepoHint } from './utils/pdfReader';
@@ -773,27 +787,66 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const idbTimer = window.setTimeout(() => {
-      void saveDocumentsSnapshotToIdb(documents);
-    }, 350);
-    try {
-      const compactDocs = documents.map((d) => {
-        const kind = getDocumentKind(d);
-        if (kind === 'pdf' && d.content.length > 24000) {
-          return { ...d, content: d.content.slice(0, 24000) };
-        }
-        // Keep localStorage under 5MB quota; full content is persisted safely in IndexedDB
-        if ((kind === 'sheet' || kind === 'docx') && d.content.length > 220000) {
-          return { ...d, content: '' };
-        }
-        return d;
-      });
-      safeLocalStorage.setItem(STORAGE_KEYS.docs, JSON.stringify(compactDocs));
-    } catch {
-      // IndexedDB holds the complete snapshot even if localStorage quota is full
-    }
-    return () => window.clearTimeout(idbTimer);
+    const persistCompactDocs = (docsSnapshot: MarkdownDocument[]) => {
+      void saveDocumentsSnapshotToIdb(docsSnapshot);
+      try {
+        const compactDocs = docsSnapshot.map((d) => {
+          const kind = getDocumentKind(d);
+          if (kind === 'pdf' && d.content.length > 24000) {
+            return { ...d, content: d.content.slice(0, 24000) };
+          }
+          // Keep localStorage under 5MB quota; full content is persisted safely in IndexedDB
+          if (
+            (kind === 'sheet' || kind === 'docx' || kind === 'todo') &&
+            d.content.length > 220000
+          ) {
+            return { ...d, content: '' };
+          }
+          return d;
+        });
+        safeLocalStorage.setItem(STORAGE_KEYS.docs, JSON.stringify(compactDocs));
+      } catch {
+        // IndexedDB holds the complete snapshot even if localStorage quota is full
+      }
+    };
+
+    const persistTimer = window.setTimeout(() => {
+      persistCompactDocs(documents);
+    }, 450);
+
+    return () => window.clearTimeout(persistTimer);
   }, [documents]);
+
+  useEffect(() => {
+    const flushDocsOnUnload = () => {
+      const latestDocs = documentsRef.current;
+      void saveDocumentsSnapshotToIdb(latestDocs);
+      try {
+        const compactDocs = latestDocs.map((d) => {
+          const kind = getDocumentKind(d);
+          if (kind === 'pdf' && d.content.length > 24000) {
+            return { ...d, content: d.content.slice(0, 24000) };
+          }
+          if (
+            (kind === 'sheet' || kind === 'docx' || kind === 'todo') &&
+            d.content.length > 220000
+          ) {
+            return { ...d, content: '' };
+          }
+          return d;
+        });
+        safeLocalStorage.setItem(STORAGE_KEYS.docs, JSON.stringify(compactDocs));
+      } catch {
+        // Best-effort flush on tab close
+      }
+    };
+    window.addEventListener('pagehide', flushDocsOnUnload);
+    window.addEventListener('beforeunload', flushDocsOnUnload);
+    return () => {
+      window.removeEventListener('pagehide', flushDocsOnUnload);
+      window.removeEventListener('beforeunload', flushDocsOnUnload);
+    };
+  }, []);
 
   useEffect(() => {
     safeLocalStorage.setItem(STORAGE_KEYS.activeDocId, activeDocId);
@@ -1036,20 +1089,24 @@ export default function App() {
     };
   }, [statsPopoverOpen]);
 
+  const deferredActiveContent = useDeferredValue(activeDoc.content);
+
   const stats = useMemo(() => {
     const textForStats =
       activeDocKind === 'docx'
-        ? extractPlainTextFromHtml(activeDoc.content)
+        ? extractPlainTextFromHtml(deferredActiveContent)
         : activeDocKind === 'sheet'
           ? workbookToMarkdownDocument(
-              deserializeWorkbookState(activeDoc.content, activeDoc.title)
+              deserializeWorkbookState(deferredActiveContent, activeDoc.title)
             )
-          : activeDoc.content;
+          : activeDocKind === 'todo'
+            ? todoBoardToMarkdown(parseTodoJson(deferredActiveContent, activeDoc.title).board)
+            : deferredActiveContent;
     return calculateStats(textForStats);
-  }, [activeDoc.content, activeDoc.title, activeDocKind]);
+  }, [deferredActiveContent, activeDoc.title, activeDocKind]);
   const headings = useMemo(
-    () => (activeDocKind === 'markdown' ? extractHeadings(activeDoc.content) : []),
-    [activeDoc.content, activeDocKind]
+    () => (activeDocKind === 'markdown' ? extractHeadings(deferredActiveContent) : []),
+    [deferredActiveContent, activeDocKind]
   );
 
   const outlineItems = useMemo<OutlineNodeItem[]>(() => {
@@ -1593,6 +1650,69 @@ export default function App() {
       return [...prev, newDoc];
     });
   }, []);
+
+  const handleCreateTodoDoc = useCallback(() => {
+    setDocuments((prev) => {
+      const todoCount = prev.filter((d) => getDocumentKind(d) === 'todo').length;
+      const title = todoCount === 0 ? '待办清单' : `待办清单 ${todoCount + 1}`;
+      const newDoc: MarkdownDocument = {
+        id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title,
+        docKind: 'todo',
+        content: serializeTodoBoard(createInitialTodoBoard(title)),
+        updatedAt: Date.now(),
+        isDirty: false,
+      };
+      setActiveDocId(newDoc.id);
+      return [...prev, newDoc];
+    });
+    setMode('preview');
+  }, []);
+
+  const handleCreateDocByType = useCallback(
+    (typeId: CreatableFileTypeId) => {
+      if (typeId === 'md') {
+        handleCreateDoc();
+        return;
+      }
+      if (typeId === 'todo') {
+        handleCreateTodoDoc();
+        return;
+      }
+      if (typeId === 'docx') {
+        handleCreateWordDoc();
+        return;
+      }
+      if (typeId === 'xlsx') {
+        handleCreateSheetDoc();
+        return;
+      }
+
+      const opt = getCreatableFileTypeOption(typeId);
+      setDocuments((prev) => {
+        const sameExtCount = prev.filter((d) =>
+          (d.filePath || d.title).toLowerCase().endsWith(opt.ext)
+        ).length;
+        const stem =
+          sameExtCount === 0 ? opt.defaultStem : `${opt.defaultStem}-${sameExtCount + 1}`;
+        const titleWithExt = `${stem}${opt.ext}`;
+        const newDoc: MarkdownDocument = {
+          id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title: titleWithExt,
+          docKind: opt.docKind,
+          content: buildInitialContentForFileType(typeId, stem),
+          updatedAt: Date.now(),
+          isDirty: false,
+        };
+        setActiveDocId(newDoc.id);
+        return [...prev, newDoc];
+      });
+      if (typeId === 'json' || typeId === 'yaml') {
+        setMode('source');
+      }
+    },
+    [handleCreateDoc, handleCreateSheetDoc, handleCreateTodoDoc, handleCreateWordDoc]
+  );
 
   const openSettingsAt = useCallback(
     (category: SettingsCategoryId = 'appearance') => {
@@ -2315,6 +2435,60 @@ export default function App() {
         return false;
       }
 
+      if (kind === 'todo') {
+        try {
+          const bytes = encodeTextWithEncoding(targetDoc.content, 'UTF-8');
+          const mimeType = 'application/json';
+          const res = await saveBinaryDocumentToLocal({
+            docId: targetDoc.id,
+            existingPath: targetDoc.filePath,
+            defaultName: targetDoc.title || '待办清单',
+            ext: 'todo',
+            mimeType,
+            description: '待办卡片 (.todo)',
+            bytes,
+            forceSaveAs,
+            defaultDocDir: settings.defaultDocDir,
+            onDownloadFallback: (filename, raw) =>
+              triggerBinaryDownload(filename, mimeType, raw),
+          });
+          if (!res.saved) return false;
+          if (res.path) {
+            recordRecentFile(res.name || targetDoc.title, res.path);
+          }
+          recordDocumentSnapshot({
+            docId: targetDoc.id,
+            filePath: res.path ?? targetDoc.filePath,
+            title: res.name || targetDoc.title,
+            docKind: 'todo',
+            content: targetDoc.content,
+            reason: 'manual',
+          });
+          setDocuments((prev) =>
+            prev.map((d) =>
+              d.id === targetDoc.id
+                ? {
+                    ...d,
+                    filePath: res.path ?? d.filePath,
+                    title: res.name || d.title,
+                    isDirty: false,
+                    updatedAt: Date.now(),
+                  }
+                : d
+            )
+          );
+          showToast(
+            res.path
+              ? `已保存待办卡片：${res.path}`
+              : `已保存待办卡片：${res.name || targetDoc.title}.todo`
+          );
+          return true;
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : '保存待办卡片失败');
+          return false;
+        }
+      }
+
       if (kind === 'sheet') {
         try {
           const wb = deserializeWorkbookState(targetDoc.content, targetDoc.title);
@@ -2892,7 +3066,12 @@ export default function App() {
   }, [handleRefreshWorkspaceFolder, workspaceFolders]);
 
   const handleCreateFileInFolder = useCallback(
-    async (folderId: string, fileName: string, targetDir?: string) => {
+    async (
+      folderId: string,
+      fileName: string,
+      targetDir?: string,
+      fileType: CreatableFileTypeId = 'md'
+    ) => {
       const folder = workspaceFolders.find((f) => f.id === folderId);
       if (!folder) return;
       try {
@@ -2901,12 +3080,20 @@ export default function App() {
           targetDir,
           rootDirHandle: folder.rootDirHandle,
           fileName,
+          fileType,
         });
         setWorkspaceFolders((prev) =>
           prev.map((f) => (f.id === folderId ? { ...f, entries } : f))
         );
         openDocumentPayload(opened);
-        showToast(`已新建文稿：${opened.name}.md`);
+        if (opened.docKind === 'todo') {
+          setMode('preview');
+        } else if (/\.(json|ya?ml|toml|ini)$/i.test(opened.path || '')) {
+          setMode('source');
+        }
+        const createdBaseName =
+          opened.path?.split(/[\\/]/).pop() || `${opened.name}.md`;
+        showToast(`已新建文件：${createdBaseName}`);
       } catch (err) {
         showToast(err instanceof Error ? err.message : '新建文件失败');
       }
@@ -3964,10 +4151,11 @@ export default function App() {
       if (activeDocKind !== 'markdown') return;
       const target = e.target as HTMLElement | null;
       if (target && target.isContentEditable) return;
-      if (target && target.tagName === 'TEXTAREA') {
+      if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT')) {
         if (target.dataset.mdImagePaste === 'true') {
           return;
         }
+        return;
       }
       const imgs = Array.from(e.clipboardData?.files || []).filter((f) =>
         f.type.startsWith('image/')
@@ -3975,6 +4163,19 @@ export default function App() {
       if (imgs.length > 0) {
         e.preventDefault();
         void handleUploadImages(imgs);
+        return;
+      }
+      const htmlData = e.clipboardData?.getData('text/html') || '';
+      const plainData = e.clipboardData?.getData('text/plain') || '';
+      if (htmlData) {
+        const converted = convertClipboardHtmlToMarkdown(htmlData, plainData);
+        if (converted) {
+          e.preventDefault();
+          const trimmedBase = activeDoc.content.replace(/\s+$/, '');
+          const nextContent = trimmedBase ? `${trimmedBase}\n\n${converted}\n` : `${converted}\n`;
+          updateActiveContent(nextContent);
+          showToast('已将复制的富文本文档转换为 Markdown');
+        }
       }
     };
 
@@ -4290,6 +4491,13 @@ export default function App() {
         run: handleCreateSheetDoc,
       },
       {
+        id: 'new-todo',
+        label: '新建待办卡片 (.todo)',
+        description: 'JSON 驱动的可视化待办卡片看板，支持描述、图片附件与源码双屏编辑',
+        keywords: ['todo', 'task', 'kanban', 'card', '待办', '任务', '看板', '卡片'],
+        run: handleCreateTodoDoc,
+      },
+      {
         id: 'export-epub',
         label: '导出当前文稿为 EPUB 电子书 (.epub)',
         keywords: ['epub', 'ebook', '电子书'],
@@ -4476,6 +4684,7 @@ export default function App() {
       handleCopyWeChatHtml,
       handleCreateDoc,
       handleCreateSheetDoc,
+      handleCreateTodoDoc,
       handleCreateWordDoc,
       handleExportDocx,
       handleExportEpub,
@@ -4535,7 +4744,8 @@ export default function App() {
         e.shiftKey ||
         activeDocKind === 'pdf' ||
         activeDocKind === 'image' ||
-        activeDocKind === 'app'
+        activeDocKind === 'app' ||
+        activeDocKind === 'todo'
       ) {
         for (const imgFile of imageFiles) {
           void handleImportFile(imgFile);
@@ -4549,7 +4759,7 @@ export default function App() {
     }
 
     const docFile = files.find((f) =>
-      /\.(md|markdown|txt|docx|xlsx|csv|tsv|epub|ipa|apk|json|ya?ml|toml|ini|log|zip|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i.test(
+      /\.(md|markdown|txt|docx|xlsx|csv|tsv|epub|ipa|apk|todo|json|ya?ml|toml|ini|log|zip|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i.test(
         f.name
       )
     );
@@ -4596,8 +4806,8 @@ export default function App() {
       <input
         ref={browserFileInputRef}
         type="file"
-        accept=".md,.markdown,.txt,.docx,.xlsx,.csv,.tsv,.epub,.ipa,.apk,.json,.yaml,.yml,.toml,.ini,.log,.zip,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.ico,.avif"
-        aria-label="打开本地文档（Markdown / Word / 表格 / EPUB / IPA / APK / PDF / 配置 / ZIP）"
+        accept=".md,.markdown,.txt,.docx,.xlsx,.csv,.tsv,.epub,.ipa,.apk,.todo,.json,.yaml,.yml,.toml,.ini,.log,.zip,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.ico,.avif"
+        aria-label="打开本地文档（Markdown / 待办卡片 / Word / 表格 / EPUB / IPA / APK / PDF / 配置 / ZIP）"
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -4674,6 +4884,8 @@ export default function App() {
             onCreateDoc={handleCreateDoc}
             onCreateWordDoc={handleCreateWordDoc}
             onCreateSheetDoc={handleCreateSheetDoc}
+            onCreateTodoDoc={handleCreateTodoDoc}
+            onCreateFileByType={handleCreateDocByType}
             onCloseDoc={requestCloseDoc}
             onCloseOtherDocs={handleCloseOtherDocs}
             onCloseRightDocs={handleCloseRightDocs}
@@ -5217,6 +5429,93 @@ export default function App() {
               </div>
             )}
 
+            {activeDocKind === 'todo' && (
+              <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
+                {mode === 'source' ? (
+                  <div className="flex-1 min-w-0 min-h-0">
+                    <SourceEditor
+                      ref={sourceEditorRef}
+                      docId={activeDoc.id}
+                      language="json"
+                      value={activeDoc.content}
+                      onChange={updateActiveContent}
+                      onEditorBlur={() => {
+                        void handleAutoSaveDoc(activeDoc.id);
+                      }}
+                      enableMultiCursorSelectWord={true}
+                      typewriterScroll={Boolean(settings.typewriterScroll)}
+                      showLineNumbers={true}
+                      focusMode={false}
+                      canvasWidth={settings.canvasWidth}
+                      searchMatches={sourceSearchMatches}
+                      activeSearchMatchIndex={safeMatchIndex}
+                    />
+                  </div>
+                ) : mode === 'split' ? (
+                  <div className="flex-1 min-w-0 min-h-0 flex">
+                    <div className="flex-1 min-w-0 min-h-0 flex border-r border-hairline">
+                      <Suspense
+                        fallback={
+                          <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
+                            正在加载待办卡片看板...
+                          </div>
+                        }
+                      >
+                        <TodoBoardViewer
+                          docId={activeDoc.id}
+                          title={activeDoc.title}
+                          content={activeDoc.content}
+                          readOnly={activeDoc.readOnly}
+                          onChange={updateActiveContent}
+                          onSwitchToSource={() => setMode('source')}
+                          onConvertToMarkdown={handleOpenConvertedMarkdown}
+                          onNotify={showToast}
+                        />
+                      </Suspense>
+                    </div>
+                    <div className="w-[42%] min-w-[280px] max-w-[55%] min-h-0 flex">
+                      <SourceEditor
+                        ref={sourceEditorRef}
+                        docId={activeDoc.id}
+                        language="json"
+                        value={activeDoc.content}
+                        onChange={updateActiveContent}
+                        onEditorBlur={() => {
+                          void handleAutoSaveDoc(activeDoc.id);
+                        }}
+                        enableMultiCursorSelectWord={true}
+                        typewriterScroll={Boolean(settings.typewriterScroll)}
+                        showLineNumbers={true}
+                        focusMode={false}
+                        canvasWidth="wide"
+                        searchMatches={sourceSearchMatches}
+                        activeSearchMatchIndex={safeMatchIndex}
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <Suspense
+                    fallback={
+                      <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
+                        正在加载待办卡片看板...
+                      </div>
+                    }
+                  >
+                    <TodoBoardViewer
+                      docId={activeDoc.id}
+                      title={activeDoc.title}
+                      content={activeDoc.content}
+                      readOnly={activeDoc.readOnly}
+                      onChange={updateActiveContent}
+                      onSwitchToSource={() => setMode('source')}
+                      onConvertToMarkdown={handleOpenConvertedMarkdown}
+                      onNotify={showToast}
+                    />
+                  </Suspense>
+                )}
+              </div>
+            )}
+
             {activeDocKind === 'markdown' && (
               <div className="print-canvas flex-1 min-w-0 min-h-0 flex flex-col">
                 {(isStructuredTextFileName(activeDoc.filePath || activeDoc.title) ||
@@ -5681,7 +5980,9 @@ export default function App() {
                   ? '当前 EPUB 未包含章节目录'
                   : activeDocKind === 'app'
                     ? '安装包无文档大纲，可切换源码模式浏览清单与包内文件'
-                    : '当前文档暂无标题大纲'
+                    : activeDocKind === 'todo'
+                      ? '待办卡片看板支持在顶部快速筛选任务或切换 JSON / 双屏视图'
+                      : '当前文档暂无标题大纲'
             }
             showBacklinksTab={activeDocKind === 'markdown'}
             backlinks={activeBacklinks}

@@ -120,6 +120,68 @@ function renderLinearInnerGlyph(
           strokeLinejoin={linejoin}
         />
       );
+    case 'todo':
+      return (
+        <>
+          <rect
+            x="7.6"
+            y="10.8"
+            width="3.6"
+            height="3.6"
+            rx="0.9"
+            fill={color}
+            fillOpacity={0.18}
+            stroke={color}
+            strokeWidth={1.25}
+          />
+          <path
+            d="m8.6 12.6.8.8 1.4-1.5M12.8 12.6h3.8M8 16.8h8.6"
+            stroke={color}
+            strokeWidth={sw}
+            strokeLinecap={linecap}
+            strokeLinejoin={linejoin}
+          />
+        </>
+      );
+    case 'apk':
+      return (
+        <>
+          <path
+            d="M8.1 16.6a3.9 3.9 0 0 1 7.8 0Z"
+            fill={color}
+            fillOpacity={0.22}
+            stroke={color}
+            strokeWidth={1.3}
+            strokeLinejoin={linejoin}
+          />
+          <path
+            d="M9.6 12.8 8.6 11.1M14.4 12.8l1-1.7"
+            stroke={color}
+            strokeWidth={1.25}
+            strokeLinecap={linecap}
+          />
+          <circle cx="10.5" cy="14.9" r="0.6" fill={color} />
+          <circle cx="13.5" cy="14.9" r="0.6" fill={color} />
+        </>
+      );
+    case 'ipa':
+      return (
+        <>
+          <path
+            d="M12.2 11.8c.1-.9.8-1.6 1.7-1.7-.1.9-.8 1.6-1.7 1.7Z"
+            fill={color}
+            fillOpacity={0.85}
+          />
+          <path
+            d="M14.8 14.5c0-.9.6-1.5 1-1.8-.5-.7-1.3-1-2.1-.9-.7.1-1.2.4-1.7.4-.5 0-1-.4-1.7-.4-1.3 0-2.5 1.1-2.5 2.9 0 1.9 1.2 3.7 2.4 3.7.6 0 1-.4 1.8-.4.7 0 1.1.4 1.8.4 1 0 1.8-1.1 2.2-2.2-.8-.3-1.2-1-1.2-1.7Z"
+            fill={color}
+            fillOpacity={0.2}
+            stroke={color}
+            strokeWidth={1.2}
+            strokeLinejoin="round"
+          />
+        </>
+      );
     case 'app':
       return (
         <>
@@ -175,11 +237,68 @@ export const FileTypeIcon: React.FC<FileTypeIconProps> = ({
   const resolvedKind = kind ?? detectDocKindFromName(fileName);
   const iconKind = normalizeFileIconKind(
     resolvedKind,
-    resolvedKind === 'markdown' && isStructuredTextFileName(fileName)
+    resolvedKind === 'markdown' && isStructuredTextFileName(fileName),
+    fileName
   );
   const colors = resolveStyledFileColors(iconKind, theme);
   const profile = getArchetypeLinearProfile(theme);
   const arch = theme.style.archetype;
+
+  // Dedicated standalone Android robot icon for .apk & Apple/iOS icon for .ipa
+  if (iconKind === 'apk') {
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        shapeRendering={profile.shapeRendering}
+        className={className}
+        aria-hidden="true"
+      >
+        <path
+          d="M7.5 8.5 5.4 5.2M16.5 8.5l2.1-3.3"
+          stroke={colors.outline}
+          strokeWidth={1.65}
+          strokeLinecap={profile.linecap}
+        />
+        <path
+          d="M4.5 16.5a7.5 7.5 0 0 1 15 0v1.2a1.3 1.3 0 0 1-1.3 1.3H5.8a1.3 1.3 0 0 1-1.3-1.3v-1.2Z"
+          fill={colors.base}
+          fillOpacity={theme.isDark ? 0.24 : 0.18}
+          stroke={colors.outline}
+          strokeWidth={1.6}
+          strokeLinejoin={profile.linejoin}
+        />
+        <circle cx="9.2" cy="14.2" r="1.15" fill={colors.glyph} />
+        <circle cx="14.8" cy="14.2" r="1.15" fill={colors.glyph} />
+      </svg>
+    );
+  }
+
+  if (iconKind === 'ipa') {
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        shapeRendering={profile.shapeRendering}
+        className={className}
+        aria-hidden="true"
+      >
+        <path
+          d="M12.3 7.2c.2-1.8 1.5-3.2 3.3-3.5-.1 1.9-1.5 3.3-3.3 3.5Z"
+          fill={colors.base}
+          fillOpacity={0.85}
+        />
+        <path
+          d="M17.3 12.7c0-1.9 1.1-3.1 2-3.7-1.1-1.5-2.7-1.9-3.9-1.8-1.5.1-2.6.8-3.4.8-.9 0-2-.8-3.3-.8-2.6 0-5 2.2-5 5.8 0 3.7 2.4 7.4 4.8 7.4 1.1 0 1.9-.7 3.5-.7 1.5 0 2.2.7 3.5.7 2.1 0 3.7-2.2 4.5-4.3-1.7-.7-2.7-2-2.7-3.4Z"
+          fill={colors.base}
+          fillOpacity={theme.isDark ? 0.24 : 0.18}
+          stroke={colors.outline}
+          strokeWidth={1.55}
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
 
   const isSharp =
     arch === 'pixel' ||

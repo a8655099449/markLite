@@ -13,10 +13,19 @@ import {
 } from './docType';
 import { decodeTextBufferWithEncoding } from './encodingDetect';
 import {
+  buildXlsxBytes,
+  createBlankWorkbook,
   parseDelimitedRows,
   parseXlsxBytes,
   serializeWorkbookState,
 } from './sheetCodec';
+import { buildDocxBytes } from './docxCodec';
+import {
+  buildInitialContentForFileType,
+  getCreatableFileTypeOption,
+  resolveNewWorkspaceFileTarget,
+  type CreatableFileTypeId,
+} from './newFileTemplates';
 import {
   clearBrowserDefaultDocDirHandle,
   clearBrowserImageDirHandle,
@@ -185,7 +194,7 @@ export function decodeOpenedFileFromBytes(
     path: fileNameOrPath,
     name: stemName,
     content: decoded.text,
-    docKind: 'markdown',
+    docKind: docKind === 'todo' ? 'todo' : 'markdown',
     encoding: decoded.encoding,
     truncatedBytes: decoded.truncatedBytes,
   };
@@ -207,7 +216,8 @@ function normalizeTauriOpenedPayload(res: TauriLocalFilePayload): OpenedLocalFil
     res.docKind === 'image' ||
     res.docKind === 'sheet' ||
     res.docKind === 'epub' ||
-    res.docKind === 'app'
+    res.docKind === 'app' ||
+    res.docKind === 'todo'
       ? res.docKind
       : detectDocKindFromName(res.path);
 
@@ -517,10 +527,11 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
         types: [
           {
             description:
-              '全部支持文件（Markdown / Word / 表格 / EPUB / PDF / IPA / APK / 配置与日志 / 图片）',
+              '全部支持文件（Markdown / 待办卡片 / Word / 表格 / EPUB / PDF / IPA / APK / 配置与日志 / 图片）',
             accept: {
               'text/markdown': ['.md', '.markdown'],
-              'text/plain': ['.txt', '.json', '.yaml', '.yml', '.toml', '.ini', '.log', '.csv', '.tsv'],
+              'text/plain': ['.txt', '.json', '.todo', '.yaml', '.yml', '.toml', '.ini', '.log', '.csv', '.tsv'],
+              'application/json': ['.json', '.todo'],
               'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
               'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
               'application/epub+zip': ['.epub'],
@@ -529,6 +540,13 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
               'application/vnd.android.package-archive': ['.apk'],
               'application/octet-stream': ['.ipa', '.apk'],
               'image/*': ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg', '.ico', '.avif'],
+            },
+          },
+          {
+            description: '待办卡片 (.todo)',
+            accept: {
+              'application/json': ['.todo'],
+              'text/plain': ['.todo'],
             },
           },
           {
@@ -586,7 +604,8 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
       const isWritableFormat =
         decoded.docKind === 'markdown' ||
         decoded.docKind === 'docx' ||
-        decoded.docKind === 'sheet';
+        decoded.docKind === 'sheet' ||
+        decoded.docKind === 'todo';
       return {
         ...decoded,
         browserHandle: isWritableFormat
@@ -1997,19 +2016,31 @@ export async function createWorkspaceMarkdownFile(params: {
   targetDir?: string;
   rootDirHandle?: unknown;
   fileName: string;
+  fileType?: CreatableFileTypeId;
 }): Promise<{ opened: OpenedLocalFile; entries: WorkspaceTreeEntry[] }> {
-  const raw = params.fileName.trim() || '新文稿';
-  const safeName = raw.replace(/[\\/:*?"<>|]/g, '_');
-  const finalFile = /\.(md|markdown|txt)$/i.test(safeName) ? safeName : `${safeName}.md`;
-  const stem = finalFile.replace(/\.(md|markdown|txt)$/i, '') || '新文稿';
-  const initialContent = `# ${stem}\n\n`;
+  const resolved = resolveNewWorkspaceFileTarget(
+    params.fileName,
+    params.fileType || 'md'
+  );
+  const option = getCreatableFileTypeOption(resolved.typeId);
+  const finalFile = resolved.fileName;
+  const stem = resolved.stem;
+  const initialContent = buildInitialContentForFileType(resolved.typeId, stem);
+
+  let binaryBytes: Uint8Array | undefined;
+  if (resolved.ext === '.docx') {
+    binaryBytes = buildDocxBytes(initialContent, stem);
+  } else if (resolved.ext === '.xlsx') {
+    binaryBytes = buildXlsxBytes(createBlankWorkbook('Sheet1'));
+  }
 
   const invoke = getTauriInvoke();
   if (invoke && (params.targetDir || params.rootPath)) {
     const created = await invoke<TauriLocalFilePayload>('create_local_markdown_file', {
       dirPath: params.targetDir || params.rootPath,
       fileName: finalFile,
-      content: initialContent,
+      content: binaryBytes ? '' : initialContent,
+      base64Data: binaryBytes ? uint8ArrayToBase64(binaryBytes) : null,
     });
     const refreshed = params.rootPath
       ? await invoke<{ entries: WorkspaceTreeEntry[] }>(
@@ -2018,11 +2049,21 @@ export async function createWorkspaceMarkdownFile(params: {
         )
       : { entries: [] };
     return {
-      opened: {
-        path: created.path,
-        name: created.name,
-        content: created.content,
-      },
+      opened: binaryBytes
+        ? {
+            path: created.path,
+            name: created.name,
+            content: initialContent,
+            docKind: resolved.docKind,
+            binaryBytes,
+          }
+        : {
+            path: created.path,
+            name: created.name,
+            content: created.content,
+            docKind: resolved.docKind,
+            encoding: 'UTF-8',
+          },
       entries: refreshed.entries,
     };
   }
@@ -2033,8 +2074,11 @@ export async function createWorkspaceMarkdownFile(params: {
     if (params.rootDirHandle.filesMap.has(relPath)) {
       throw new Error(`文件「${finalFile}」已存在`);
     }
-    const virtualFile = new File([initialContent], finalFile, {
-      type: 'text/markdown;charset=utf-8',
+    const virtualPayload: BlobPart = binaryBytes
+      ? binaryBytes.slice().buffer
+      : initialContent;
+    const virtualFile = new File([virtualPayload], finalFile, {
+      type: option.mimeType,
     });
     params.rootDirHandle.filesMap.set(relPath, virtualFile);
     const entries = buildVirtualWorkspaceTree(params.rootDirHandle);
@@ -2043,6 +2087,8 @@ export async function createWorkspaceMarkdownFile(params: {
         path: relPath,
         name: stem,
         content: initialContent,
+        docKind: resolved.docKind,
+        binaryBytes,
         browserRootHandle: params.rootDirHandle,
         docRelDir: cleanSubDir,
       },
@@ -2070,7 +2116,13 @@ export async function createWorkspaceMarkdownFile(params: {
     }
     const handle = await rootDir.getFileHandle(finalFile, { create: true });
     const writable = await handle.createWritable();
-    await writable.write(initialContent);
+    if (binaryBytes) {
+      await writable.write(
+        new Blob([binaryBytes.slice().buffer], { type: option.mimeType })
+      );
+    } else {
+      await writable.write(initialContent);
+    }
     await writable.close();
     const entries = await scanBrowserDir(rootDir, rootDir, '', 0);
     return {
@@ -2078,6 +2130,8 @@ export async function createWorkspaceMarkdownFile(params: {
         path: finalFile,
         name: stem,
         content: initialContent,
+        docKind: resolved.docKind,
+        binaryBytes,
         browserHandle: handle as unknown as FileSystemFileHandle,
         browserRootHandle: rootDir,
         docRelDir: '',

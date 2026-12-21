@@ -264,90 +264,88 @@ test('style-adaptive icons produce distinct valid SVGs and harmonized file palet
   unsub();
 });
 
-test('StyleIcon engine renders refined multi-color linear SVGs preserving all 14 ThemeArchetypes', () => {
+test('StyleIcon engine renders monochrome linear UI icons with distinct active/inactive states across all 14 ThemeArchetypes', () => {
   assert.ok(STYLE_ICON_NAMES.length >= 20, `expected at least 20 style icons, got ${STYLE_ICON_NAMES.length}`);
 
-  // Verify every icon across all 104 themes renders a clean 24x24 linear SVG without heavy clutter
+  // Verify every icon across all themes renders a clean 24x24 monochrome linear SVG
   for (const name of STYLE_ICON_NAMES) {
-    const archetypeOutputs = new Map<string, string>();
+    const inactiveArchetypes = new Map<string, string>();
+    const activeArchetypes = new Map<string, string>();
     for (const theme of MINIMALIST_THEMES) {
-      const spec = buildStyleIconSpec(name, theme.id, false);
-      assert.ok(spec.elements.length > 0, `${name}@${theme.id} should produce SVG primitives`);
-      assert.equal(spec.viewBox, '0 0 24 24', `${name}@${theme.id} must stay on a unified 24x24 linear grid`);
-      const svg = buildStyleIconSvgMarkup(name, theme.id, false);
+      const inactiveSpec = buildStyleIconSpec(name, theme.id, false);
+      const activeSpec = buildStyleIconSpec(name, theme.id, true);
+      assert.ok(inactiveSpec.elements.length > 0, `${name}@${theme.id} should produce SVG primitives`);
+      assert.equal(inactiveSpec.viewBox, '0 0 24 24', `${name}@${theme.id} must stay on a unified 24x24 linear grid`);
+      const inactiveSvg = buildStyleIconSvgMarkup(name, theme.id, false);
+      const activeSvg = buildStyleIconSvgMarkup(name, theme.id, true);
       assert.ok(
-        svg.startsWith('<svg ') && svg.endsWith('</svg>'),
+        inactiveSvg.startsWith('<svg ') && inactiveSvg.endsWith('</svg>'),
         `${name}@${theme.id} produced invalid SVG markup`
       );
-      assert.ok(!svg.includes('translate('), `${name}@${theme.id} must not include heavy offset shadow layers`);
-      assert.ok(!svg.includes('stroke-width="4.1"'), `${name}@${theme.id} must not include thick sticker halos`);
-      if (!archetypeOutputs.has(theme.style.archetype)) {
-        archetypeOutputs.set(theme.style.archetype, svg);
+      assert.notEqual(
+        inactiveSvg,
+        activeSvg,
+        `${name}@${theme.id} active and inactive states must differ cleanly`
+      );
+      assert.ok(!inactiveSvg.includes('translate('), `${name}@${theme.id} must not include offset shadow layers`);
+      if (!inactiveArchetypes.has(theme.style.archetype)) {
+        inactiveArchetypes.set(theme.style.archetype, inactiveSvg);
+        activeArchetypes.set(theme.style.archetype, activeSvg);
       }
     }
-    // All 14 archetypes must exist and maintain distinct linear visual signatures
-    assert.equal(archetypeOutputs.size, 14, `${name} should cover all 14 ThemeArchetypes`);
-    const uniqueSvgs = new Set(archetypeOutputs.values());
-    assert.equal(
-      uniqueSvgs.size,
-      14,
-      `${name} should produce 14 distinct linear styles across archetypes, got ${uniqueSvgs.size}`
-    );
+    assert.equal(inactiveArchetypes.size, 14, `${name} should cover all 14 ThemeArchetypes`);
+    assert.equal(activeArchetypes.size, 14, `${name} active state should cover all 14 ThemeArchetypes`);
   }
 
-  // Multi-color linear character preserved on core palette icon (distinct colored paint dots + translucent wash)
-  const pureAppearance = buildStyleIconSvgMarkup('appearance', 'pure');
-  assert.ok(pureAppearance.includes('fill-opacity="0.12"'), 'minimal icon should keep subtle duotone wash');
-  assert.ok(pureAppearance.includes('#c24d66') && pureAppearance.includes('#1e8a64') && pureAppearance.includes('#1d7aa8'), 'appearance icon should preserve multi-color palette dots');
+  // Inactive UI icons are strictly monochrome hollow linear outlines (no rainbow fills)
+  const pureAppearanceInactive = buildStyleIconSvgMarkup('appearance', 'pure', false);
+  const pureAppearanceActive = buildStyleIconSvgMarkup('appearance', 'pure', true);
+  assert.ok(pureAppearanceInactive.includes('stroke="currentColor"'), 'inactive minimal icon should use monochrome currentColor');
+  assert.ok(!pureAppearanceInactive.includes('fill-opacity='), 'inactive icon should remain hollow outline');
+  assert.ok(pureAppearanceActive.includes('fill-opacity='), 'active icon should gain distinct filled state');
 
-  // Pixel & Win98 preserve crispEdges stepped linear character + heritage tints without clunky 16x16 blocks
-  const pixelPalette = buildStyleIconSvgMarkup('appearance', 'pixel');
+  // Toggleable toolbar icons change both color AND shape/state between inactive and active
+  const sidebarInactive = buildStyleIconSpec('sidebar', 'pure', false);
+  const sidebarActive = buildStyleIconSpec('sidebar', 'pure', true);
+  assert.ok(
+    sidebarActive.elements.length > sidebarInactive.elements.length,
+    'active sidebar icon should add filled structural panel indicator'
+  );
+  const previewInactive = buildStyleIconSvgMarkup('preview', 'pure', false);
+  const previewActive = buildStyleIconSvgMarkup('preview', 'pure', true);
+  assert.ok(!previewInactive.includes('fill-opacity="0.92"'));
+  assert.ok(previewActive.includes('fill-opacity="0.92"'), 'active preview eye should fill its pupil solidly');
+
+  // Heritage archetypes retain their crisp linear geometry and active ink
+  const pixelPalette = buildStyleIconSvgMarkup('appearance', 'pixel', true);
   assert.ok(pixelPalette.includes('shape-rendering="crispEdges"'));
-  assert.ok(pixelPalette.includes('viewBox="0 0 24 24"'));
   assert.ok(pixelPalette.includes('stroke-linecap="square"'));
 
-  const win98Folder = buildStyleIconSvgMarkup('storage', 'win98');
-  assert.ok(win98Folder.includes('shape-rendering="crispEdges"'));
-  assert.ok(win98Folder.includes('#f5d033'), 'win98 folder should keep subtle warm gold wash');
+  const win98Active = buildStyleIconSvgMarkup('storage', 'win98', true);
+  assert.ok(win98Active.includes('shape-rendering="crispEdges"'));
+  assert.ok(win98Active.includes('#000080'));
 
-  // Gameboy strictly preserves DMG olive green ink & wash
-  const gbPalette = buildStyleIconSvgMarkup('appearance', 'gameboy');
-  assert.ok(gbPalette.includes('#0f380f') && gbPalette.includes('#8bac0f'));
+  const gbActive = buildStyleIconSvgMarkup('appearance', 'gameboy', true);
+  assert.ok(gbActive.includes('#0f380f'));
 
-  // Expressive themes keep colorful personality while staying clean linear (no drop shadows or sticker borders)
-  const cartoonEdit = buildStyleIconSvgMarkup('editor', 'cartoon');
-  assert.ok(cartoonEdit.includes('fill-opacity="0.22"'));
-  assert.ok(!cartoonEdit.includes('translate('));
-
-  const cyberAbout = buildStyleIconSvgMarkup('about', 'cyberpunk');
-  assert.ok(cyberAbout.includes('stroke-linejoin="miter"'), 'cyber icon should use crisp angular joints');
-  assert.ok(cyberAbout.includes('#818cf8'), 'cyber icon should keep luminous tech color accent');
-
-  const candyStorage = buildStyleIconSvgMarkup('storage', 'candy');
-  assert.ok(candyStorage.includes('#fcd34d'), 'candy icon should keep soft pastel wash');
-  assert.ok(!candyStorage.includes('stroke="#ffffff"'), 'candy icon should not have heavy white sticker halo');
-
-  // Scroll preserves cinnabar red seal accent
-  const scrollInactive = buildStyleIconSvgMarkup('appearance', 'scroll', false);
   const scrollActive = buildStyleIconSvgMarkup('appearance', 'scroll', true);
-  assert.ok(scrollActive.includes('#a82c1c'), 'scroll active icon should preserve cinnabar red accent');
-  assert.notEqual(scrollInactive, scrollActive, 'active and inactive linear icons should differ cleanly');
+  assert.ok(scrollActive.includes('#a82c1c'));
 
-  // Universal Lucide adapter must also produce distinct colorful linear SVGs across all 14 archetypes
+  // FileTypeIcon retains multi-color palettes including dedicated Android (.apk), iOS (.ipa), and .todo
+  const pureTheme = getThemeById('pure');
+  assert.equal(resolveStyledFileColors('apk', pureTheme).base, '#16a34a');
+  assert.equal(resolveStyledFileColors('ipa', pureTheme).base, '#0284c7');
+  assert.equal(resolveStyledFileColors('todo', pureTheme).base, '#059669');
+
+  // Universal Lucide adapter also renders monochrome outline (inactive) vs accent tinted (active)
   const sampleLucideNode = [
     ['path', { d: 'M12 7v14' }],
     ['path', { d: 'M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z' }],
   ] as const;
-  const adaptedByArchetype = new Map<string, string>();
-  for (const theme of MINIMALIST_THEMES) {
-    const svg = serializeStyleIconSpec(adaptLucideNodesToSpec(sampleLucideNode, theme.id, 'amber'));
-    assert.ok(svg.startsWith('<svg ') && svg.endsWith('</svg>'));
-    assert.ok(!svg.includes('translate('));
-    if (!adaptedByArchetype.has(theme.style.archetype)) {
-      adaptedByArchetype.set(theme.style.archetype, svg);
-    }
-  }
-  assert.equal(new Set(adaptedByArchetype.values()).size, 14, 'universal icon adapter should distinguish all 14 archetypes');
+  const inactiveAdapted = serializeStyleIconSpec(adaptLucideNodesToSpec(sampleLucideNode, 'pure', 'amber', false));
+  const activeAdapted = serializeStyleIconSpec(adaptLucideNodesToSpec(sampleLucideNode, 'pure', 'amber', true));
+  assert.ok(inactiveAdapted.includes('stroke="currentColor"'));
+  assert.notEqual(inactiveAdapted, activeAdapted);
 });
 
 

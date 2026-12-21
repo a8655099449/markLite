@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ChevronRight,
   Copy,
   PinOff,
   RefreshCw,
@@ -20,6 +19,11 @@ import {
   supportsWorkspaceFolderPicker,
   type WorkspaceTreeEntry,
 } from '../utils/localFileBridge';
+import {
+  CREATABLE_FILE_TYPES,
+  getCreatableFileTypeOption,
+  type CreatableFileTypeId,
+} from '../utils/newFileTemplates';
 import { DocContextMenu } from './DocContextMenu';
 import { FileTypeIcon } from './FileTypeIcon';
 import { StyleIcon } from './StyleIcon';
@@ -71,7 +75,8 @@ interface SidebarProps {
   onCreateFileInFolder: (
     folderId: string,
     fileName: string,
-    targetDir?: string
+    targetDir?: string,
+    fileType?: CreatableFileTypeId
   ) => Promise<void>;
   onCreateSubfolderInFolder?: (
     folderId: string,
@@ -268,24 +273,18 @@ const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
                     }
                   }}
                   style={{ paddingLeft: padLeft }}
-                  className={`w-full pr-2 py-1 rounded-md text-left text-xs flex items-center gap-1 cursor-pointer transition-colors duration-100 ${
+                  className={`w-full pr-2 py-1 rounded-md text-left text-xs flex items-center gap-1.5 cursor-pointer transition-colors duration-100 ${
                     isDropTarget
                       ? 'bg-accent/15 text-ink ring-1 ring-accent/40'
                       : 'text-ink-secondary hover:text-ink hover:bg-hover/70'
                   }`}
                 >
-                  <ChevronRight
-                    className={`w-3 h-3 shrink-0 text-ink-muted/75 transition-transform duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-                      isExpanded ? 'rotate-90' : ''
-                    }`}
-                    aria-hidden="true"
-                  />
                   <StyleIcon
                     name={isExpanded ? 'folder-open' : 'folder'}
                     active={isExpanded}
                     className="w-4 h-4 shrink-0"
                   />
-                  <span className="truncate ml-0.5">{entry.name}</span>
+                  <span className="truncate">{entry.name}</span>
                 </button>
 
                 {shouldMountChildren && entry.children && (
@@ -408,7 +407,7 @@ const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
 
 WorkspaceTreeList.displayName = 'WorkspaceTreeList';
 
-export const Sidebar: React.FC<SidebarProps> = ({
+export const Sidebar: React.FC<SidebarProps> = React.memo(({
   open,
   width,
   documents,
@@ -459,6 +458,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     label?: string;
   } | null>(null);
   const [newFileNameDraft, setNewFileNameDraft] = useState('');
+  const [newFileType, setNewFileType] = useState<CreatableFileTypeId>('md');
   const [renamingTarget, setRenamingTarget] = useState<RenameTargetState | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [dragOverRootFolderId, setDragOverRootFolderId] = useState<string | null>(null);
@@ -627,18 +627,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
     setCollapsedFolders((prev) => ({ ...prev, [folderId]: false }));
     setCreatingInFolder({ folderId, mode, targetDir, label });
     setNewFileNameDraft('');
+    setNewFileType('md');
   };
 
   const submitCreateInFolder = async () => {
     const state = creatingInFolder;
     const rawName = newFileNameDraft.trim();
+    const chosenType = newFileType;
     setCreatingInFolder(null);
     setNewFileNameDraft('');
     if (!state || !rawName) return;
     if (state.mode === 'dir' && onCreateSubfolderInFolder) {
       await onCreateSubfolderInFolder(state.folderId, rawName, state.targetDir);
     } else {
-      await onCreateFileInFolder(state.folderId, rawName, state.targetDir);
+      await onCreateFileInFolder(state.folderId, rawName, state.targetDir, chosenType);
     }
   };
 
@@ -905,20 +907,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         type="button"
                         aria-expanded={isExpanded}
                         onClick={() => handleToggleRootFolder(folder.id)}
-                        className="flex-1 min-w-0 flex items-center gap-1 text-left text-xs font-medium text-ink-secondary hover:text-ink cursor-pointer"
+                        className="flex-1 min-w-0 flex items-center gap-1.5 text-left text-xs font-medium text-ink-secondary hover:text-ink cursor-pointer"
                       >
-                        <ChevronRight
-                          className={`w-3 h-3 shrink-0 text-ink-muted/75 transition-transform duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-                            isExpanded ? 'rotate-90' : ''
-                          }`}
-                          aria-hidden="true"
-                        />
                         <StyleIcon
                           name={isExpanded ? 'folder-open' : 'folder'}
                           active={isExpanded}
                           className="w-4 h-4 shrink-0"
                         />
-                        <span className="truncate ml-0.5">{folder.folderName}</span>
+                        <span className="truncate">{folder.folderName}</span>
                       </button>
 
                       <div className="flex items-center gap-0.5 shrink-0">
@@ -952,35 +948,117 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </div>
 
                     {creatingInFolder?.folderId === folder.id && (
-                      <div className="pl-4 pr-2 py-0.5 space-y-1">
+                      <div
+                        className="pl-3 pr-2 py-1 space-y-1.5"
+                        onBlur={(e) => {
+                          if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                            if (newFileNameDraft.trim()) {
+                              void submitCreateInFolder();
+                            } else {
+                              setCreatingInFolder(null);
+                              setNewFileNameDraft('');
+                            }
+                          }
+                        }}
+                      >
                         {creatingInFolder.label && (
                           <div className="text-[10px] text-ink-muted truncate px-1">
                             位置：{creatingInFolder.label}
                           </div>
                         )}
-                        <input
-                          ref={newFileInputRef}
-                          type="text"
-                          value={newFileNameDraft}
-                          onChange={(e) => setNewFileNameDraft(e.target.value)}
-                          onBlur={() => void submitCreateInFolder()}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                              e.preventDefault();
-                              void submitCreateInFolder();
-                            } else if (e.key === 'Escape') {
-                              e.preventDefault();
-                              setCreatingInFolder(null);
-                              setNewFileNameDraft('');
-                            }
-                          }}
-                          placeholder={
-                            creatingInFolder.mode === 'dir'
-                              ? '输入子文件夹名，回车创建...'
-                              : '输入文件名，回车创建...'
-                          }
-                          className="w-full px-2 py-1 rounded-md border border-accent/50 bg-canvas text-xs text-ink placeholder:text-ink-muted/60 focus:outline-none"
-                        />
+                        {creatingInFolder.mode === 'dir' ? (
+                          <input
+                            ref={newFileInputRef}
+                            type="text"
+                            value={newFileNameDraft}
+                            onChange={(e) => setNewFileNameDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                                e.preventDefault();
+                                void submitCreateInFolder();
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                setCreatingInFolder(null);
+                                setNewFileNameDraft('');
+                              }
+                            }}
+                            placeholder="输入子文件夹名，回车创建..."
+                            className="w-full px-2 py-1 rounded-md border border-accent/50 bg-canvas text-xs text-ink placeholder:text-ink-muted/60 focus:outline-none"
+                          />
+                        ) : (
+                          (() => {
+                            const typeOpt = getCreatableFileTypeOption(newFileType);
+                            return (
+                              <div className="rounded-lg border border-accent/45 bg-canvas p-1.5 space-y-1.5">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <FileTypeIcon
+                                    kind={typeOpt.docKind}
+                                    fileName={typeOpt.sampleFileName}
+                                    className="w-3.5 h-3.5 shrink-0"
+                                  />
+                                  <input
+                                    ref={newFileInputRef}
+                                    type="text"
+                                    value={newFileNameDraft}
+                                    onChange={(e) => setNewFileNameDraft(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                                        e.preventDefault();
+                                        void submitCreateInFolder();
+                                      } else if (e.key === 'Escape') {
+                                        e.preventDefault();
+                                        setCreatingInFolder(null);
+                                        setNewFileNameDraft('');
+                                      }
+                                    }}
+                                    placeholder={`输入文件名（默认 ${typeOpt.ext}）`}
+                                    aria-label="新文件名"
+                                    className="min-w-0 flex-1 bg-transparent text-xs text-ink placeholder:text-ink-muted/60 focus:outline-none"
+                                  />
+                                </div>
+                                <div className="pt-1 border-t border-hairline/70 space-y-1.5">
+                                  <select
+                                    aria-label="选择新建文件类型"
+                                    value={newFileType}
+                                    onChange={(e) => {
+                                      setNewFileType(e.target.value as CreatableFileTypeId);
+                                      requestAnimationFrame(() =>
+                                        newFileInputRef.current?.focus()
+                                      );
+                                    }}
+                                    className="h-6 w-full px-1.5 rounded border border-hairline bg-surface text-[11px] text-ink focus:outline-none focus:border-accent cursor-pointer"
+                                  >
+                                    {CREATABLE_FILE_TYPES.map((opt) => (
+                                      <option key={opt.id} value={opt.id}>
+                                        {opt.label} ({opt.ext})
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <div className="flex items-center justify-end gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setCreatingInFolder(null);
+                                        setNewFileNameDraft('');
+                                      }}
+                                      className="h-6 px-2 rounded text-[11px] text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+                                    >
+                                      取消
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={!newFileNameDraft.trim()}
+                                      onClick={() => void submitCreateInFolder()}
+                                      className="h-6 px-2.5 rounded bg-accent text-white text-[11px] font-medium hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer"
+                                    >
+                                      创建
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })()
+                        )}
                       </div>
                     )}
 
@@ -1513,4 +1591,5 @@ export const Sidebar: React.FC<SidebarProps> = ({
         })()}
     </>
   );
-};
+});
+Sidebar.displayName = 'Sidebar';

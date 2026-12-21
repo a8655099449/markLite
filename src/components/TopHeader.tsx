@@ -21,6 +21,10 @@ import { APP_VERSION } from '../constants/version';
 import type { EditorMode, MarkdownDocument } from '../types/editor';
 import { getDocumentKind } from '../utils/docType';
 import { isFormattableMarkdownDoc } from '../utils/markdownFormat';
+import {
+  CREATABLE_FILE_TYPES,
+  type CreatableFileTypeId,
+} from '../utils/newFileTemplates';
 import { BrandMark } from './BrandMark';
 import { DocContextMenu } from './DocContextMenu';
 import { FileTypeIcon } from './FileTypeIcon';
@@ -50,6 +54,8 @@ interface TopHeaderProps {
   onCreateDoc: () => void;
   onCreateWordDoc: () => void;
   onCreateSheetDoc?: () => void;
+  onCreateTodoDoc?: () => void;
+  onCreateFileByType?: (typeId: CreatableFileTypeId) => void;
   onCloseDoc: (id: string) => void;
   onCloseOtherDocs: (keepId: string) => void;
   onCloseRightDocs?: (fromId: string) => void;
@@ -91,7 +97,7 @@ interface TabContextMenuState {
   y: number;
 }
 
-export const TopHeader: React.FC<TopHeaderProps> = ({
+export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
   documents,
   activeDocId,
   sidebarOpen,
@@ -107,6 +113,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onCreateDoc,
   onCreateWordDoc,
   onCreateSheetDoc,
+  onCreateTodoDoc,
+  onCreateFileByType,
   onCloseDoc,
   onCloseOtherDocs,
   onCloseRightDocs,
@@ -147,11 +155,13 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   const [contextMenu, setContextMenu] = useState<TabContextMenuState | null>(null);
   const [logoMenuOpen, setLogoMenuOpen] = useState(false);
   const [wordMenuOpen, setWordMenuOpen] = useState(false);
+  const [newFileMenuOpen, setNewFileMenuOpen] = useState(false);
   const [draggedTabId, setDraggedTabId] = useState<string | null>(null);
   const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const logoMenuRef = useRef<HTMLDivElement>(null);
   const wordMenuRef = useRef<HTMLDivElement>(null);
+  const newFileMenuRef = useRef<HTMLDivElement>(null);
   const tabListRef = useRef<HTMLDivElement>(null);
   const isNativeDesktop = isTauriNativeClient();
   const supportsFolderPicker = supportsWorkspaceFolderPicker();
@@ -171,7 +181,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   }, [editingTabId]);
 
   useEffect(() => {
-    if (!logoMenuOpen && !wordMenuOpen) return;
+    if (!logoMenuOpen && !wordMenuOpen && !newFileMenuOpen) return;
     const handlePointerDown = (e: MouseEvent) => {
       if (logoMenuRef.current && !logoMenuRef.current.contains(e.target as Node)) {
         setLogoMenuOpen(false);
@@ -179,11 +189,15 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
       if (wordMenuRef.current && !wordMenuRef.current.contains(e.target as Node)) {
         setWordMenuOpen(false);
       }
+      if (newFileMenuRef.current && !newFileMenuRef.current.contains(e.target as Node)) {
+        setNewFileMenuOpen(false);
+      }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setLogoMenuOpen(false);
         setWordMenuOpen(false);
+        setNewFileMenuOpen(false);
       }
     };
     window.addEventListener('mousedown', handlePointerDown);
@@ -192,7 +206,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
       window.removeEventListener('mousedown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [logoMenuOpen, wordMenuOpen]);
+  }, [logoMenuOpen, wordMenuOpen, newFileMenuOpen]);
 
   const startRenameTab = (doc: MarkdownDocument) => {
     setEditingTabId(doc.id);
@@ -302,6 +316,23 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   </button>
                 )}
 
+                {onCreateTodoDoc && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setLogoMenuOpen(false);
+                      onCreateTodoDoc();
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <FileTypeIcon kind="todo" className="w-3.5 h-3.5 shrink-0" />
+                      <span>新建待办卡片 (.todo)</span>
+                    </span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   role="menuitem"
@@ -367,7 +398,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                         getDocumentKind(activeDoc) !== 'image' &&
                         getDocumentKind(activeDoc) !== 'sheet' &&
                         getDocumentKind(activeDoc) !== 'epub' &&
-                        getDocumentKind(activeDoc) !== 'app' && (
+                        getDocumentKind(activeDoc) !== 'app' &&
+                        getDocumentKind(activeDoc) !== 'todo' && (
                           <button
                             type="button"
                             role="menuitem"
@@ -805,15 +837,73 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             })}
           </div>
 
-          <button
-            type="button"
-            onClick={onCreateDoc}
-            aria-label="新建标签页"
-            title="新建文件 (Ctrl+N)"
-            className="w-7 h-7 rounded-lg flex items-center justify-center text-ink-muted hover:text-ink hover:bg-subtle transition-colors shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
-          >
-            <StyleIcon name="plus" className="w-4 h-4 shrink-0" />
-          </button>
+          <div ref={newFileMenuRef} className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setNewFileMenuOpen((prev) => !prev)}
+              aria-haspopup="menu"
+              aria-expanded={newFileMenuOpen}
+              aria-label="新建文件（选择文件类型）"
+              title="新建文件（选择文件类型）"
+              className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
+                newFileMenuOpen
+                  ? 'bg-subtle text-accent'
+                  : 'text-ink-muted hover:text-ink hover:bg-subtle'
+              }`}
+            >
+              <StyleIcon
+                name="plus"
+                active={newFileMenuOpen}
+                className="w-4 h-4 shrink-0"
+              />
+            </button>
+
+            {newFileMenuOpen && (
+              <div
+                role="menu"
+                aria-label="选择新建文件类型"
+                className="absolute left-0 top-full mt-1.5 w-52 rounded-xl border border-hairline bg-surface p-1 shadow-lg text-xs text-ink z-50"
+              >
+                <div className="px-2.5 py-1 text-[10px] font-medium text-ink-muted">
+                  选择新建文件类型
+                </div>
+                {CREATABLE_FILE_TYPES.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setNewFileMenuOpen(false);
+                      if (onCreateFileByType) {
+                        onCreateFileByType(item.id);
+                      } else if (item.id === 'docx') {
+                        onCreateWordDoc();
+                      } else if (item.id === 'xlsx' && onCreateSheetDoc) {
+                        onCreateSheetDoc();
+                      } else if (item.id === 'todo' && onCreateTodoDoc) {
+                        onCreateTodoDoc();
+                      } else {
+                        onCreateDoc();
+                      }
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <FileTypeIcon
+                        kind={item.docKind}
+                        fileName={item.sampleFileName}
+                        className="w-3.5 h-3.5 shrink-0"
+                      />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    <span className="text-[10px] font-mono text-ink-muted shrink-0">
+                      {item.ext}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
 
           {/* Empty Flexible Drag Region for Custom Window Header */}
           <div
@@ -1030,6 +1120,55 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                     }>
                   ).map((item) => {
                     const active = appActiveMode === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        aria-label={item.label}
+                        title={`${item.label} (${item.shortcut})`}
+                        onClick={() => onModeChange(item.id)}
+                        className={`h-7 px-2 flex items-center gap-1 rounded-md text-[11px] font-medium transition-colors shrink-0 cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-accent ${
+                          active
+                            ? 'bg-surface text-ink shadow-2xs'
+                            : 'text-ink-muted hover:text-ink'
+                        }`}
+                      >
+                        <StyleIcon
+                          name={item.iconName}
+                          active={active}
+                          className="w-3.5 h-3.5 shrink-0"
+                        />
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            }
+            if (activeKind === 'todo') {
+              return (
+                <div
+                  role="tablist"
+                  aria-label="待办卡片视图模式"
+                  className={`flex items-center gap-0.5 p-0.5 rounded-lg bg-subtle border border-hairline shrink-0 ${
+                    isNativeDesktop ? 'mr-1.5' : 'mr-2.5'
+                  }`}
+                >
+                  {(
+                    [
+                      { id: 'preview', label: '卡片', shortcut: 'Ctrl+1', iconName: 'preview' },
+                      { id: 'source', label: 'JSON', shortcut: 'Ctrl+2', iconName: 'source' },
+                      { id: 'split', label: '双屏', shortcut: 'Ctrl+3', iconName: 'split' },
+                    ] as ReadonlyArray<{
+                      id: EditorMode;
+                      label: string;
+                      shortcut: string;
+                      iconName: StyleIconName;
+                    }>
+                  ).map((item) => {
+                    const active = mode === item.id;
                     return (
                       <button
                         key={item.id}
@@ -1286,4 +1425,5 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
       )}
     </>
   );
-};
+});
+TopHeader.displayName = 'TopHeader';

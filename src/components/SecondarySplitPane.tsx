@@ -13,6 +13,7 @@ const LazyEpubViewer = lazy(() => import('./EpubViewer'));
 const LazyAppPackageViewer = lazy(() =>
   import('./AppPackageViewer').then((m) => ({ default: m.AppPackageViewer }))
 );
+const LazyTodoBoardViewer = lazy(() => import('./TodoBoardViewer'));
 
 interface SecondarySplitPaneProps {
   documents: MarkdownDocument[];
@@ -62,6 +63,7 @@ export const SecondarySplitPane: React.FC<SecondarySplitPaneProps> = ({
   const kind = getDocumentKind(secondaryDoc);
   const [mdViewMode, setMdViewMode] = useState<'preview' | 'edit'>('preview');
   const [appViewMode, setAppViewMode] = useState<'preview' | 'source'>('preview');
+  const [todoViewMode, setTodoViewMode] = useState<'preview' | 'source'>('preview');
 
   const widthStyle: React.CSSProperties =
     typeof widthPercent === 'number'
@@ -162,6 +164,41 @@ export const SecondarySplitPane: React.FC<SecondarySplitPaneProps> = ({
                 title="源码模式"
                 className={`h-5 px-1.5 rounded inline-flex items-center justify-center transition-colors cursor-pointer ${
                   appViewMode === 'source'
+                    ? 'bg-surface text-ink'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                <Code2 className="w-3 h-3" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+          {kind === 'todo' && (
+            <div
+              role="group"
+              aria-label="待办卡片查看模式"
+              className="flex items-center p-0.5 rounded bg-subtle border border-hairline"
+            >
+              <button
+                type="button"
+                aria-pressed={todoViewMode === 'preview'}
+                onClick={() => setTodoViewMode('preview')}
+                title="卡片视图"
+                className={`h-5 px-1.5 rounded inline-flex items-center justify-center transition-colors cursor-pointer ${
+                  todoViewMode === 'preview'
+                    ? 'bg-surface text-ink'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                <Eye className="w-3 h-3" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                aria-pressed={todoViewMode === 'source'}
+                onClick={() => setTodoViewMode('source')}
+                title="JSON 源码"
+                className={`h-5 px-1.5 rounded inline-flex items-center justify-center transition-colors cursor-pointer ${
+                  todoViewMode === 'source'
                     ? 'bg-surface text-ink'
                     : 'text-ink-muted hover:text-ink'
                 }`}
@@ -317,6 +354,33 @@ export const SecondarySplitPane: React.FC<SecondarySplitPaneProps> = ({
             />
           </Suspense>
         )}
+
+        {kind === 'todo' &&
+          (todoViewMode === 'preview' ? (
+            <Suspense fallback={<PaneFallback />}>
+              <LazyTodoBoardViewer
+                docId={secondaryDoc.id}
+                title={secondaryDoc.title}
+                content={secondaryDoc.content}
+                readOnly={secondaryDoc.readOnly}
+                onChange={(next) => onUpdateSecondaryContent(secondaryDoc.id, next)}
+                onSwitchToSource={() => setTodoViewMode('source')}
+                onConvertToMarkdown={onConvertToMarkdown}
+                onNotify={onNotify}
+              />
+            </Suspense>
+          ) : (
+            <textarea
+              aria-label={`编辑待办 JSON ${secondaryDoc.title || '无标题'}`}
+              value={secondaryDoc.content}
+              readOnly={secondaryDoc.readOnly}
+              onChange={(e) =>
+                onUpdateSecondaryContent(secondaryDoc.id, e.target.value)
+              }
+              spellCheck={false}
+              className="flex-1 w-full h-full resize-none bg-canvas text-ink p-5 text-xs font-mono leading-relaxed focus:outline-none"
+            />
+          ))}
       </div>
     </section>
   );

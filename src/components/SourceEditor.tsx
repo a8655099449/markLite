@@ -34,6 +34,7 @@ import {
   type CursorSelection,
   type SlashCommandItem,
 } from '../utils/multiCursor';
+import { convertClipboardHtmlToMarkdown } from '../utils/richPasteToMarkdown';
 import { SlashMenuPopup } from './SlashMenuPopup';
 
 export interface SourceEditorHandle {
@@ -1275,8 +1276,26 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
         return;
       }
 
+      const html = e.clipboardData?.getData('text/html') || '';
+      const plain = e.clipboardData?.getData('text/plain') || '';
+      const converted =
+        !isStructuredLanguage && html
+          ? convertClipboardHtmlToMarkdown(html, plain)
+          : null;
+
+      if (converted) {
+        e.preventDefault();
+        const el = e.currentTarget;
+        const activeSels: CursorSelection[] = isMulti
+          ? selections
+          : [{ anchor: el.selectionStart, focus: el.selectionEnd }];
+        const res = applyMultiReplace(value, activeSels, converted, primaryIndex);
+        commitEdit(res.value, res.selections, res.primaryIndex);
+        return;
+      }
+
       if (isMulti) {
-        const text = e.clipboardData?.getData('text/plain');
+        const text = plain;
         if (typeof text === 'string') {
           e.preventDefault();
           const lines = text.replace(/\r\n/g, '\n').split('\n');

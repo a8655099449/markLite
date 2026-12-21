@@ -19,7 +19,7 @@ export interface StyledFileColors {
  * without heavy opaque solid blocks.
  */
 const LIGHT_KIND_COLORS: Record<
-  'markdown' | 'docx' | 'sheet' | 'epub' | 'pdf' | 'image' | 'config' | 'app',
+  'markdown' | 'docx' | 'sheet' | 'epub' | 'pdf' | 'image' | 'config' | 'apk' | 'ipa' | 'app' | 'todo',
   { base: string; fold: string; glyph: string }
 > = {
   markdown: { base: '#0284c7', fold: '#7dd3fc', glyph: '#0369a1' },
@@ -29,11 +29,14 @@ const LIGHT_KIND_COLORS: Record<
   pdf: { base: '#dc2626', fold: '#fca5a5', glyph: '#b91c1c' },
   image: { base: '#0d9488', fold: '#5eead4', glyph: '#0f766e' },
   config: { base: '#6366f1', fold: '#c7d2fe', glyph: '#4f46e5' },
+  apk: { base: '#16a34a', fold: '#86efac', glyph: '#15803d' },
+  ipa: { base: '#0284c7', fold: '#7dd3fc', glyph: '#0369a1' },
   app: { base: '#7c3aed', fold: '#c4b5fd', glyph: '#6d28d9' },
+  todo: { base: '#059669', fold: '#6ee7b7', glyph: '#047857' },
 };
 
 const DARK_KIND_COLORS: Record<
-  'markdown' | 'docx' | 'sheet' | 'epub' | 'pdf' | 'image' | 'config' | 'app',
+  'markdown' | 'docx' | 'sheet' | 'epub' | 'pdf' | 'image' | 'config' | 'apk' | 'ipa' | 'app' | 'todo',
   { base: string; fold: string; glyph: string }
 > = {
   markdown: { base: '#38bdf8', fold: '#0ea5e9', glyph: '#7dd3fc' },
@@ -43,7 +46,10 @@ const DARK_KIND_COLORS: Record<
   pdf: { base: '#f87171', fold: '#ef4444', glyph: '#fca5a5' },
   image: { base: '#2dd4bf', fold: '#14b8a6', glyph: '#5eead4' },
   config: { base: '#a5b4fc', fold: '#818cf8', glyph: '#c7d2fe' },
+  apk: { base: '#3ddc84', fold: '#22c55e', glyph: '#86efac' },
+  ipa: { base: '#38bdf8', fold: '#0ea5e9', glyph: '#bae6fd' },
   app: { base: '#a78bfa', fold: '#8b5cf6', glyph: '#c4b5fd' },
+  todo: { base: '#34d399', fold: '#10b981', glyph: '#6ee7b7' },
 };
 
 export type NormalizedFileIconKind = keyof typeof LIGHT_KIND_COLORS;
@@ -104,7 +110,10 @@ export function resolveStyledFileColors(
       pdf: '#fb7185',
       image: '#2dd4bf',
       config: '#c084fc',
+      apk: '#3ddc84',
+      ipa: '#38bdf8',
       app: '#e879f9',
+      todo: '#34d399',
     };
     const accent = techMap[kind];
     return {
@@ -770,12 +779,19 @@ export function syncThemeFavicon(themeId: ThemeId): void {
 
 export function normalizeFileIconKind(
   resolvedKind: DocKind,
-  isStructuredConfig: boolean
+  isStructuredConfig: boolean,
+  fileName?: string
 ): NormalizedFileIconKind {
   if (resolvedKind === 'docx') return 'docx';
   if (resolvedKind === 'sheet') return 'sheet';
   if (resolvedKind === 'epub') return 'epub';
-  if (resolvedKind === 'app') return 'app';
+  if (resolvedKind === 'todo') return 'todo';
+  if (resolvedKind === 'app') {
+    const lower = (fileName || '').trim().toLowerCase();
+    if (lower.endsWith('.apk')) return 'apk';
+    if (lower.endsWith('.ipa')) return 'ipa';
+    return 'app';
+  }
   if (resolvedKind === 'pdf') return 'pdf';
   if (resolvedKind === 'image') return 'image';
   if (isStructuredConfig) return 'config';

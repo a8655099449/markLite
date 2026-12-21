@@ -35,6 +35,7 @@ import type {
   ParsedBlock,
   TableAlign,
 } from '../types/editor';
+import { convertClipboardHtmlToMarkdown } from '../utils/richPasteToMarkdown';
 import {
   appendTableColumn,
   appendTableRow,
@@ -1926,43 +1927,87 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
       e: React.ClipboardEvent<HTMLTextAreaElement>,
       target: 'block' | 'append'
     ) => {
-      if (!onPasteImages) return;
-      const items = Array.from(e.clipboardData?.files || []).filter((f) =>
-        f.type.startsWith('image/')
-      );
-      if (items.length === 0) return;
-      e.preventDefault();
-      e.stopPropagation();
-
       const el = e.currentTarget;
       const selStart = el.selectionStart;
       const selEnd = el.selectionEnd;
-      const uploaded = await onPasteImages(items);
-      if (uploaded.length === 0) return;
 
-      const applyTo = (prev: string) => {
-        let current = prev;
-        let cursorStart = selStart;
-        let cursorEnd = selEnd;
-        for (const item of uploaded) {
-          const res = insertImageMarkdown(
-            current,
-            cursorStart,
-            cursorEnd,
-            item.altText,
-            item.markdownSrc
-          );
-          current = res.value;
-          cursorStart = res.selectionStart;
-          cursorEnd = res.selectionEnd;
+      const items = Array.from(e.clipboardData?.files || []).filter((f) =>
+        f.type.startsWith('image/')
+      );
+      if (items.length > 0 && onPasteImages) {
+        e.preventDefault();
+        e.stopPropagation();
+
+        const uploaded = await onPasteImages(items);
+        if (uploaded.length === 0) return;
+
+        const applyTo = (prev: string) => {
+          let current = prev;
+          let cursorStart = selStart;
+          let cursorEnd = selEnd;
+          for (const item of uploaded) {
+            const res = insertImageMarkdown(
+              current,
+              cursorStart,
+              cursorEnd,
+              item.altText,
+              item.markdownSrc
+            );
+            current = res.value;
+            cursorStart = res.selectionStart;
+            cursorEnd = res.selectionEnd;
+          }
+          return { value: current, cursor: cursorEnd };
+        };
+
+        if (target === 'block') {
+          let nextCursor = selStart;
+          setDraftRaw((prev) => {
+            const res = applyTo(prev);
+            nextCursor = res.cursor;
+            return res.value;
+          });
+          requestAnimationFrame(() => {
+            if (blockTextareaRef.current) {
+              blockTextareaRef.current.focus();
+              blockTextareaRef.current.setSelectionRange(nextCursor, nextCursor);
+            }
+          });
+        } else {
+          let nextCursor = selStart;
+          setNewParagraphDraft((prev) => {
+            const res = applyTo(prev);
+            nextCursor = res.cursor;
+            return res.value;
+          });
+          requestAnimationFrame(() => {
+            if (appendTextareaRef.current) {
+              appendTextareaRef.current.focus();
+              appendTextareaRef.current.setSelectionRange(nextCursor, nextCursor);
+            }
+          });
         }
-        return { value: current, cursor: cursorEnd };
+        return;
+      }
+
+      // Feishu Docs / DingTalk Docs / rich HTML clipboard conversion
+      const html = e.clipboardData?.getData('text/html') || '';
+      const plain = e.clipboardData?.getData('text/plain') || '';
+      const converted = html ? convertClipboardHtmlToMarkdown(html, plain) : null;
+      if (!converted) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      const insertConverted = (prev: string) => {
+        const nextVal = prev.slice(0, selStart) + converted + prev.slice(selEnd);
+        return { value: nextVal, cursor: selStart + converted.length };
       };
 
       if (target === 'block') {
-        let nextCursor = selStart;
+        let nextCursor = selStart + converted.length;
         setDraftRaw((prev) => {
-          const res = applyTo(prev);
+          const res = insertConverted(prev);
           nextCursor = res.cursor;
           return res.value;
         });
@@ -1973,9 +2018,9 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
           }
         });
       } else {
-        let nextCursor = selStart;
+        let nextCursor = selStart + converted.length;
         setNewParagraphDraft((prev) => {
-          const res = applyTo(prev);
+          const res = insertConverted(prev);
           nextCursor = res.cursor;
           return res.value;
         });

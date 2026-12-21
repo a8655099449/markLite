@@ -460,6 +460,7 @@ fn is_supported_markdown_path(path: &Path) -> bool {
             "md" | "markdown"
                 | "txt"
                 | "json"
+                | "todo"
                 | "yaml"
                 | "yml"
                 | "toml"
@@ -497,6 +498,7 @@ fn infer_doc_kind_from_path(path: &Path) -> &'static str {
         Some("xlsx" | "csv" | "tsv") => "sheet",
         Some("epub") => "epub",
         Some("ipa" | "apk") => "app",
+        Some("todo") => "todo",
         Some("pdf") => "pdf",
         Some("zip") => "zip",
         Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ico" | "avif") => "image",
@@ -766,15 +768,16 @@ async fn pick_open_markdown_file(
         let mut builder = app
             .dialog()
             .file()
-            .set_title("打开文件（Markdown / Word / 表格 / EPUB / IPA / APK / PDF / 配置与日志 / 图片）")
+            .set_title("打开文件（Markdown / 待办卡片 / Word / 表格 / EPUB / IPA / APK / PDF / 配置与日志 / 图片）")
             .add_filter(
                 "全部支持文件",
                 &[
-                    "md", "markdown", "txt", "json", "yaml", "yml", "toml", "ini", "log",
+                    "md", "markdown", "txt", "json", "todo", "yaml", "yml", "toml", "ini", "log",
                     "docx", "xlsx", "csv", "tsv", "epub", "ipa", "apk", "pdf", "zip", "png",
                     "jpg", "jpeg", "webp", "gif", "bmp", "svg", "ico", "avif",
                 ],
             )
+            .add_filter("待办卡片 (.todo)", &["todo"])
             .add_filter(
                 "Markdown 与配置文本",
                 &["md", "markdown", "txt", "json", "yaml", "yml", "toml", "ini", "log"],
@@ -1525,6 +1528,7 @@ fn create_local_markdown_file(
     dir_path: String,
     file_name: String,
     content: String,
+    base64_data: Option<String>,
 ) -> Result<LocalFilePayload, String> {
     let dir = PathBuf::from(dir_path.trim());
     if !dir.is_dir() {
@@ -1532,26 +1536,44 @@ fn create_local_markdown_file(
     }
     let mut safe_name = sanitize_file_name(&file_name, "新文稿.md");
     let lower = safe_name.to_ascii_lowercase();
-    if !lower.ends_with(".md") && !lower.ends_with(".markdown") && !lower.ends_with(".txt") {
+    let has_allowed_ext = [
+        ".md", ".markdown", ".txt", ".todo", ".json", ".yaml", ".yml", ".toml", ".ini", ".csv",
+        ".tsv", ".docx", ".xlsx",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext));
+    if !has_allowed_ext {
         safe_name.push_str(".md");
     }
     let target = dir.join(&safe_name);
     if target.exists() {
         return Err(format!("文件「{safe_name}」已存在"));
     }
-    fs::write(&target, content.as_bytes()).map_err(|e| format!("创建文件失败: {e}"))?;
+    if let Some(ref b64) = base64_data {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64.trim())
+            .map_err(|e| format!("解析文件内容失败: {e}"))?;
+        fs::write(&target, &bytes).map_err(|e| format!("创建文件失败: {e}"))?;
+    } else {
+        fs::write(&target, content.as_bytes()).map_err(|e| format!("创建文件失败: {e}"))?;
+    }
     let name = target
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("无标题")
         .to_string();
+    let doc_kind = infer_doc_kind_from_path(&target).to_string();
     Ok(LocalFilePayload {
         path: clean_display_path(&target),
         name,
         content,
-        doc_kind: Some("markdown".to_string()),
-        encoding: Some("UTF-8".to_string()),
-        base64_data: None,
+        doc_kind: Some(doc_kind),
+        encoding: if base64_data.is_some() {
+            None
+        } else {
+            Some("UTF-8".to_string())
+        },
+        base64_data,
     })
 }
 
@@ -2387,7 +2409,7 @@ fn rename_local_file(old_path: String, new_name: String) -> Result<LocalFilePayl
     }
     let lower = clean_name.to_ascii_lowercase();
     let has_supported_ext = [
-        ".md", ".markdown", ".txt", ".json", ".yaml", ".yml", ".toml", ".ini", ".log",
+        ".md", ".markdown", ".txt", ".json", ".todo", ".yaml", ".yml", ".toml", ".ini", ".log",
         ".docx", ".xlsx", ".csv", ".tsv", ".epub", ".ipa", ".apk", ".pdf", ".png", ".jpg",
         ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".ico", ".avif",
     ]

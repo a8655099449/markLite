@@ -30,7 +30,7 @@ const BACKLINK_KIND_LABEL: Record<BacklinkReference['kind'], string> = {
   mention: '提及',
 };
 
-export const OutlinePanel: React.FC<OutlinePanelProps> = ({
+export const OutlinePanel: React.FC<OutlinePanelProps> = React.memo(({
   open,
   items,
   activeId,
@@ -191,4 +191,5 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = ({
       </div>
     </aside>
   );
-};
+});
+OutlinePanel.displayName = 'OutlinePanel';
