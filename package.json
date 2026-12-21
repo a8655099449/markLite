@@ -1,7 +1,7 @@
 {
   "name": "marklite",
   "private": false,
-  "version": "0.5.8",
+  "version": "0.5.9",
   "description": "Ultra-lightweight minimalist Markdown editor (< 2MB Dual-Engine Desktop Client)",
   "author": "MarkLite Contributors <opensource@marklite.app>",
   "license": "MIT",

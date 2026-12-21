@@ -2,6 +2,11 @@
 
 记录 MarkLite 桌面端与网页版各版本的重点功能迭代与问题修复。
 
+## v0.5.8 (2026-12-21)
+
+### 新增与优化
+- refactor(dxf): remove unused view mode change controls from viewer toolbar (86df00f)
+
 ## v0.5.7 (2026-12-21)
 
 ### 新增与优化
