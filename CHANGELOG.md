@@ -2,6 +2,13 @@
 
 记录 MarkLite 桌面端与网页版各版本的重点功能迭代与问题修复。
 
+## v0.5.6 (2026-12-21)
+
+### 新增与优化
+- feat(editor): add image path style setting and improve preview scroll sync (1a5ed56)
+- feat(search): add full-disk indexing and content search (5a6f16a)
+- feat(todo): add todo board support and file type handling (4d249ea)
+
 ## v0.5.5 (2026-12-20)
 
 ### 新增与优化
