@@ -185,7 +185,6 @@ export const DxfViewer: React.FC<DxfViewerProps> = ({
   filePath,
   fallbackText,
   viewMode,
-  onViewModeChange,
   onConvertToMarkdown,
   onNotify,
 }) => {
@@ -1039,39 +1038,10 @@ export const DxfViewer: React.FC<DxfViewerProps> = ({
       {/* Top Viewer Toolbar */}
       <div className="h-10 px-3 border-b border-hairline bg-surface flex items-center justify-between gap-2 shrink-0 overflow-x-auto">
         <div className="flex items-center gap-1.5 shrink-0">
-          {onViewModeChange && (
-            <div
-              role="group"
-              aria-label="DXF 视图切换"
-              className="flex items-center p-0.5 rounded-lg bg-subtle border border-hairline mr-1"
-            >
-              <button
-                type="button"
-                aria-pressed={viewMode === 'preview'}
-                onClick={() => onViewModeChange('preview')}
-                className={`h-6 px-2 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-                  viewMode === 'preview'
-                    ? 'bg-surface text-ink shadow-2xs'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>2D 图纸</span>
-              </button>
-              <button
-                type="button"
-                aria-pressed={viewMode === 'source'}
-                onClick={() => onViewModeChange('source')}
-                className={`h-6 px-2 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-                  viewMode === 'source'
-                    ? 'bg-surface text-ink shadow-2xs'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                <Code2 className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>DXF 源码</span>
-              </button>
-            </div>
+          {viewMode === 'source' && (
+            <span className="text-xs text-ink-muted px-1">
+              DXF 组码只读源码视图
+            </span>
           )}
 
           {viewMode === 'preview' && (
@@ -1382,7 +1352,7 @@ export const DxfViewer: React.FC<DxfViewerProps> = ({
                           {checked && <Check className="w-2.5 h-2.5" aria-hidden="true" />}
                         </span>
                         <span
-                          className="w-2.5 h-2.5 rounded-xs shrink-0 border border-black/15"
+                          className="w-2.5 h-2.5 rounded-xs shrink-0 border border-black/25 dark:border-white/30"
                           style={{ backgroundColor: swatch }}
                           aria-hidden="true"
                         />
@@ -1410,7 +1380,7 @@ export const DxfViewer: React.FC<DxfViewerProps> = ({
         /* Read-Only Windowed DXF Group-Code Source Inspector */
         <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-canvas select-text">
           <div className="h-9 px-3 border-b border-hairline bg-subtle/50 flex items-center justify-between gap-3 shrink-0">
-            <div className="relative flex items-center w-64 max-w-full">
+            <div className="relative flex items-center w-80 max-w-full">
               <Search
                 className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 pointer-events-none"
                 aria-hidden="true"
