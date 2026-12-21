@@ -15,13 +15,9 @@ use std::path::{Component, Path, PathBuf};
 #[cfg(windows)]
 use std::process::Child;
 use std::process::{Command, Stdio};
-#[cfg(windows)]
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
-#[cfg(windows)]
-use std::time::Instant;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 
@@ -1249,6 +1245,7 @@ fn is_searchable_text_path(path: &Path) -> bool {
         Some(
             "md" | "markdown"
                 | "txt"
+                | "todo"
                 | "json"
                 | "yaml"
                 | "yml"
@@ -1394,6 +1391,858 @@ fn search_workspace_files(
         }
     }
     Ok(hits)
+}
+
+/* ============================================================================
+ * Compact Low-Memory Full-Disk File Index & Content Search (Everything-style)
+ * ============================================================================ */
+
+const MAX_DISK_INDEX_FILES: usize = 350_000;
+const MAX_DISK_INDEX_DEPTH: usize = 20;
+const MAX_DISK_CONTENT_FILE_BYTES: u64 = 1024 * 1024;
+const MAX_DISK_CONTENT_SCANNED_FILES: usize = 4_000;
+
+struct DiskIndexEntry {
+    dir_id: u32,
+    name: Box<str>,
+    name_lower: Box<str>,
+    ext_lower: Box<str>,
+    size: u64,
+    modified: u64,
+}
+
+#[derive(Default)]
+struct DiskIndexSnapshot {
+    dirs: Vec<Box<str>>,
+    dirs_lower: Vec<Box<str>>,
+    entries: Vec<DiskIndexEntry>,
+    approx_memory_bytes: usize,
+    duration_ms: u64,
+    roots: Vec<String>,
+    include_all_files: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DiskIndexStatusPayload {
+    state: String,
+    indexed_files: usize,
+    indexed_dirs: usize,
+    approx_memory_bytes: usize,
+    duration_ms: u64,
+    roots: Vec<String>,
+    include_all_files: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DiskFileSearchHitPayload {
+    file_path: String,
+    file_name: String,
+    dir_path: String,
+    ext: String,
+    size: u64,
+    modified: u64,
+    score: i32,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DiskContentSearchHitPayload {
+    file_path: String,
+    file_name: String,
+    dir_path: String,
+    line: usize,
+    col_start: usize,
+    col_end: usize,
+    line_text: String,
+    source: String,
+}
+
+struct DiskFileIndexState {
+    snapshot: RwLock<DiskIndexSnapshot>,
+    state_label: Mutex<String>,
+    last_error: Mutex<Option<String>>,
+    scan_generation: AtomicU64,
+    content_search_generation: AtomicU64,
+    live_scanned_files: AtomicUsize,
+    live_scanned_dirs: AtomicUsize,
+}
+
+impl DiskFileIndexState {
+    fn new() -> Self {
+        Self {
+            snapshot: RwLock::new(DiskIndexSnapshot::default()),
+            state_label: Mutex::new("idle".to_string()),
+            last_error: Mutex::new(None),
+            scan_generation: AtomicU64::new(0),
+            content_search_generation: AtomicU64::new(0),
+            live_scanned_files: AtomicUsize::new(0),
+            live_scanned_dirs: AtomicUsize::new(0),
+        }
+    }
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetDriveTypeW(lp_root_path_name: *const u16) -> u32;
+}
+
+#[cfg(windows)]
+fn discover_fixed_local_drives() -> Vec<PathBuf> {
+    const DRIVE_FIXED: u32 = 3;
+    let mut drives = Vec::new();
+    for letter in b'A'..=b'Z' {
+        let root_str = format!("{}:\\", letter as char);
+        let wide: Vec<u16> = root_str.encode_utf16().chain(std::iter::once(0)).collect();
+        let dtype = unsafe { GetDriveTypeW(wide.as_ptr()) };
+        if dtype == DRIVE_FIXED {
+            let p = PathBuf::from(&root_str);
+            if p.is_dir() {
+                drives.push(p);
+            }
+        }
+    }
+    drives
+}
+
+fn resolve_user_home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        if let Ok(p) = std::env::var("USERPROFILE") {
+            let pb = PathBuf::from(p);
+            if pb.is_dir() {
+                return Some(pb);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(p) = std::env::var("HOME") {
+            let pb = PathBuf::from(p);
+            if pb.is_dir() {
+                return Some(pb);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_disk_index_roots(scope: &str, custom_dirs: &[String]) -> Vec<PathBuf> {
+    match scope {
+        "custom" => custom_dirs
+            .iter()
+            .map(|d| PathBuf::from(d.trim()))
+            .filter(|p| p.is_dir())
+            .collect(),
+        "user-home" => resolve_user_home_dir().into_iter().collect(),
+        _ => {
+            #[cfg(windows)]
+            {
+                let drives = discover_fixed_local_drives();
+                if !drives.is_empty() {
+                    return drives;
+                }
+                resolve_user_home_dir().into_iter().collect()
+            }
+            #[cfg(not(windows))]
+            {
+                let mut roots = Vec::new();
+                if let Some(home) = resolve_user_home_dir() {
+                    roots.push(home);
+                }
+                let root_slash = PathBuf::from("/");
+                if roots.is_empty() && root_slash.is_dir() {
+                    roots.push(root_slash);
+                }
+                roots
+            }
+        }
+    }
+}
+
+fn should_skip_index_dir_name(name_lower: &str) -> bool {
+    if name_lower.starts_with('.') {
+        return true;
+    }
+    matches!(
+        name_lower,
+        "windows"
+            | "program files"
+            | "program files (x86)"
+            | "programdata"
+            | "$recycle.bin"
+            | "system volume information"
+            | "recovery"
+            | "perflogs"
+            | "msocache"
+            | "appdata"
+            | "config.msi"
+            | "$windows.~bt"
+            | "$windows.~ws"
+            | "winsxs"
+            | "node_modules"
+            | "target"
+            | "dist"
+            | "build"
+            | "__pycache__"
+            | "venv"
+            | "pods"
+            | "deriveddata"
+            | "library"
+            | "system"
+            | "applications"
+            | "proc"
+            | "sys"
+            | "dev"
+            | "run"
+            | "tmp"
+            | "var"
+            | "usr"
+            | "bin"
+            | "sbin"
+            | "lib"
+            | "lib64"
+            | "snap"
+            | "boot"
+            | "etc"
+    )
+}
+
+fn is_disk_index_supported_ext(ext_lower: &str) -> bool {
+    matches!(
+        ext_lower,
+        "md" | "markdown"
+            | "txt"
+            | "todo"
+            | "docx"
+            | "xlsx"
+            | "csv"
+            | "tsv"
+            | "epub"
+            | "pdf"
+            | "json"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "ini"
+            | "log"
+            | "apk"
+            | "ipa"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "gif"
+            | "svg"
+            | "bmp"
+            | "ico"
+            | "avif"
+    )
+}
+
+fn is_disk_content_searchable_ext(ext_lower: &str) -> bool {
+    matches!(
+        ext_lower,
+        "md" | "markdown"
+            | "txt"
+            | "todo"
+            | "json"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "ini"
+            | "log"
+            | "csv"
+            | "tsv"
+    )
+}
+
+struct RootScanOutput {
+    dirs: Vec<Box<str>>,
+    dirs_lower: Vec<Box<str>>,
+    entries: Vec<DiskIndexEntry>,
+}
+
+fn scan_single_root_into_chunk(
+    root: &Path,
+    include_all_files: bool,
+    gen_id: u64,
+    state: &DiskFileIndexState,
+    file_budget: usize,
+) -> RootScanOutput {
+    let mut out = RootScanOutput {
+        dirs: Vec::with_capacity(512),
+        dirs_lower: Vec::with_capacity(512),
+        entries: Vec::with_capacity(2048),
+    };
+    let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
+    let mut local_files = 0usize;
+    let mut local_dirs = 0usize;
+
+    while let Some((dir, depth)) = stack.pop() {
+        if state.scan_generation.load(Ordering::Relaxed) != gen_id {
+            break;
+        }
+        if depth > MAX_DISK_INDEX_DEPTH || out.entries.len() >= file_budget {
+            continue;
+        }
+        let Ok(read_dir) = fs::read_dir(&dir) else {
+            continue;
+        };
+
+        let mut dir_id_opt: Option<u32> = None;
+        let mut child_dirs: Vec<PathBuf> = Vec::new();
+
+        for entry_res in read_dir {
+            if out.entries.len() >= file_budget {
+                break;
+            }
+            let Ok(entry) = entry_res else {
+                continue;
+            };
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            let raw_name = entry.file_name();
+            let name_str = raw_name.to_string_lossy();
+            if name_str.is_empty() {
+                continue;
+            }
+            let name_lower = name_str.to_lowercase();
+
+            if ft.is_dir() {
+                if depth < MAX_DISK_INDEX_DEPTH && !should_skip_index_dir_name(&name_lower) {
+                    child_dirs.push(entry.path());
+                }
+                continue;
+            }
+            if !ft.is_file() {
+                continue;
+            }
+
+            let ext_lower = name_lower
+                .rsplit_once('.')
+                .map(|(_, e)| e)
+                .unwrap_or("");
+            if !include_all_files && !is_disk_index_supported_ext(ext_lower) {
+                continue;
+            }
+
+            let dir_id = match dir_id_opt {
+                Some(id) => id,
+                None => {
+                    let clean_dir = clean_display_path(&dir);
+                    let dir_lower = clean_dir.replace('\\', "/").to_lowercase();
+                    let id = out.dirs.len() as u32;
+                    out.dirs.push(clean_dir.into_boxed_str());
+                    out.dirs_lower.push(dir_lower.into_boxed_str());
+                    dir_id_opt = Some(id);
+                    local_dirs += 1;
+                    if local_dirs % 64 == 0 {
+                        state.live_scanned_dirs.fetch_add(64, Ordering::Relaxed);
+                    }
+                    id
+                }
+            };
+
+            let (size, modified) = match entry.metadata() {
+                Ok(meta) => {
+                    let m = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    (meta.len(), m)
+                }
+                Err(_) => (0, 0),
+            };
+
+            out.entries.push(DiskIndexEntry {
+                dir_id,
+                name: name_str.into_owned().into_boxed_str(),
+                name_lower: name_lower.into_boxed_str(),
+                ext_lower: ext_lower.to_string().into_boxed_str(),
+                size,
+                modified,
+            });
+            local_files += 1;
+            if local_files % 128 == 0 {
+                state.live_scanned_files.fetch_add(128, Ordering::Relaxed);
+            }
+        }
+
+        for child in child_dirs {
+            stack.push((child, depth + 1));
+        }
+    }
+
+    let rem_f = local_files % 128;
+    if rem_f > 0 {
+        state.live_scanned_files.fetch_add(rem_f, Ordering::Relaxed);
+    }
+    let rem_d = local_dirs % 64;
+    if rem_d > 0 {
+        state.live_scanned_dirs.fetch_add(rem_d, Ordering::Relaxed);
+    }
+
+    out
+}
+
+fn estimate_snapshot_memory(snap: &DiskIndexSnapshot) -> usize {
+    let mut bytes = std::mem::size_of::<DiskIndexSnapshot>();
+    bytes += snap.dirs.capacity() * std::mem::size_of::<Box<str>>();
+    bytes += snap.dirs_lower.capacity() * std::mem::size_of::<Box<str>>();
+    bytes += snap.entries.capacity() * std::mem::size_of::<DiskIndexEntry>();
+    for d in &snap.dirs {
+        bytes += d.len();
+    }
+    for d in &snap.dirs_lower {
+        bytes += d.len();
+    }
+    for e in &snap.entries {
+        bytes += e.name.len() + e.name_lower.len() + e.ext_lower.len();
+    }
+    bytes
+}
+
+fn join_indexed_path(dir_path: &str, file_name: &str) -> String {
+    if dir_path.ends_with('\\') || dir_path.ends_with('/') {
+        format!("{dir_path}{file_name}")
+    } else if dir_path.contains('\\') {
+        format!("{dir_path}\\{file_name}")
+    } else {
+        format!("{dir_path}/{file_name}")
+    }
+}
+
+#[tauri::command]
+fn start_disk_index(
+    state: tauri::State<'_, Arc<DiskFileIndexState>>,
+    scope: String,
+    custom_dirs: Vec<String>,
+    include_all_files: bool,
+) -> Result<DiskIndexStatusPayload, String> {
+    let index_state = Arc::clone(state.inner());
+    let gen_id = index_state.scan_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let roots = resolve_disk_index_roots(scope.trim(), &custom_dirs);
+    let root_labels: Vec<String> = roots.iter().map(|p| clean_display_path(p)).collect();
+
+    index_state.live_scanned_files.store(0, Ordering::Relaxed);
+    index_state.live_scanned_dirs.store(0, Ordering::Relaxed);
+    if let Ok(mut lbl) = index_state.state_label.lock() {
+        *lbl = "scanning".to_string();
+    }
+    if let Ok(mut err) = index_state.last_error.lock() {
+        *err = None;
+    }
+
+    let bg_state = Arc::clone(&index_state);
+    let bg_root_labels = root_labels.clone();
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        if roots.is_empty() {
+            if let Ok(mut snap) = bg_state.snapshot.write() {
+                *snap = DiskIndexSnapshot {
+                    roots: bg_root_labels,
+                    include_all_files,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    ..DiskIndexSnapshot::default()
+                };
+            }
+            if let Ok(mut lbl) = bg_state.state_label.lock() {
+                *lbl = "ready".to_string();
+            }
+            return;
+        }
+
+        let per_root_budget = (MAX_DISK_INDEX_FILES / roots.len().max(1)).max(25_000);
+        let mut handles = Vec::with_capacity(roots.len());
+        for root in roots {
+            let worker_state = Arc::clone(&bg_state);
+            handles.push(std::thread::spawn(move || {
+                scan_single_root_into_chunk(
+                    &root,
+                    include_all_files,
+                    gen_id,
+                    &worker_state,
+                    per_root_budget,
+                )
+            }));
+        }
+
+        let mut merged = DiskIndexSnapshot {
+            dirs: Vec::new(),
+            dirs_lower: Vec::new(),
+            entries: Vec::new(),
+            approx_memory_bytes: 0,
+            duration_ms: 0,
+            roots: bg_root_labels,
+            include_all_files,
+        };
+
+        for handle in handles {
+            if bg_state.scan_generation.load(Ordering::Relaxed) != gen_id {
+                return;
+            }
+            if let Ok(chunk) = handle.join() {
+                let dir_offset = merged.dirs.len() as u32;
+                merged.dirs.extend(chunk.dirs);
+                merged.dirs_lower.extend(chunk.dirs_lower);
+                for mut e in chunk.entries {
+                    if merged.entries.len() >= MAX_DISK_INDEX_FILES {
+                        break;
+                    }
+                    e.dir_id += dir_offset;
+                    merged.entries.push(e);
+                }
+            }
+        }
+
+        if bg_state.scan_generation.load(Ordering::Relaxed) != gen_id {
+            return;
+        }
+
+        merged.dirs.shrink_to_fit();
+        merged.dirs_lower.shrink_to_fit();
+        merged.entries.shrink_to_fit();
+        merged.duration_ms = started.elapsed().as_millis() as u64;
+        merged.approx_memory_bytes = estimate_snapshot_memory(&merged);
+
+        if let Ok(mut snap) = bg_state.snapshot.write() {
+            *snap = merged;
+        }
+        if let Ok(mut lbl) = bg_state.state_label.lock() {
+            *lbl = "ready".to_string();
+        }
+    });
+
+    Ok(DiskIndexStatusPayload {
+        state: "scanning".to_string(),
+        indexed_files: 0,
+        indexed_dirs: 0,
+        approx_memory_bytes: 0,
+        duration_ms: 0,
+        roots: root_labels,
+        include_all_files,
+        error: None,
+    })
+}
+
+#[tauri::command]
+fn get_disk_index_status(
+    state: tauri::State<'_, Arc<DiskFileIndexState>>,
+) -> Result<DiskIndexStatusPayload, String> {
+    let label = state
+        .state_label
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| "idle".to_string());
+    let err = state.last_error.lock().ok().and_then(|g| g.clone());
+    let snap = state
+        .snapshot
+        .read()
+        .map_err(|_| "无法读取磁盘索引状态".to_string())?;
+
+    if label == "scanning" {
+        let live_files = state.live_scanned_files.load(Ordering::Relaxed);
+        let live_dirs = state.live_scanned_dirs.load(Ordering::Relaxed);
+        return Ok(DiskIndexStatusPayload {
+            state: label,
+            indexed_files: live_files.max(snap.entries.len()),
+            indexed_dirs: live_dirs.max(snap.dirs.len()),
+            approx_memory_bytes: snap.approx_memory_bytes,
+            duration_ms: snap.duration_ms,
+            roots: snap.roots.clone(),
+            include_all_files: snap.include_all_files,
+            error: err,
+        });
+    }
+
+    Ok(DiskIndexStatusPayload {
+        state: label,
+        indexed_files: snap.entries.len(),
+        indexed_dirs: snap.dirs.len(),
+        approx_memory_bytes: snap.approx_memory_bytes,
+        duration_ms: snap.duration_ms,
+        roots: snap.roots.clone(),
+        include_all_files: snap.include_all_files,
+        error: err,
+    })
+}
+
+#[tauri::command]
+fn search_disk_index_files(
+    state: tauri::State<'_, Arc<DiskFileIndexState>>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<DiskFileSearchHitPayload>, String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let max_results = limit.unwrap_or(40).clamp(1, 150);
+
+    let mut text_tokens: Vec<String> = Vec::new();
+    let mut ext_filters: Vec<String> = Vec::new();
+    for raw_part in trimmed.to_lowercase().split_whitespace() {
+        if let Some(rest) = raw_part.strip_prefix("ext:") {
+            for ext in rest.split(|c| c == ';' || c == ',') {
+                let clean = ext.trim().trim_start_matches('.');
+                if !clean.is_empty() {
+                    ext_filters.push(clean.to_string());
+                }
+            }
+        } else if !raw_part.is_empty() {
+            text_tokens.push(raw_part.to_string());
+        }
+    }
+    if text_tokens.is_empty() && ext_filters.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let snap = state
+        .snapshot
+        .read()
+        .map_err(|_| "无法访问磁盘索引".to_string())?;
+    if snap.entries.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut ranked: Vec<(i32, u64, usize)> = Vec::new();
+    for (idx, entry) in snap.entries.iter().enumerate() {
+        if !ext_filters.is_empty() && !ext_filters.iter().any(|e| e.as_str() == entry.ext_lower.as_ref()) {
+            continue;
+        }
+        let dir_lower = snap
+            .dirs_lower
+            .get(entry.dir_id as usize)
+            .map(|s| s.as_ref())
+            .unwrap_or("");
+        let name_lower = entry.name_lower.as_ref();
+
+        let mut score: i32 = if text_tokens.is_empty() { 60 } else { 0 };
+        let mut matched_all = true;
+        for tok in &text_tokens {
+            let t = tok.as_str();
+            if name_lower == t {
+                score += 180;
+            } else if name_lower.starts_with(t) {
+                score += 120;
+            } else if let Some(pos) = name_lower.find(t) {
+                score += (95 - pos.min(50) as i32).max(45);
+            } else if dir_lower.contains(t) {
+                score += 30;
+            } else {
+                matched_all = false;
+                break;
+            }
+        }
+        if !matched_all {
+            continue;
+        }
+        score += 20 - (entry.name.len() / 4).min(20) as i32;
+        ranked.push((score, entry.modified, idx));
+    }
+
+    ranked.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    ranked.truncate(max_results);
+
+    let mut results = Vec::with_capacity(ranked.len());
+    for (score, _modified, idx) in ranked {
+        let entry = &snap.entries[idx];
+        let dir_path = snap
+            .dirs
+            .get(entry.dir_id as usize)
+            .map(|s| s.as_ref())
+            .unwrap_or("");
+        let full_path = join_indexed_path(dir_path, &entry.name);
+        results.push(DiskFileSearchHitPayload {
+            file_path: full_path,
+            file_name: entry.name.to_string(),
+            dir_path: dir_path.to_string(),
+            ext: entry.ext_lower.to_string(),
+            size: entry.size,
+            modified: entry.modified,
+            score,
+        });
+    }
+
+    Ok(results)
+}
+
+#[tauri::command]
+async fn search_disk_index_content(
+    state: tauri::State<'_, Arc<DiskFileIndexState>>,
+    query: String,
+    case_sensitive: bool,
+    limit: Option<usize>,
+    extra_roots: Option<Vec<String>>,
+) -> Result<Vec<DiskContentSearchHitPayload>, String> {
+    let index_state = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let max_hits = limit.unwrap_or(80).clamp(1, 200);
+        let search_gen = index_state
+            .content_search_generation
+            .fetch_add(1, Ordering::SeqCst)
+            + 1;
+
+        let query_cmp = if case_sensitive {
+            trimmed.to_string()
+        } else {
+            trimmed.to_lowercase()
+        };
+        let query_char_len = trimmed.chars().count();
+
+        // Build a lightweight list of candidate searchable text file paths (most recently modified first)
+        let candidates: Vec<(String, String, String)> = {
+            let snap = index_state
+                .snapshot
+                .read()
+                .map_err(|_| "无法访问磁盘索引".to_string())?;
+            let mut refs: Vec<(u64, usize)> = Vec::new();
+            for (idx, entry) in snap.entries.iter().enumerate() {
+                if entry.size > 0
+                    && entry.size <= MAX_DISK_CONTENT_FILE_BYTES
+                    && is_disk_content_searchable_ext(&entry.ext_lower)
+                {
+                    refs.push((entry.modified, idx));
+                }
+            }
+            refs.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+            refs.truncate(MAX_DISK_CONTENT_SCANNED_FILES);
+            refs.into_iter()
+                .map(|(_, idx)| {
+                    let entry = &snap.entries[idx];
+                    let dir_path = snap
+                        .dirs
+                        .get(entry.dir_id as usize)
+                        .map(|s| s.as_ref())
+                        .unwrap_or("");
+                    let full_path = join_indexed_path(dir_path, &entry.name);
+                    (full_path, entry.name.to_string(), dir_path.to_string())
+                })
+                .collect()
+        };
+
+        let mut hits: Vec<DiskContentSearchHitPayload> = Vec::new();
+        let mut seen_paths = std::collections::HashSet::new();
+
+        for (full_path, file_name, dir_path) in candidates {
+            if index_state.content_search_generation.load(Ordering::Relaxed) != search_gen {
+                break;
+            }
+            if hits.len() >= max_hits {
+                break;
+            }
+            seen_paths.insert(normalize_path_key(&full_path));
+
+            let Ok(bytes) = fs::read(&full_path) else {
+                continue;
+            };
+            // Fast skip binary files containing NUL bytes in prefix
+            if bytes.iter().take(512).any(|&b| b == 0) {
+                continue;
+            }
+            let text = strip_utf8_bom(String::from_utf8_lossy(&bytes).into_owned());
+            let mut file_hits = 0usize;
+            for (line_idx, raw_line) in text.lines().enumerate() {
+                if file_hits >= 5 || hits.len() >= max_hits {
+                    break;
+                }
+                let cmp_line = if case_sensitive {
+                    raw_line.to_string()
+                } else {
+                    raw_line.to_lowercase()
+                };
+                if let Some(byte_pos) = cmp_line.find(&query_cmp) {
+                    let col_start = cmp_line[..byte_pos].chars().count();
+                    let col_end = col_start + query_char_len;
+                    let preview: String = raw_line.chars().take(240).collect();
+                    hits.push(DiskContentSearchHitPayload {
+                        file_path: full_path.clone(),
+                        file_name: file_name.clone(),
+                        dir_path: dir_path.clone(),
+                        line: line_idx + 1,
+                        col_start,
+                        col_end,
+                        line_text: preview,
+                        source: "disk".to_string(),
+                    });
+                    file_hits += 1;
+                }
+            }
+        }
+
+        // Fallback/supplement with opened workspace folders if requested and hits still have room
+        if hits.len() < max_hits {
+            if let Some(roots) = extra_roots {
+                let mut ws_hits = Vec::new();
+                let mut scanned = 0usize;
+                for raw_dir in roots {
+                    if index_state.content_search_generation.load(Ordering::Relaxed) != search_gen {
+                        break;
+                    }
+                    let dir = PathBuf::from(raw_dir.trim());
+                    if !dir.is_dir() {
+                        continue;
+                    }
+                    collect_workspace_search_hits(
+                        &dir,
+                        &dir,
+                        &query_cmp,
+                        query_char_len,
+                        case_sensitive,
+                        0,
+                        &mut scanned,
+                        &mut ws_hits,
+                    );
+                }
+                for h in ws_hits {
+                    if hits.len() >= max_hits {
+                        break;
+                    }
+                    if seen_paths.contains(&normalize_path_key(&h.file_path)) {
+                        continue;
+                    }
+                    let dir_path = Path::new(&h.file_path)
+                        .parent()
+                        .map(clean_display_path)
+                        .unwrap_or_default();
+                    let file_name = Path::new(&h.file_path)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&h.file_name)
+                        .to_string();
+                    hits.push(DiskContentSearchHitPayload {
+                        file_path: h.file_path,
+                        file_name,
+                        dir_path,
+                        line: h.line,
+                        col_start: h.col_start,
+                        col_end: h.col_end,
+                        line_text: h.line_text,
+                        source: "workspace".to_string(),
+                    });
+                }
+            }
+        }
+
+        Ok(hits)
+    })
+    .await
+    .map_err(|e| format!("检索磁盘文件内容失败: {e}"))?
 }
 
 #[tauri::command]
@@ -1550,9 +2399,7 @@ fn create_local_markdown_file(
         return Err(format!("文件「{safe_name}」已存在"));
     }
     if let Some(ref b64) = base64_data {
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(b64.trim())
-            .map_err(|e| format!("解析文件内容失败: {e}"))?;
+        let bytes = decode_base64(b64).map_err(|e| format!("解析文件内容失败: {e}"))?;
         fs::write(&target, &bytes).map_err(|e| format!("创建文件失败: {e}"))?;
     } else {
         fs::write(&target, content.as_bytes()).map_err(|e| format!("创建文件失败: {e}"))?;
@@ -4291,6 +5138,7 @@ fn main() {
             app.manage(DesktopUpdaterState::new(data_dir));
             app.manage(AppLifecycleState::default());
             app.manage(Mutex::new(StandaloneImageWindows::default()));
+            app.manage(Arc::new(DiskFileIndexState::new()));
 
             #[cfg(desktop)]
             {
@@ -4370,6 +5218,10 @@ fn main() {
             refresh_workspace_markdown_dir,
             get_workspace_dir_fingerprint,
             search_workspace_files,
+            start_disk_index,
+            get_disk_index_status,
+            search_disk_index_files,
+            search_disk_index_content,
             create_local_directory,
             trash_local_file,
             move_local_file,

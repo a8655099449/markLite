@@ -97,6 +97,133 @@ interface TabContextMenuState {
   y: number;
 }
 
+interface TabContextMenuHandle {
+  open: (state: TabContextMenuState) => void;
+  close: () => void;
+}
+
+interface TabContextMenuHostProps {
+  documents: MarkdownDocument[];
+  isNativeDesktop: boolean;
+  canReopenClosedTab: boolean;
+  onTogglePinDoc: (id: string) => void;
+  onStartRenameTab: (doc: MarkdownDocument) => void;
+  onCopyDocPath: (doc: MarkdownDocument) => void;
+  onSaveDoc: (id: string) => void;
+  onRevealDoc: (filePath: string) => void;
+  onExportHtml: (doc: MarkdownDocument) => void;
+  onConvertWordToMarkdown: (doc: MarkdownDocument) => void;
+  onPrintPdf: (docId: string) => void;
+  onFormatMarkdown?: (doc: MarkdownDocument) => void;
+  onCopyRichText: (doc: MarkdownDocument) => void;
+  onCopyWeChatHtml?: (doc: MarkdownDocument) => void;
+  onOpenHistory?: (doc: MarkdownDocument) => void;
+  onCloseDoc: (id: string) => void;
+  onCloseOtherDocs: (keepId: string) => void;
+  onCloseRightDocs?: (fromId: string) => void;
+  onReopenClosedTab?: () => void;
+}
+
+const TabContextMenuHost = React.memo(
+  React.forwardRef<TabContextMenuHandle, TabContextMenuHostProps>(
+    (
+      {
+        documents,
+        isNativeDesktop,
+        canReopenClosedTab,
+        onTogglePinDoc,
+        onStartRenameTab,
+        onCopyDocPath,
+        onSaveDoc,
+        onRevealDoc,
+        onExportHtml,
+        onConvertWordToMarkdown,
+        onPrintPdf,
+        onFormatMarkdown,
+        onCopyRichText,
+        onCopyWeChatHtml,
+        onOpenHistory,
+        onCloseDoc,
+        onCloseOtherDocs,
+        onCloseRightDocs,
+        onReopenClosedTab,
+      },
+      ref
+    ) => {
+      const [menu, setMenu] = useState<TabContextMenuState | null>(null);
+
+      React.useImperativeHandle(
+        ref,
+        () => ({
+          open: (next) => setMenu(next),
+          close: () => setMenu(null),
+        }),
+        []
+      );
+
+      if (!menu) return null;
+      const contextDoc = documents.find((d) => d.id === menu.docId);
+      if (!contextDoc) return null;
+      const docKind = getDocumentKind(contextDoc);
+
+      return (
+        <DocContextMenu
+          target={{
+            docId: contextDoc.id,
+            title: contextDoc.title || '无标题',
+            filePath: contextDoc.filePath,
+            docKind,
+            isPinned: Boolean(contextDoc.isPinned),
+          }}
+          position={{ x: menu.x, y: menu.y }}
+          isNativeDesktop={isNativeDesktop}
+          canCloseOthers={documents.length > 1}
+          canCloseRight={
+            documents.findIndex((d) => d.id === contextDoc.id) < documents.length - 1
+          }
+          canReopenClosedTab={canReopenClosedTab}
+          onClose={() => setMenu(null)}
+          onTogglePin={() => onTogglePinDoc(contextDoc.id)}
+          onRename={() => onStartRenameTab(contextDoc)}
+          onCopyPath={() => onCopyDocPath(contextDoc)}
+          onSave={() => onSaveDoc(contextDoc.id)}
+          onReveal={
+            contextDoc.filePath ? () => onRevealDoc(contextDoc.filePath!) : undefined
+          }
+          onExportHtml={() => onExportHtml(contextDoc)}
+          onConvertToMarkdown={
+            docKind === 'docx'
+              ? () => onConvertWordToMarkdown(contextDoc)
+              : undefined
+          }
+          onPrintPdf={() => onPrintPdf(contextDoc.id)}
+          onFormatMarkdown={
+            onFormatMarkdown &&
+            isFormattableMarkdownDoc(contextDoc) &&
+            !contextDoc.readOnly
+              ? () => onFormatMarkdown(contextDoc)
+              : undefined
+          }
+          onCopyRichText={() => onCopyRichText(contextDoc)}
+          onCopyWeChatHtml={
+            onCopyWeChatHtml ? () => onCopyWeChatHtml(contextDoc) : undefined
+          }
+          onOpenHistory={
+            onOpenHistory ? () => onOpenHistory(contextDoc) : undefined
+          }
+          onCloseTab={() => onCloseDoc(contextDoc.id)}
+          onCloseOtherTabs={() => onCloseOtherDocs(contextDoc.id)}
+          onCloseRightTabs={
+            onCloseRightDocs ? () => onCloseRightDocs(contextDoc.id) : undefined
+          }
+          onReopenClosedTab={onReopenClosedTab}
+        />
+      );
+    }
+  )
+);
+TabContextMenuHost.displayName = 'TabContextMenuHost';
+
 export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
   documents,
   activeDocId,
@@ -152,12 +279,12 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
   const [isMaximized, setIsMaximized] = useState(false);
-  const [contextMenu, setContextMenu] = useState<TabContextMenuState | null>(null);
   const [logoMenuOpen, setLogoMenuOpen] = useState(false);
   const [wordMenuOpen, setWordMenuOpen] = useState(false);
   const [newFileMenuOpen, setNewFileMenuOpen] = useState(false);
   const [draggedTabId, setDraggedTabId] = useState<string | null>(null);
   const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
+  const tabContextMenuRef = useRef<TabContextMenuHandle>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const logoMenuRef = useRef<HTMLDivElement>(null);
   const wordMenuRef = useRef<HTMLDivElement>(null);
@@ -225,10 +352,6 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
     if (!isNativeDesktop) return;
     void toggleMaximizeNativeWindow().then(setIsMaximized);
   };
-
-  const contextDoc = contextMenu
-    ? documents.find((d) => d.id === contextMenu.docId) || null
-    : null;
 
   return (
     <>
@@ -701,6 +824,7 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                   key={doc.id}
                   role="tab"
                   aria-selected={isActive}
+                  data-tab-context-target="1"
                   draggable={!isEditing}
                   onDragStart={(e) => {
                     setDraggedTabId(doc.id);
@@ -751,7 +875,7 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                       e.clientY,
                       Math.max(8, window.innerHeight - menuHeight - 8)
                     );
-                    setContextMenu({
+                    tabContextMenuRef.current?.open({
                       docId: doc.id,
                       x: clampedX,
                       y: clampedY,
@@ -761,6 +885,11 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                     if (e.button === 1) {
                       e.preventDefault();
                       onCloseDoc(doc.id);
+                    } else if (e.button === 2) {
+                      // Prevent right-click mousedown from blurring the active editor
+                      // and triggering synchronous blur auto-save + full App re-renders.
+                      e.preventDefault();
+                      e.stopPropagation();
                     }
                   }}
                   className={`group flex items-center gap-1.5 h-8 pl-2.5 pr-1.5 rounded-lg border text-xs max-w-[190px] shrink-0 transition-colors cursor-pointer ${
@@ -1369,60 +1498,29 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
         </div>
       </header>
 
-      {/* Custom Tab Context Menu */}
-      {contextMenu && contextDoc && (
-        <DocContextMenu
-          target={{
-            docId: contextDoc.id,
-            title: contextDoc.title || '无标题',
-            filePath: contextDoc.filePath,
-            docKind: getDocumentKind(contextDoc),
-            isPinned: Boolean(contextDoc.isPinned),
-          }}
-          position={{ x: contextMenu.x, y: contextMenu.y }}
-          isNativeDesktop={isNativeDesktop}
-          canCloseOthers={documents.length > 1}
-          canCloseRight={
-            documents.findIndex((d) => d.id === contextDoc.id) < documents.length - 1
-          }
-          canReopenClosedTab={canReopenClosedTab}
-          onClose={() => setContextMenu(null)}
-          onTogglePin={() => onTogglePinDoc(contextDoc.id)}
-          onRename={() => startRenameTab(contextDoc)}
-          onCopyPath={() => onCopyDocPath(contextDoc)}
-          onSave={() => onSaveDoc(contextDoc.id)}
-          onReveal={
-            contextDoc.filePath ? () => onRevealDoc(contextDoc.filePath!) : undefined
-          }
-          onExportHtml={() => onExportHtml(contextDoc)}
-          onConvertToMarkdown={
-            getDocumentKind(contextDoc) === 'docx'
-              ? () => onConvertWordToMarkdown(contextDoc)
-              : undefined
-          }
-          onPrintPdf={() => onPrintPdf(contextDoc.id)}
-          onFormatMarkdown={
-            onFormatMarkdown &&
-            isFormattableMarkdownDoc(contextDoc) &&
-            !contextDoc.readOnly
-              ? () => onFormatMarkdown(contextDoc)
-              : undefined
-          }
-          onCopyRichText={() => onCopyRichText(contextDoc)}
-          onCopyWeChatHtml={
-            onCopyWeChatHtml ? () => onCopyWeChatHtml(contextDoc) : undefined
-          }
-          onOpenHistory={
-            onOpenHistory ? () => onOpenHistory(contextDoc) : undefined
-          }
-          onCloseTab={() => onCloseDoc(contextDoc.id)}
-          onCloseOtherTabs={() => onCloseOtherDocs(contextDoc.id)}
-          onCloseRightTabs={
-            onCloseRightDocs ? () => onCloseRightDocs(contextDoc.id) : undefined
-          }
-          onReopenClosedTab={onReopenClosedTab}
-        />
-      )}
+      {/* Isolated Tab Context Menu Host (opens/closes with zero TopHeader re-renders) */}
+      <TabContextMenuHost
+        ref={tabContextMenuRef}
+        documents={documents}
+        isNativeDesktop={isNativeDesktop}
+        canReopenClosedTab={canReopenClosedTab}
+        onTogglePinDoc={onTogglePinDoc}
+        onStartRenameTab={startRenameTab}
+        onCopyDocPath={onCopyDocPath}
+        onSaveDoc={onSaveDoc}
+        onRevealDoc={onRevealDoc}
+        onExportHtml={onExportHtml}
+        onConvertWordToMarkdown={onConvertWordToMarkdown}
+        onPrintPdf={onPrintPdf}
+        onFormatMarkdown={onFormatMarkdown}
+        onCopyRichText={onCopyRichText}
+        onCopyWeChatHtml={onCopyWeChatHtml}
+        onOpenHistory={onOpenHistory}
+        onCloseDoc={onCloseDoc}
+        onCloseOtherDocs={onCloseOtherDocs}
+        onCloseRightDocs={onCloseRightDocs}
+        onReopenClosedTab={onReopenClosedTab}
+      />
     </>
   );
 });

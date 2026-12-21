@@ -1,4 +1,14 @@
-import type { DocKind, MarkdownDocument, TextFileEncoding } from '../types/editor';
+import type {
+  DiskSearchScope,
+  DocKind,
+  MarkdownDocument,
+  TextFileEncoding,
+} from '../types/editor';
+import type {
+  DiskContentSearchHit,
+  DiskFileSearchHit,
+  DiskIndexStatus,
+} from './diskSearch';
 import {
   DEFAULT_WINDOWS_PREVIEW_STATUS,
   normalizeWindowsPreviewStatus,
@@ -2617,4 +2627,136 @@ export async function removePdfRuntime(): Promise<PdfRuntimeStatus | null> {
   const invoke = getTauriInvoke();
   if (!invoke) return null;
   return await invoke<PdfRuntimeStatus>('remove_pdf_runtime');
+}
+
+export async function startDiskIndexNative(params: {
+  scope: DiskSearchScope;
+  customDirs: string[];
+  includeAllFiles: boolean;
+}): Promise<DiskIndexStatus | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  try {
+    return await invoke<DiskIndexStatus>('start_disk_index', {
+      scope: params.scope,
+      customDirs: params.customDirs,
+      includeAllFiles: params.includeAllFiles,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function getDiskIndexStatusNative(): Promise<DiskIndexStatus | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  try {
+    return await invoke<DiskIndexStatus>('get_disk_index_status');
+  } catch {
+    return null;
+  }
+}
+
+export async function searchDiskIndexFilesNative(
+  query: string,
+  limit: number = 40
+): Promise<DiskFileSearchHit[]> {
+  const invoke = getTauriInvoke();
+  if (!invoke || !query.trim()) return [];
+  try {
+    const res = await invoke<DiskFileSearchHit[]>('search_disk_index_files', {
+      query,
+      limit,
+    });
+    return Array.isArray(res) ? res : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function searchDiskIndexContentNative(params: {
+  query: string;
+  caseSensitive?: boolean;
+  limit?: number;
+  extraRoots?: string[];
+}): Promise<DiskContentSearchHit[]> {
+  const invoke = getTauriInvoke();
+  if (!invoke || !params.query.trim()) return [];
+  try {
+    const res = await invoke<DiskContentSearchHit[]>('search_disk_index_content', {
+      query: params.query,
+      caseSensitive: Boolean(params.caseSensitive),
+      limit: params.limit ?? 80,
+      extraRoots: params.extraRoots ?? [],
+    });
+    return Array.isArray(res) ? res : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function pickDiskSearchDirectoryNative(
+  defaultDir?: string
+): Promise<string | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  try {
+    const selected = await invoke<string | null>('pick_image_directory', {
+      defaultDir: defaultDir || null,
+    });
+    return selected || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Opens any local disk file by absolute path (supports Markdown, .todo, Word, Excel/CSV,
+ * PDF, EPUB, APK/IPA, images, and structured text/config files).
+ */
+export async function openDiskFileByPathNative(
+  filePath: string
+): Promise<OpenedLocalFile | null> {
+  if (!filePath.trim()) return null;
+  const kind = detectDocKindFromName(filePath);
+  const baseName = filePath.split(/[\\/]/).pop() || filePath;
+  const stem = stripDocExtension(baseName);
+
+  if (
+    kind === 'docx' ||
+    kind === 'pdf' ||
+    kind === 'image' ||
+    kind === 'epub' ||
+    kind === 'app' ||
+    (kind === 'sheet' && /\.xlsx$/i.test(filePath))
+  ) {
+    const rawBytes = await readLocalBinaryFile(filePath);
+    if (!rawBytes) return null;
+    return decodeOpenedFileFromBytes(filePath, rawBytes, stem);
+  }
+
+  const text = await readLocalFileContent(filePath);
+  if (text === null) return null;
+  if (kind === 'sheet') {
+    const delimiter = /\.tsv$/i.test(filePath) ? '\t' : ',';
+    const rows = parseDelimitedRows(text, delimiter);
+    return {
+      path: filePath,
+      name: stem,
+      content: serializeWorkbookState({
+        format: delimiter === '\t' ? 'tsv' : 'csv',
+        activeSheetIndex: 0,
+        sheets: [{ id: 'sheet-1', name: stem || 'Sheet1', rows }],
+      }),
+      docKind: 'sheet',
+      encoding: 'UTF-8',
+    };
+  }
+  return {
+    path: filePath,
+    name: stem,
+    content: text,
+    docKind: kind === 'todo' ? 'todo' : 'markdown',
+    encoding: 'UTF-8',
+  };
 }

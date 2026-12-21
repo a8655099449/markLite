@@ -854,6 +854,98 @@ export function searchOpenDocumentClean(
     return { totalMatches: matches.length, hits };
   }
 
+  if (kind === 'todo') {
+    const hits: UnifiedDocSearchHit[] = [];
+    let totalMatches = 0;
+    try {
+      const parsed = JSON.parse(doc.content || '{}') as {
+        boardTitle?: string;
+        columns?: Array<{ id?: string; title?: string }>;
+        cards?: Array<{
+          title?: string;
+          description?: string;
+          columnId?: string;
+          tags?: string[];
+          subtasks?: Array<{ text?: string }>;
+        }>;
+      };
+      const colNames = new Map<string, string>();
+      if (Array.isArray(parsed.columns)) {
+        for (const col of parsed.columns) {
+          if (col?.id && col?.title) colNames.set(col.id, col.title);
+        }
+      }
+      const cards = Array.isArray(parsed.cards) ? parsed.cards : [];
+      cards.forEach((card, cardIdx) => {
+        const colLabel =
+          (card.columnId && colNames.get(card.columnId)) || `卡片 #${cardIdx + 1}`;
+        const fields: Array<{ label: string; text: string }> = [
+          { label: colLabel, text: String(card.title || '') },
+          { label: `${colLabel} · 描述`, text: String(card.description || '') },
+        ];
+        if (Array.isArray(card.tags) && card.tags.length > 0) {
+          fields.push({ label: `${colLabel} · 标签`, text: card.tags.join(' ') });
+        }
+        if (Array.isArray(card.subtasks)) {
+          card.subtasks.forEach((st) => {
+            if (st?.text) {
+              fields.push({ label: `${colLabel} · 子任务`, text: String(st.text) });
+            }
+          });
+        }
+        for (const field of fields) {
+          if (!field.text.trim()) continue;
+          const matches = findTextMatches(field.text, query, options);
+          if (matches.length === 0) continue;
+          totalMatches += matches.length;
+          for (const m of matches) {
+            if (hits.length >= maxHits) break;
+            const lineStart = field.text.lastIndexOf('\n', Math.max(0, m.start - 1)) + 1;
+            const nextNl = field.text.indexOf('\n', m.start);
+            const lineEnd = nextNl === -1 ? field.text.length : nextNl;
+            hits.push({
+              docId: doc.id,
+              docKind: kind,
+              filePath: doc.filePath,
+              docTitle: title,
+              line: cardIdx + 1,
+              start: m.start,
+              end: m.end,
+              lineText: field.text.slice(lineStart, lineEnd),
+              colStart: m.start - lineStart,
+              colEnd: Math.min(lineEnd - lineStart, m.end - lineStart),
+              locationLabel: field.label,
+            });
+          }
+        }
+      });
+      return { totalMatches, hits };
+    } catch {
+      // Fall back to raw JSON line search if malformed
+      const matches = findTextMatches(doc.content, query, options);
+      const rawHits: UnifiedDocSearchHit[] = matches.slice(0, maxHits).map((m) => {
+        const lineStart = doc.content.lastIndexOf('\n', Math.max(0, m.start - 1)) + 1;
+        const nextNl = doc.content.indexOf('\n', m.start);
+        const lineEnd = nextNl === -1 ? doc.content.length : nextNl;
+        const lineNum = doc.content.slice(0, lineStart).split('\n').length;
+        return {
+          docId: doc.id,
+          docKind: kind,
+          filePath: doc.filePath,
+          docTitle: title,
+          line: lineNum,
+          start: m.start,
+          end: m.end,
+          lineText: doc.content.slice(lineStart, lineEnd),
+          colStart: m.start - lineStart,
+          colEnd: Math.min(lineEnd - lineStart, m.end - lineStart),
+          locationLabel: `L${lineNum}`,
+        };
+      });
+      return { totalMatches: matches.length, hits: rawHits };
+    }
+  }
+
   // Image: search title / path metadata only
   const metaText = `${title} ${doc.filePath || ''}`.trim();
   const matches = findTextMatches(metaText, query, options);

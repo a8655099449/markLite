@@ -7,11 +7,13 @@ import {
   ExternalLink,
   FileArchive,
   GitBranch,
+  Plus,
   RefreshCw,
   RotateCcw,
   Search,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   X,
 } from './ThemedIcons';
 import {
@@ -32,12 +34,19 @@ import {
 import type { DesktopUpdateController } from '../hooks/useDesktopUpdate';
 import type {
   CanvasWidthMode,
+  DiskSearchScope,
   EditorSettings,
   SaveMode,
   ThemeCategory,
   ThemeConfig,
   ThemeId,
 } from '../types/editor';
+import {
+  formatMemoryBytes,
+  formatScanDuration,
+  getDiskScopeLabel,
+  type DiskIndexStatus,
+} from '../utils/diskSearch';
 import {
   getPdfRuntimeStatus,
   getWindowsPreviewHandlerStatus,
@@ -96,6 +105,10 @@ interface SettingsModalProps {
   onExportWorkspaceZip?: () => void;
   onWebDavPush?: () => Promise<string>;
   onWebDavPull?: () => Promise<string>;
+  diskIndexStatus?: DiskIndexStatus | null;
+  onRebuildDiskIndex?: () => void;
+  onAddDiskSearchCustomDir?: () => void;
+  onRemoveDiskSearchCustomDir?: (dir: string) => void;
   updateController: DesktopUpdateController;
 }
 
@@ -231,6 +244,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onExportWorkspaceZip,
   onWebDavPush,
   onWebDavPull,
+  diskIndexStatus = null,
+  onRebuildDiskIndex,
+  onAddDiskSearchCustomDir,
+  onRemoveDiskSearchCustomDir,
   updateController,
 }) => {
   const { updateResult, checking: checkingUpdate, installer, check } =
@@ -1183,6 +1200,196 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           />
                         </div>
                       )}
+                    </div>
+                  )}
+                </div>
+
+                {/* 全局搜索与全盘索引（类似 Everything） */}
+                <div className="border-t border-hairline/70 pt-4 space-y-3">
+                  <div className="flex items-start justify-between gap-4">
+                    <div>
+                      <h3 className="text-xs font-semibold text-ink">
+                        全局搜索与全盘索引（类似 Everything）
+                      </h3>
+                      <p className="text-[11px] text-ink-muted mt-0.5 leading-relaxed">
+                        程序启动后在后台建立低内存路径索引，Ctrl+P 与全局搜索不局限于当前打开文件夹，并同时检索文件名与文件内容
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="divide-y divide-hairline/70">
+                    <SettingToggleRow
+                      title="启动时后台建立磁盘文件索引"
+                      description="采用目录驻留表压缩存储，数万文件仅占极少内存，关闭后全局搜索仅检索已打开文稿与当前工作区"
+                      checked={settings.diskSearchEnabled ?? true}
+                      onChange={(checked) =>
+                        onUpdateSettings({ diskSearchEnabled: checked })
+                      }
+                    />
+                  </div>
+
+                  {(settings.diskSearchEnabled ?? true) && (
+                    <div className="space-y-3 pt-1">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium text-ink-secondary">
+                            索引扫描范围
+                          </span>
+                          <span className="text-[11px] text-ink-muted">
+                            {getDiskScopeLabel(settings.diskSearchScope || 'all-drives')}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(
+                            [
+                              { id: 'all-drives', label: '全磁盘', hint: '自动扫描固定盘符 / 主目录' },
+                              { id: 'user-home', label: '用户主目录', hint: '桌面 / 文档 / 项目目录' },
+                              { id: 'custom', label: '自定义目录', hint: '仅索引指定文件夹' },
+                            ] as ReadonlyArray<{
+                              id: DiskSearchScope;
+                              label: string;
+                              hint: string;
+                            }>
+                          ).map((opt) => {
+                            const active =
+                              (settings.diskSearchScope || 'all-drives') === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() =>
+                                  onUpdateSettings({ diskSearchScope: opt.id })
+                                }
+                                className={`px-2.5 py-2 rounded-lg border text-left transition-colors cursor-pointer ${
+                                  active
+                                    ? 'border-accent bg-accent/10 text-ink'
+                                    : 'border-hairline bg-canvas text-ink-secondary hover:bg-subtle'
+                                }`}
+                              >
+                                <div
+                                  className={`text-xs font-medium ${
+                                    active ? 'text-accent' : 'text-ink'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </div>
+                                <div className="text-[10px] text-ink-muted truncate mt-0.5">
+                                  {opt.hint}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {(settings.diskSearchScope || 'all-drives') === 'custom' && (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] text-ink-muted">
+                              自定义索引目录（{(settings.diskSearchCustomDirs || []).length} 个）
+                            </span>
+                            {onAddDiskSearchCustomDir && (
+                              <button
+                                type="button"
+                                onClick={onAddDiskSearchCustomDir}
+                                disabled={!isNative}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-[11px] text-ink disabled:opacity-45 cursor-pointer transition-colors"
+                              >
+                                <Plus className="w-3 h-3" aria-hidden="true" />
+                                <span>添加目录</span>
+                              </button>
+                            )}
+                          </div>
+                          {(settings.diskSearchCustomDirs || []).length === 0 ? (
+                            <p className="text-[11px] text-ink-muted py-1.5">
+                              尚未添加自定义目录，点击右上角「添加目录」指定检索路径。
+                            </p>
+                          ) : (
+                            <div className="space-y-1">
+                              {(settings.diskSearchCustomDirs || []).map((dir) => (
+                                <div
+                                  key={dir}
+                                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-hairline bg-canvas text-[11px]"
+                                >
+                                  <span
+                                    className="font-code text-ink-secondary truncate"
+                                    title={dir}
+                                  >
+                                    {dir}
+                                  </span>
+                                  {onRemoveDiskSearchCustomDir && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onRemoveDiskSearchCustomDir(dir)}
+                                      aria-label={`移除目录 ${dir}`}
+                                      className="p-1 rounded text-ink-muted hover:text-rose-500 hover:bg-subtle cursor-pointer shrink-0"
+                                    >
+                                      <Trash2 className="w-3 h-3" aria-hidden="true" />
+                                    </button>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      <SettingToggleRow
+                        title="索引全部文件类型"
+                        description="默认仅索引 Markdown、.todo、Word、表格、PDF、EPUB、代码与文本等常用文档（推荐，内存更低）；开启后将索引磁盘中所有文件类型"
+                        checked={Boolean(settings.diskSearchIncludeAllFiles)}
+                        onChange={(checked) =>
+                          onUpdateSettings({ diskSearchIncludeAllFiles: checked })
+                        }
+                      />
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-ink-muted">
+                        <div className="min-w-0 tabular-nums truncate">
+                          {!isNative ? (
+                            <span>
+                              当前为浏览器环境，全盘后台索引在桌面客户端自动生效；当前仍可检索已打开文稿与工作区文件名及内容
+                            </span>
+                          ) : diskIndexStatus?.state === 'scanning' ? (
+                            <span>
+                              正在后台建立索引 · 已收录{' '}
+                              {diskIndexStatus.indexedFiles.toLocaleString()} 个文件
+                            </span>
+                          ) : diskIndexStatus?.state === 'ready' ? (
+                            <span>
+                              已索引 {diskIndexStatus.indexedFiles.toLocaleString()} 文件 ·{' '}
+                              {diskIndexStatus.indexedDirs.toLocaleString()} 目录 · 约{' '}
+                              {formatMemoryBytes(diskIndexStatus.approxMemoryBytes)} · 耗时{' '}
+                              {formatScanDuration(diskIndexStatus.durationMs)}
+                            </span>
+                          ) : diskIndexStatus?.state === 'error' ? (
+                            <span className="text-rose-500">
+                              索引失败：{diskIndexStatus.error || '未知错误'}
+                            </span>
+                          ) : (
+                            <span>索引待命，将于启动后自动扫描</span>
+                          )}
+                        </div>
+                        {isNative && onRebuildDiskIndex && (
+                          <button
+                            type="button"
+                            disabled={diskIndexStatus?.state === 'scanning'}
+                            onClick={onRebuildDiskIndex}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-[11px] text-ink disabled:opacity-50 cursor-pointer shrink-0 transition-colors"
+                          >
+                            <RefreshCw
+                              className={`w-3 h-3 text-ink-muted ${
+                                diskIndexStatus?.state === 'scanning' ? 'animate-spin' : ''
+                              }`}
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {diskIndexStatus?.state === 'scanning'
+                                ? '扫描中...'
+                                : '重建索引'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )}
                 </div>

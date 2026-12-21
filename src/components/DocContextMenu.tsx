@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Copy,
   FileCode,
@@ -53,7 +54,7 @@ interface DocContextMenuProps {
   onReopenClosedTab?: () => void;
 }
 
-export const DocContextMenu: React.FC<DocContextMenuProps> = ({
+export const DocContextMenu: React.FC<DocContextMenuProps> = React.memo(({
   target,
   position,
   isNativeDesktop,
@@ -80,33 +81,47 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = ({
   onReopenClosedTab,
 }) => {
   const menuRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     const handlePointerDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        onClose();
+      const targetNode = e.target as HTMLElement | null;
+      if (menuRef.current && targetNode && menuRef.current.contains(targetNode)) {
+        return;
       }
+      // When right-clicking another tab directly, let its onContextMenu reposition
+      // the menu in-place without an unnecessary close+remount cycle.
+      if (e.button === 2 && targetNode?.closest?.('[data-tab-context-target="1"]')) {
+        return;
+      }
+      onCloseRef.current();
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onClose();
+        onCloseRef.current();
       }
     };
-    window.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('mousedown', handlePointerDown, { capture: true });
     window.addEventListener('keydown', handleKeyDown);
     return () => {
-      window.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('mousedown', handlePointerDown, { capture: true });
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [onClose]);
+  }, []);
 
-  return (
+  const menuContent = (
     <div
       ref={menuRef}
       role="menu"
       aria-label="文档操作菜单"
+      onMouseDown={(e) => e.stopPropagation()}
       onContextMenu={(e) => e.preventDefault()}
-      style={{ left: position.x, top: position.y }}
+      style={{
+        left: position.x,
+        top: position.y,
+        contain: 'layout style',
+      }}
       className="fixed z-50 w-48 rounded-xl border border-hairline bg-surface p-1 shadow-lg text-xs text-ink select-none"
     >
       <button
@@ -389,4 +404,8 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = ({
       )}
     </div>
   );
-};
+
+  if (typeof document === 'undefined') return menuContent;
+  return createPortal(menuContent, document.body);
+});
+DocContextMenu.displayName = 'DocContextMenu';

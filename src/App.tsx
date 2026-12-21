@@ -104,7 +104,16 @@ import {
   saveImageBytesForDoc,
   savePdfBytesForDoc,
 } from './utils/docBinaryStore';
-import { clearDocumentSearchTextCache } from './utils/multiFormatUtils';
+import {
+  clearDocumentSearchTextCache,
+  type UnifiedDocSearchHit,
+} from './utils/multiFormatUtils';
+import {
+  DEFAULT_DISK_INDEX_STATUS,
+  normalizeDiskSearchConfig,
+  normalizePathForDedup,
+  type DiskIndexStatus,
+} from './utils/diskSearch';
 import {
   detectDocKindFromName,
   getDocumentKind,
@@ -157,6 +166,7 @@ import {
   createWorkspaceSubfolder,
   decodeOpenedFileFromBytes,
   exportHtmlDocumentToLocal,
+  getDiskIndexStatusNative,
   getWorkspaceDirFingerprint,
   hasBoundBrowserWorkspaceRoot,
   hasBoundLocalTarget,
@@ -168,11 +178,13 @@ import {
   isVirtualWorkspaceRoot,
   listSiblingImagePathsNative,
   moveLocalWorkspaceFile,
+  openDiskFileByPathNative,
   openLocalMarkdownViaPicker,
   openWorkspaceFileHandle,
   persistImageForDocument,
   pickCustomImageDirectory,
   pickDefaultDocDirectory,
+  pickDiskSearchDirectoryNative,
   setCloseToTrayNative,
   pickWorkspaceMarkdownFolder,
   readBrowserWorkspaceRelativeImage,
@@ -186,6 +198,7 @@ import {
   saveBinaryDocumentToLocal,
   saveDocxDocumentToLocal,
   saveMarkdownDocumentToLocal,
+  startDiskIndexNative,
   subscribeOpenFilesEvent,
   takePendingOpenFiles,
   trashLocalWorkspaceFile,
@@ -320,6 +333,10 @@ function getDefaultSettings(): EditorSettings {
     webdavUsername: '',
     webdavPassword: '',
     webdavRemoteDir: 'MarkLite',
+    diskSearchEnabled: true,
+    diskSearchScope: 'all-drives',
+    diskSearchCustomDirs: [],
+    diskSearchIncludeAllFiles: false,
   };
 }
 
@@ -444,6 +461,15 @@ function loadInitialSettings(): EditorSettings {
           typeof parsed.webdavRemoteDir === 'string'
             ? parsed.webdavRemoteDir
             : defaults.webdavRemoteDir,
+        ...(() => {
+          const normalized = normalizeDiskSearchConfig(parsed);
+          return {
+            diskSearchEnabled: normalized.enabled,
+            diskSearchScope: normalized.scope,
+            diskSearchCustomDirs: normalized.customDirs,
+            diskSearchIncludeAllFiles: normalized.includeAllFiles,
+          };
+        })(),
       };
     }
   } catch {
@@ -587,6 +613,10 @@ export default function App() {
     open: boolean;
     mode: 'files' | 'commands';
   }>({ open: false, mode: 'files' });
+  const [diskIndexStatus, setDiskIndexStatus] = useState<DiskIndexStatus>(
+    DEFAULT_DISK_INDEX_STATUS
+  );
+  const [diskIndexRebuildSeq, setDiskIndexRebuildSeq] = useState<number>(0);
   const [historyDocId, setHistoryDocId] = useState<string | null>(null);
   const [zenMode, setZenMode] = useState<boolean>(false);
   const [activeOutlineLine, setActiveOutlineLine] = useState<number>(1);
@@ -1038,6 +1068,94 @@ export default function App() {
     setSettings((prev) => ({ ...prev, defaultDocDir: '' }));
     showToast('已取消默认新文稿目录，新建文稿将先暂存草稿');
   }, [showToast]);
+
+  // Everything-style low-memory background disk index (desktop only, starts after gentle 600ms idle)
+  const diskCustomDirsKey = (settings.diskSearchCustomDirs || []).join('\n');
+  useEffect(() => {
+    if (!isTauriNativeClient()) return;
+    const enabled = settings.diskSearchEnabled ?? true;
+    if (!enabled) {
+      setDiskIndexStatus(DEFAULT_DISK_INDEX_STATUS);
+      return;
+    }
+    let cancelled = false;
+    let pollTimer: number | null = null;
+    const scope = settings.diskSearchScope || 'all-drives';
+    const customDirs = settings.diskSearchCustomDirs || [];
+    const includeAllFiles = Boolean(settings.diskSearchIncludeAllFiles);
+
+    const startTimer = window.setTimeout(() => {
+      void startDiskIndexNative({
+        scope,
+        customDirs,
+        includeAllFiles,
+      }).then((initialStatus) => {
+        if (cancelled) return;
+        if (initialStatus) {
+          setDiskIndexStatus(initialStatus);
+        }
+        const poll = () => {
+          if (cancelled) return;
+          void getDiskIndexStatusNative().then((next) => {
+            if (cancelled || !next) return;
+            setDiskIndexStatus(next);
+            if (next.state === 'scanning') {
+              pollTimer = window.setTimeout(poll, 450);
+            }
+          });
+        };
+        pollTimer = window.setTimeout(poll, 350);
+      });
+    }, diskIndexRebuildSeq === 0 ? 600 : 40);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(startTimer);
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
+    };
+  }, [
+    diskCustomDirsKey,
+    diskIndexRebuildSeq,
+    settings.diskSearchEnabled,
+    settings.diskSearchIncludeAllFiles,
+    settings.diskSearchScope,
+  ]);
+
+  const handleRebuildDiskIndex = useCallback(() => {
+    setDiskIndexRebuildSeq((n) => n + 1);
+  }, []);
+
+  const handleAddDiskSearchCustomDir = useCallback(async () => {
+    const selected = await pickDiskSearchDirectoryNative();
+    if (!selected) return;
+    setSettings((prev) => {
+      const existing = prev.diskSearchCustomDirs || [];
+      const norm = normalizePathForDedup(selected);
+      if (existing.some((d) => normalizePathForDedup(d) === norm)) {
+        return prev;
+      }
+      return {
+        ...prev,
+        diskSearchCustomDirs: [...existing, selected],
+      };
+    });
+    showToast(`已添加索引目录：${selected}`);
+  }, [showToast]);
+
+  const handleRemoveDiskSearchCustomDir = useCallback((dir: string) => {
+    const norm = normalizePathForDedup(dir);
+    setSettings((prev) => ({
+      ...prev,
+      diskSearchCustomDirs: (prev.diskSearchCustomDirs || []).filter(
+        (d) => normalizePathForDedup(d) !== norm
+      ),
+    }));
+  }, []);
+
+  const handleOpenDiskSearchSettings = useCallback(() => {
+    setSettingsInitialCategory('storage');
+    setSettingsOpen(true);
+  }, []);
 
   const updateController = useDesktopUpdate({
     githubRepo: settings.githubRepo,
@@ -6145,6 +6263,12 @@ export default function App() {
             }}
             onWebDavPush={handleWebDavPush}
             onWebDavPull={handleWebDavPull}
+            diskIndexStatus={diskIndexStatus}
+            onRebuildDiskIndex={handleRebuildDiskIndex}
+            onAddDiskSearchCustomDir={() => {
+              void handleAddDiskSearchCustomDir();
+            }}
+            onRemoveDiskSearchCustomDir={handleRemoveDiskSearchCustomDir}
             updateController={updateController}
           />
         </Suspense>
@@ -6156,7 +6280,7 @@ export default function App() {
         onClose={() => setShortcutsOpen(false)}
       />
 
-      {/* Cross-Document & Disk Workspace Global Search Palette (Lazy-loaded) */}
+      {/* Cross-Document & Full-Disk Global Search Palette (Lazy-loaded) */}
       {globalSearchOpen && (
         <Suspense fallback={null}>
           <GlobalSearchModal
@@ -6164,7 +6288,11 @@ export default function App() {
             initialQuery={globalSearchSeedQuery}
             documents={documents}
             activeDocId={activeDoc.id}
+            workspaceFolders={workspaceFolders}
             workspaceRootPaths={workspaceRootPaths}
+            diskSearchEnabled={settings.diskSearchEnabled ?? true}
+            diskIndexStatus={diskIndexStatus}
+            onOpenDiskSearchSettings={handleOpenDiskSearchSettings}
             onClose={() => {
               setGlobalSearchOpen(false);
               setGlobalSearchSeedQuery(undefined);
@@ -6174,23 +6302,44 @@ export default function App() {
               setGlobalSearchOpen(false);
               setGlobalSearchSeedQuery(undefined);
               if (hit.source === 'disk' && hit.filePath) {
-                void readLocalFileContent(hit.filePath).then((content) => {
-                  if (content === null) {
-                    showToast(`无法读取文件：${hit.filePath}`);
+                const targetPath = hit.filePath;
+                const existing = documents.find(
+                  (d) =>
+                    d.filePath &&
+                    normalizePathForDedup(d.filePath) ===
+                      normalizePathForDedup(targetPath)
+                );
+                if (existing) {
+                  if (existing.id !== activeDoc.id) {
+                    void handleAutoSaveDoc(activeDoc.id);
+                    setActiveDocId(existing.id);
+                  }
+                  if (!hit.isFilenameMatch && hit.line > 0) {
+                    window.setTimeout(() => {
+                      if (mode === 'preview') {
+                        directPreviewRef.current?.scrollToLineSilent(hit.line);
+                      } else {
+                        sourceEditorRef.current?.jumpToLine(hit.line);
+                      }
+                    }, 60);
+                  }
+                  return;
+                }
+                void openDiskFileByPathNative(targetPath).then((opened) => {
+                  if (!opened) {
+                    showToast(`无法读取文件：${targetPath}`);
                     return;
                   }
-                  openDocumentPayload({
-                    path: hit.filePath,
-                    name: hit.docTitle,
-                    content,
-                  });
-                  window.setTimeout(() => {
-                    if (mode === 'preview') {
-                      directPreviewRef.current?.scrollToLineSilent(hit.line);
-                    } else {
-                      sourceEditorRef.current?.jumpToLine(hit.line);
-                    }
-                  }, 60);
+                  openDocumentPayload(opened);
+                  if (!hit.isFilenameMatch && hit.line > 0) {
+                    window.setTimeout(() => {
+                      if (mode === 'preview') {
+                        directPreviewRef.current?.scrollToLineSilent(hit.line);
+                      } else {
+                        sourceEditorRef.current?.jumpToLine(hit.line);
+                      }
+                    }, 80);
+                  }
                 });
                 return;
               }
@@ -6199,6 +6348,9 @@ export default function App() {
               if (switchedDoc) {
                 void handleAutoSaveDoc(activeDoc.id);
                 setActiveDocId(targetDocId);
+              }
+              if (hit.isFilenameMatch) {
+                return;
               }
               window.setTimeout(
                 () => {
@@ -6225,6 +6377,8 @@ export default function App() {
                     epubViewerRef.current?.jumpToChapter(hit.chapterIndex);
                   } else if (hit.docKind === 'docx') {
                     wordEditorRef.current?.focus();
+                  } else if (hit.docKind === 'todo') {
+                    // TodoBoardViewer displays all cards directly
                   } else if (mode === 'preview') {
                     directPreviewRef.current?.scrollToLineSilent(hit.line);
                   } else {
@@ -6238,23 +6392,110 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* Quick Open File & Command Palette (Ctrl+P / Ctrl+Shift+P) */}
+      {/* Quick Open File, Content Search & Command Palette (Ctrl+P / Ctrl+Shift+P) */}
       <CommandPaletteModal
         open={paletteState.open}
         initialMode={paletteState.mode}
         documents={documents}
         activeDocId={activeDoc.id}
         workspaceFolders={workspaceFolders}
+        workspaceRootPaths={workspaceRootPaths}
+        diskSearchEnabled={settings.diskSearchEnabled ?? true}
+        diskIndexStatus={diskIndexStatus}
         commands={paletteCommands}
         onClose={() => setPaletteState((p) => ({ ...p, open: false }))}
+        onOpenDiskSearchSettings={handleOpenDiskSearchSettings}
         onSelectDoc={(id) => {
           if (id !== activeDoc.id) {
             void handleAutoSaveDoc(activeDoc.id);
             setActiveDocId(id);
           }
         }}
+        onSelectDocAtMatch={(hit: UnifiedDocSearchHit) => {
+          const targetDocId = hit.docId || activeDoc.id;
+          const switchedDoc = targetDocId !== activeDoc.id;
+          if (switchedDoc) {
+            void handleAutoSaveDoc(activeDoc.id);
+            setActiveDocId(targetDocId);
+          }
+          window.setTimeout(
+            () => {
+              if (
+                hit.docKind === 'sheet' &&
+                typeof hit.sheetIndex === 'number' &&
+                typeof hit.sheetRow === 'number' &&
+                typeof hit.sheetCol === 'number'
+              ) {
+                spreadsheetViewerRef.current?.jumpToCell(
+                  hit.sheetIndex,
+                  hit.sheetRow,
+                  hit.sheetCol
+                );
+              } else if (
+                hit.docKind === 'pdf' &&
+                typeof hit.pageNumber === 'number'
+              ) {
+                pdfViewerRef.current?.jumpToPage(hit.pageNumber);
+              } else if (
+                hit.docKind === 'epub' &&
+                typeof hit.chapterIndex === 'number'
+              ) {
+                epubViewerRef.current?.jumpToChapter(hit.chapterIndex);
+              } else if (hit.docKind === 'docx') {
+                wordEditorRef.current?.focus();
+              } else if (hit.docKind === 'todo') {
+                // TodoBoardViewer displays all cards directly
+              } else if (mode === 'preview') {
+                directPreviewRef.current?.scrollToLineSilent(hit.line);
+              } else {
+                sourceEditorRef.current?.selectRange(hit.start, hit.end, true);
+              }
+            },
+            switchedDoc ? 90 : 0
+          );
+        }}
         onOpenWorkspaceEntry={(entry) => {
           void handleOpenWorkspaceEntry(entry);
+        }}
+        onOpenDiskFile={(filePath: string, jumpToLine?: number) => {
+          const existing = documents.find(
+            (d) =>
+              d.filePath &&
+              normalizePathForDedup(d.filePath) ===
+                normalizePathForDedup(filePath)
+          );
+          if (existing) {
+            if (existing.id !== activeDoc.id) {
+              void handleAutoSaveDoc(activeDoc.id);
+              setActiveDocId(existing.id);
+            }
+            if (jumpToLine && jumpToLine > 0) {
+              window.setTimeout(() => {
+                if (mode === 'preview') {
+                  directPreviewRef.current?.scrollToLineSilent(jumpToLine);
+                } else {
+                  sourceEditorRef.current?.jumpToLine(jumpToLine);
+                }
+              }, 60);
+            }
+            return;
+          }
+          void openDiskFileByPathNative(filePath).then((opened) => {
+            if (!opened) {
+              showToast(`无法读取文件：${filePath}`);
+              return;
+            }
+            openDocumentPayload(opened);
+            if (jumpToLine && jumpToLine > 0) {
+              window.setTimeout(() => {
+                if (mode === 'preview') {
+                  directPreviewRef.current?.scrollToLineSilent(jumpToLine);
+                } else {
+                  sourceEditorRef.current?.jumpToLine(jumpToLine);
+                }
+              }, 80);
+            }
+          });
         }}
       />
 

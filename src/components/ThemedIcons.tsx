@@ -140,8 +140,9 @@ function wrapLucideIcon(
   opts?: { coreName?: StyleIconName; isFolder?: boolean }
 ): React.FC<ThemedIconProps> {
   let cachedNodes: LucideIconNode | null | undefined;
+  const specCache = new Map<string, ReturnType<typeof buildStyleIconSpec> | null>();
 
-  const Wrapped: React.FC<ThemedIconProps> = ({
+  const Wrapped: React.FC<ThemedIconProps> = React.memo(({
     size,
     className,
     active = false,
@@ -159,22 +160,30 @@ function wrapLucideIcon(
     );
     const resolvedThemeId = themeId ?? activeThemeId;
 
-    if (cachedNodes === undefined) {
-      cachedNodes = extractLucideIconNode(RawIcon);
-    }
-
     const spec = useMemo(() => {
-      if (opts?.coreName) {
-        return buildStyleIconSpec(opts.coreName, resolvedThemeId, active);
+      const cacheKey = `${resolvedThemeId}|${active ? 1 : 0}`;
+      if (specCache.has(cacheKey)) {
+        return specCache.get(cacheKey) ?? null;
       }
-      if (!cachedNodes) return null;
-      return adaptLucideNodesToSpec(
-        cachedNodes,
-        resolvedThemeId,
-        toneKey,
-        active,
-        opts?.isFolder ?? false
-      );
+      if (cachedNodes === undefined) {
+        cachedNodes = extractLucideIconNode(RawIcon);
+      }
+      const computed = opts?.coreName
+        ? buildStyleIconSpec(opts.coreName, resolvedThemeId, active)
+        : cachedNodes
+          ? adaptLucideNodesToSpec(
+              cachedNodes,
+              resolvedThemeId,
+              toneKey,
+              active,
+              opts?.isFolder ?? false
+            )
+          : null;
+      if (specCache.size > 24) {
+        specCache.clear();
+      }
+      specCache.set(cacheKey, computed);
+      return computed;
     }, [resolvedThemeId, active]);
 
     if (!spec) {
@@ -202,7 +211,7 @@ function wrapLucideIcon(
         })}
       </svg>
     );
-  };
+  });
 
   Wrapped.displayName = `Themed(${RawIcon.displayName || 'Icon'})`;
   return Wrapped;
