@@ -1,3 +1,4 @@
+import { isEnglishLanguage } from '../i18n';
 import type { MarkdownDocument } from '../types/editor';
 import { getDocumentKind, isStructuredTextFileName } from './docType';
 
@@ -882,23 +883,37 @@ export function formatMarkdownDocument(
 
   const summary = changed
     ? summarizeFormatStats(stats)
-    : '当前文档格式已很规整，无需调整';
+    : isEnglishLanguage()
+      ? 'Document is already well-formatted'
+      : '当前文档格式已很规整，无需调整';
 
   return { formatted, changed, stats, summary };
 }
 
 /**
- * Generates a concise Chinese summary string of what changed during formatting.
+ * Generates a concise bilingual summary string of what changed during formatting.
  */
 export function summarizeFormatStats(stats: MarkdownFormatStats): string {
+  const en = isEnglishLanguage();
   const parts: string[] = [];
-  if (stats.headingsFixed > 0) parts.push(`规范 ${stats.headingsFixed} 处标题`);
-  if (stats.tablesAligned > 0) parts.push(`对齐 ${stats.tablesAligned} 个表格`);
-  if (stats.listsFixed > 0) parts.push(`整理 ${stats.listsFixed} 项列表`);
-  if (stats.quotesFixed > 0) parts.push(`规范 ${stats.quotesFixed} 处引用`);
-  if (stats.rulesNormalized > 0) parts.push(`统一 ${stats.rulesNormalized} 条分割线`);
-  if (stats.panguSpacesAdded > 0) parts.push(`补全 ${stats.panguSpacesAdded} 处中英文空格`);
-  if (stats.blankLinesCollapsed > 0) parts.push(`调整 ${stats.blankLinesCollapsed} 处空行`);
-  if (parts.length === 0) return '已整理文档格式与换行';
-  return `已整理：${parts.slice(0, 3).join('、')}`;
+  if (stats.headingsFixed > 0)
+    parts.push(en ? `${stats.headingsFixed} headings` : `规范 ${stats.headingsFixed} 处标题`);
+  if (stats.tablesAligned > 0)
+    parts.push(en ? `${stats.tablesAligned} tables` : `对齐 ${stats.tablesAligned} 个表格`);
+  if (stats.listsFixed > 0)
+    parts.push(en ? `${stats.listsFixed} list items` : `整理 ${stats.listsFixed} 项列表`);
+  if (stats.quotesFixed > 0)
+    parts.push(en ? `${stats.quotesFixed} quotes` : `规范 ${stats.quotesFixed} 处引用`);
+  if (stats.rulesNormalized > 0)
+    parts.push(en ? `${stats.rulesNormalized} rules` : `统一 ${stats.rulesNormalized} 条分割线`);
+  if (stats.panguSpacesAdded > 0)
+    parts.push(en ? `${stats.panguSpacesAdded} CJK spaces` : `补全 ${stats.panguSpacesAdded} 处中英文空格`);
+  if (stats.blankLinesCollapsed > 0)
+    parts.push(en ? `${stats.blankLinesCollapsed} blank lines` : `调整 ${stats.blankLinesCollapsed} 处空行`);
+  if (parts.length === 0) {
+    return en ? 'Formatted document spacing & line breaks' : '已整理文档格式与换行';
+  }
+  return en
+    ? `Formatted: ${parts.slice(0, 3).join(', ')}`
+    : `已整理：${parts.slice(0, 3).join('、')}`;
 }

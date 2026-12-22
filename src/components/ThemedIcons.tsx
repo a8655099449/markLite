@@ -39,6 +39,7 @@ import {
   FlipHorizontal2 as RawFlipHorizontal2,
   FolderOpen as RawFolderOpen,
   GitBranch as RawGitBranch,
+  Globe as RawGlobe,
   Heading1 as RawHeading1,
   Heading2 as RawHeading2,
   Heading3 as RawHeading3,
@@ -260,6 +261,7 @@ export const FolderOpen = wrapLucideIcon(RawFolderOpen, 'amber', {
   isFolder: true,
 });
 export const GitBranch = wrapLucideIcon(RawGitBranch, 'violet');
+export const Globe = wrapLucideIcon(RawGlobe, 'sky');
 export const Heading1 = wrapLucideIcon(RawHeading1, 'indigo');
 export const Heading2 = wrapLucideIcon(RawHeading2, 'indigo');
 export const Heading3 = wrapLucideIcon(RawHeading3, 'indigo');

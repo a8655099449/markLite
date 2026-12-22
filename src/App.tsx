@@ -17,6 +17,12 @@ import {
   CommandPaletteModal,
   type PaletteCommandItem,
 } from './components/CommandPaletteModal';
+import {
+  I18nProvider,
+  localizeThemeMeta,
+  normalizeAppLanguage,
+  setCurrentLanguage,
+} from './i18n';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import {
   DirectPreview,
@@ -179,6 +185,7 @@ import {
   isTauriNativeClient,
   isVirtualWorkspaceRoot,
   listSiblingImagePathsNative,
+  listenTauriEvent,
   moveLocalWorkspaceFile,
   openDiskFileByPathNative,
   openLocalMarkdownViaPicker,
@@ -207,6 +214,10 @@ import {
   type OpenedLocalFile,
   type WorkspaceTreeEntry,
 } from './utils/localFileBridge';
+import {
+  recordClipboardImage,
+  recordClipboardText,
+} from './utils/clipboardHistoryStore';
 import { uploadImageToHost } from './utils/imageHost';
 import { recordDocumentSnapshot } from './utils/localHistory';
 import {
@@ -221,6 +232,8 @@ import { parseCrossFormatWikiLink } from './utils/crossFormatLink';
 import { convertClipboardHtmlToMarkdown } from './utils/richPasteToMarkdown';
 import {
   createInitialTodoBoard,
+  createTodoOutlineItem,
+  isBlankPlaceholderBoard,
   parseTodoJson,
   serializeTodoBoard,
   todoBoardToMarkdown,
@@ -228,8 +241,21 @@ import {
 import {
   buildInitialContentForFileType,
   getCreatableFileTypeOption,
+  getOptionDefaultStem,
+  resolveDefaultCreatableTypeForFolder,
   type CreatableFileTypeId,
 } from './utils/newFileTemplates';
+import {
+  collectSiblingNamesInTree,
+  extractSidebarDragPayload,
+  findWorkspaceEntryInFolders,
+  hasSidebarOpenDrag,
+  resolveSmartNewFileTarget,
+  resolveViewportDropZone,
+  setActiveSidebarDragPayload,
+  type SidebarDragOpenPayload,
+  type ViewportDropZone,
+} from './utils/workspaceDragDrop';
 import { isWebCompatibilityMode, safeLocalStorage } from './utils/safeStorage';
 import { exportWeChatHtml } from './utils/wechatExport';
 import { extractPdfContent, setPdfRuntimeRepoHint } from './utils/pdfReader';
@@ -373,6 +399,7 @@ function loadInitialWorkspaceFolders(): WorkspaceFolderState[] {
 function getDefaultSettings(): EditorSettings {
   const carrier = detectRuntimeCarrier();
   return {
+    language: 'zh-CN',
     proseFont: 'auto',
     canvasWidth: 'standard',
     showWordCount: true,
@@ -415,6 +442,7 @@ function loadInitialSettings(): EditorSettings {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<EditorSettings>;
       return {
+        language: normalizeAppLanguage(parsed.language),
         proseFont:
           typeof parsed.proseFont === 'string' &&
           VALID_PROSE_FONT_MODES.has(parsed.proseFont)
@@ -566,9 +594,15 @@ function loadInitialDocuments(): MarkdownDocument[] {
   return INITIAL_DOCUMENTS;
 }
 
-function createBlankDocument(existingDocs: MarkdownDocument[]): MarkdownDocument {
-  const untitledCount = existingDocs.filter((d) => d.title.startsWith('新文稿')).length;
-  const title = untitledCount === 0 ? '新文稿' : `新文稿 ${untitledCount + 1}`;
+function createBlankDocument(
+  existingDocs: MarkdownDocument[],
+  isEn = false
+): MarkdownDocument {
+  const baseStem = isEn ? 'New Note' : '新文稿';
+  const untitledCount = existingDocs.filter(
+    (d) => d.title.startsWith('新文稿') || d.title.startsWith('New Note')
+  ).length;
+  const title = untitledCount === 0 ? baseStem : `${baseStem} ${untitledCount + 1}`;
   return {
     id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     title,
@@ -592,6 +626,16 @@ export default function App() {
     }
     return 'split';
   });
+
+  const [todoViewMode, setTodoViewMode] = useState<'outline' | 'board'>(() => {
+    const saved = safeLocalStorage.getItem('marklite:todo-view-mode');
+    return saved === 'board' ? 'board' : 'outline';
+  });
+
+  const handleTodoViewModeChange = useCallback((nextTodoMode: 'outline' | 'board') => {
+    setTodoViewMode(nextTodoMode);
+    safeLocalStorage.setItem('marklite:todo-view-mode', nextTodoMode);
+  }, []);
 
   const [theme, setTheme] = useState<ThemeId>(() => {
     ensureThemeStylesheet();
@@ -641,6 +685,10 @@ export default function App() {
   } | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
   const [settings, setSettings] = useState<EditorSettings>(loadInitialSettings);
+  const appLang = normalizeAppLanguage(settings.language);
+  const isEn = appLang === 'en-US';
+  setCurrentLanguage(appLang);
+  const tr = useCallback((zh: string, en: string) => (isEn ? en : zh), [isEn]);
   const [recentFiles, setRecentFiles] = useState<RecentFileEntry[]>(loadInitialRecentFiles);
   const [workspaceFolders, setWorkspaceFolders] = useState<WorkspaceFolderState[]>(
     () => (isTauriNativeClient() ? loadInitialWorkspaceFolders() : [])
@@ -665,6 +713,14 @@ export default function App() {
   const [isDraggingSplit, setIsDraggingSplit] = useState<boolean>(false);
   const [imageAssets, setImageAssets] = useState<Record<string, string>>({});
   const [isDraggingOver, setIsDraggingOver] = useState<boolean>(false);
+  const [viewportDropZone, setViewportDropZone] = useState<ViewportDropZone | null>(
+    null
+  );
+  const [revealFolderTarget, setRevealFolderTarget] = useState<{
+    nonce: number;
+    folderId: string;
+    relativeSubDir?: string;
+  } | null>(null);
   const isInternalDragRef = useRef<boolean>(false);
   const externalDragDepthRef = useRef<number>(0);
   const [pendingCloseDocId, setPendingCloseDocId] = useState<string | null>(null);
@@ -684,7 +740,7 @@ export default function App() {
   );
   const [paletteState, setPaletteState] = useState<{
     open: boolean;
-    mode: 'files' | 'commands';
+    mode: 'files' | 'commands' | 'toolkit' | 'clipboard';
   }>({ open: false, mode: 'files' });
   const [diskIndexStatus, setDiskIndexStatus] = useState<DiskIndexStatus>(
     DEFAULT_DISK_INDEX_STATUS
@@ -1828,109 +1884,102 @@ export default function App() {
     [activeDoc.id, mode, persistImagesForActiveDoc]
   );
 
-  const handleCreateDoc = useCallback(() => {
-    setDocuments((prev) => {
-      const newDoc = createBlankDocument(prev);
-      setActiveDocId(newDoc.id);
-      return [...prev, newDoc];
-    });
-  }, []);
-
-  const handleCreateWordDoc = useCallback(() => {
-    setDocuments((prev) => {
-      const wordCount = prev.filter((d) => getDocumentKind(d) === 'docx').length;
-      const title = wordCount === 0 ? '新 Word 文档' : `新 Word 文档 ${wordCount + 1}`;
-      const newDoc: MarkdownDocument = {
-        id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        title,
-        docKind: 'docx',
-        content: createBlankDocxHtml(title),
-        updatedAt: Date.now(),
-        isDirty: false,
-      };
-      setActiveDocId(newDoc.id);
-      return [...prev, newDoc];
-    });
-  }, []);
-
-  const handleCreateSheetDoc = useCallback(() => {
-    setDocuments((prev) => {
-      const sheetCount = prev.filter((d) => getDocumentKind(d) === 'sheet').length;
-      const title = sheetCount === 0 ? '新数据表格' : `新数据表格 ${sheetCount + 1}`;
-      const newDoc: MarkdownDocument = {
-        id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        title,
-        docKind: 'sheet',
-        content: serializeWorkbookState(createBlankWorkbook('Sheet1')),
-        updatedAt: Date.now(),
-        isDirty: false,
-      };
-      setActiveDocId(newDoc.id);
-      return [...prev, newDoc];
-    });
-  }, []);
-
-  const handleCreateTodoDoc = useCallback(() => {
-    setDocuments((prev) => {
-      const todoCount = prev.filter((d) => getDocumentKind(d) === 'todo').length;
-      const title = todoCount === 0 ? '待办清单' : `待办清单 ${todoCount + 1}`;
-      const newDoc: MarkdownDocument = {
-        id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        title,
-        docKind: 'todo',
-        content: serializeTodoBoard(createInitialTodoBoard(title)),
-        updatedAt: Date.now(),
-        isDirty: false,
-      };
-      setActiveDocId(newDoc.id);
-      return [...prev, newDoc];
-    });
-    setMode('preview');
-  }, []);
-
-  const handleCreateDocByType = useCallback(
+  const createDraftDocumentByType = useCallback(
     (typeId: CreatableFileTypeId) => {
+      let createdTitle = isEn ? 'New Note' : '新文稿';
       if (typeId === 'md') {
-        handleCreateDoc();
-        return;
+        setDocuments((prev) => {
+          const newDoc = createBlankDocument(prev, isEn);
+          createdTitle = newDoc.title;
+          setActiveDocId(newDoc.id);
+          return [...prev, newDoc];
+        });
+      } else if (typeId === 'docx') {
+        setDocuments((prev) => {
+          const wordCount = prev.filter((d) => getDocumentKind(d) === 'docx').length;
+          const base = isEn ? 'New Document' : '新 Word 文档';
+          const title = wordCount === 0 ? base : `${base} ${wordCount + 1}`;
+          createdTitle = title;
+          const newDoc: MarkdownDocument = {
+            id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            title,
+            docKind: 'docx',
+            content: createBlankDocxHtml(title),
+            updatedAt: Date.now(),
+            isDirty: false,
+          };
+          setActiveDocId(newDoc.id);
+          return [...prev, newDoc];
+        });
+      } else if (typeId === 'xlsx') {
+        setDocuments((prev) => {
+          const sheetCount = prev.filter((d) => getDocumentKind(d) === 'sheet').length;
+          const base = isEn ? 'New Spreadsheet' : '新数据表格';
+          const title = sheetCount === 0 ? base : `${base} ${sheetCount + 1}`;
+          createdTitle = title;
+          const newDoc: MarkdownDocument = {
+            id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            title,
+            docKind: 'sheet',
+            content: serializeWorkbookState(createBlankWorkbook('Sheet1')),
+            updatedAt: Date.now(),
+            isDirty: false,
+          };
+          setActiveDocId(newDoc.id);
+          return [...prev, newDoc];
+        });
+      } else if (typeId === 'todo') {
+        setDocuments((prev) => {
+          const todoCount = prev.filter((d) => getDocumentKind(d) === 'todo').length;
+          const base = isEn ? 'Todo List' : '待办清单';
+          const title = todoCount === 0 ? base : `${base} ${todoCount + 1}`;
+          createdTitle = title;
+          const newDoc: MarkdownDocument = {
+            id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            title,
+            docKind: 'todo',
+            content: serializeTodoBoard(createInitialTodoBoard(title)),
+            updatedAt: Date.now(),
+            isDirty: false,
+          };
+          setActiveDocId(newDoc.id);
+          return [...prev, newDoc];
+        });
+        setMode('preview');
+      } else {
+        const opt = getCreatableFileTypeOption(typeId);
+        const baseStem = getOptionDefaultStem(opt, appLang);
+        setDocuments((prev) => {
+          const sameExtCount = prev.filter((d) =>
+            (d.filePath || d.title).toLowerCase().endsWith(opt.ext)
+          ).length;
+          const stem =
+            sameExtCount === 0 ? baseStem : `${baseStem}-${sameExtCount + 1}`;
+          const titleWithExt = `${stem}${opt.ext}`;
+          createdTitle = titleWithExt;
+          const newDoc: MarkdownDocument = {
+            id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            title: titleWithExt,
+            docKind: opt.docKind,
+            content: buildInitialContentForFileType(typeId, stem, appLang),
+            updatedAt: Date.now(),
+            isDirty: false,
+          };
+          setActiveDocId(newDoc.id);
+          return [...prev, newDoc];
+        });
+        if (typeId === 'json' || typeId === 'yaml') {
+          setMode('source');
+        }
       }
-      if (typeId === 'todo') {
-        handleCreateTodoDoc();
-        return;
-      }
-      if (typeId === 'docx') {
-        handleCreateWordDoc();
-        return;
-      }
-      if (typeId === 'xlsx') {
-        handleCreateSheetDoc();
-        return;
-      }
-
-      const opt = getCreatableFileTypeOption(typeId);
-      setDocuments((prev) => {
-        const sameExtCount = prev.filter((d) =>
-          (d.filePath || d.title).toLowerCase().endsWith(opt.ext)
-        ).length;
-        const stem =
-          sameExtCount === 0 ? opt.defaultStem : `${opt.defaultStem}-${sameExtCount + 1}`;
-        const titleWithExt = `${stem}${opt.ext}`;
-        const newDoc: MarkdownDocument = {
-          id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          title: titleWithExt,
-          docKind: opt.docKind,
-          content: buildInitialContentForFileType(typeId, stem),
-          updatedAt: Date.now(),
-          isDirty: false,
-        };
-        setActiveDocId(newDoc.id);
-        return [...prev, newDoc];
-      });
-      if (typeId === 'json' || typeId === 'yaml') {
-        setMode('source');
-      }
+      showToast(
+        tr(
+          `已新建临时文稿「${createdTitle}」（位于侧栏「临时文稿」，按 Ctrl+S 可保存到本地）`,
+          `Created draft "${createdTitle}" (in Sidebar Drafts, press Ctrl+S to save to disk)`
+        )
+      );
     },
-    [handleCreateDoc, handleCreateSheetDoc, handleCreateTodoDoc, handleCreateWordDoc]
+    [appLang, isEn, showToast, tr]
   );
 
   const openSettingsAt = useCallback(
@@ -1952,23 +2001,41 @@ export default function App() {
       try {
         const formatted = formatJsonContent(activeDoc.content, minify);
         updateActiveContent(formatted);
-        showToast(minify ? '已压缩 JSON 内容' : '已格式化 JSON 缩进');
+        showToast(
+          minify
+            ? tr('已压缩 JSON 内容', 'Minified JSON content')
+            : tr('已格式化 JSON 缩进', 'Formatted JSON indentation')
+        );
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'JSON 格式化失败');
+        showToast(
+          err instanceof Error
+            ? err.message
+            : tr('JSON 格式化失败', 'Failed to format JSON')
+        );
       }
     },
-    [activeDoc.content, activeDocKind, showToast, updateActiveContent]
+    [activeDoc.content, activeDocKind, showToast, tr, updateActiveContent]
   );
 
   const handleFormatMarkdown = useCallback(
     (targetDoc?: MarkdownDocument) => {
       const doc = targetDoc ?? activeDoc;
       if (!isFormattableMarkdownDoc(doc)) {
-        showToast('仅支持对 Markdown 文稿执行格式整理');
+        showToast(
+          tr(
+            '仅支持对 Markdown 文稿执行格式整理',
+            'Format Document is only available for Markdown files'
+          )
+        );
         return;
       }
       if (doc.readOnly) {
-        showToast('当前文稿为只读状态，无法整理格式');
+        showToast(
+          tr(
+            '当前文稿为只读状态，无法整理格式',
+            'Current document is read-only and cannot be formatted'
+          )
+        );
         return;
       }
 
@@ -2021,6 +2088,7 @@ export default function App() {
       settings.formatAlignTables,
       settings.formatPanguSpacing,
       showToast,
+      tr,
     ]
   );
 
@@ -2941,7 +3009,8 @@ export default function App() {
 
   const openDocumentPayloads = useCallback(
     (
-      files: Array<OpenedLocalFile & { pin?: boolean }>
+      files: Array<OpenedLocalFile & { pin?: boolean }>,
+      options?: { activatePrimary?: boolean }
     ): MarkdownDocument | null => {
       if (files.length === 0) return null;
       for (const payload of files) {
@@ -3096,7 +3165,7 @@ export default function App() {
 
       documentsRef.current = nextDocs;
       setDocuments(nextDocs);
-      if (targetActiveId) {
+      if (targetActiveId && options?.activatePrimary !== false) {
         setActiveDocId(targetActiveId);
       }
       return lastOpenedDoc;
@@ -3105,8 +3174,11 @@ export default function App() {
   );
 
   const openDocumentPayload = useCallback(
-    (payload: OpenedLocalFile & { pin?: boolean }) => {
-      return openDocumentPayloads([payload]);
+    (
+      payload: OpenedLocalFile & { pin?: boolean },
+      options?: { activatePrimary?: boolean }
+    ) => {
+      return openDocumentPayloads([payload], options);
     },
     [openDocumentPayloads]
   );
@@ -3317,10 +3389,34 @@ export default function App() {
       folderId: string,
       fileName: string,
       targetDir?: string,
-      fileType: CreatableFileTypeId = 'md'
+      fileType: CreatableFileTypeId = 'md',
+      options?: {
+        locationLabel?: string;
+        relativeSubDir?: string;
+      }
     ) => {
       const folder = workspaceFolders.find((f) => f.id === folderId);
       if (!folder) return;
+      const inferredRelSubDir =
+        options?.relativeSubDir ??
+        (targetDir && folder.rootPath
+          ? targetDir
+              .replace(/\\/g, '/')
+              .replace(
+                new RegExp(
+                  `^${folder.rootPath
+                    .replace(/\\/g, '/')
+                    .replace(/\/+$/, '')
+                    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/?`,
+                  'i'
+                ),
+                ''
+              )
+          : targetDir);
+      const existingSiblingNames = collectSiblingNamesInTree(
+        folder.entries,
+        inferredRelSubDir
+      );
       try {
         const { opened, entries } = await createWorkspaceMarkdownFile({
           rootPath: folder.rootPath,
@@ -3328,10 +3424,16 @@ export default function App() {
           rootDirHandle: folder.rootDirHandle,
           fileName,
           fileType,
+          existingSiblingNames,
         });
         setWorkspaceFolders((prev) =>
           prev.map((f) => (f.id === folderId ? { ...f, entries } : f))
         );
+        setRevealFolderTarget({
+          nonce: Date.now(),
+          folderId,
+          relativeSubDir: inferredRelSubDir || undefined,
+        });
         openDocumentPayload(opened);
         if (opened.docKind === 'todo') {
           setMode('preview');
@@ -3339,13 +3441,130 @@ export default function App() {
           setMode('source');
         }
         const createdBaseName =
-          opened.path?.split(/[\\/]/).pop() || `${opened.name}.md`;
-        showToast(`已新建文件：${createdBaseName}`);
+          opened.path?.split(/[\\/]/).pop() ||
+          `${opened.name}${getCreatableFileTypeOption(fileType).ext}`;
+        const label =
+          options?.locationLabel ||
+          (inferredRelSubDir
+            ? `${folder.folderName}/${inferredRelSubDir}`
+            : folder.folderName);
+        showToast(`已在「${label}」新建：${createdBaseName}`);
       } catch (err) {
         showToast(err instanceof Error ? err.message : '新建文件失败');
       }
     },
     [openDocumentPayload, showToast, workspaceFolders]
+  );
+
+  const smartNewFileTarget = useMemo(
+    () =>
+      resolveSmartNewFileTarget({
+        activeDocFilePath: activeDoc.filePath,
+        workspaceFolders,
+        defaultDocDir: settings.defaultDocDir,
+        canWriteDefaultDocDir: isTauriNativeClient(),
+      }),
+    [activeDoc.filePath, settings.defaultDocDir, workspaceFolders]
+  );
+
+  const newFileTargetLabel = useMemo(() => {
+    if (smartNewFileTarget.kind === 'workspace-folder') {
+      return tr(
+        `项目「${smartNewFileTarget.locationLabel}」`,
+        `Project "${smartNewFileTarget.locationLabel}"`
+      );
+    }
+    if (smartNewFileTarget.kind === 'default-doc-dir') {
+      return tr(
+        `默认目录「${smartNewFileTarget.locationLabel}」`,
+        `Default Folder "${smartNewFileTarget.locationLabel}"`
+      );
+    }
+    return tr(
+      '临时文稿（按 Ctrl+S 保存到本地）',
+      'Drafts (Press Ctrl+S to save to disk)'
+    );
+  }, [smartNewFileTarget, tr]);
+
+  const handleSmartCreateFile = useCallback(
+    async (requestedType?: CreatableFileTypeId) => {
+      if (smartNewFileTarget.kind === 'workspace-folder') {
+        const effectiveType =
+          requestedType ??
+          resolveDefaultCreatableTypeForFolder(
+            smartNewFileTarget.allowedFileTypes
+          );
+        await handleCreateFileInFolder(
+          smartNewFileTarget.folderId,
+          '',
+          smartNewFileTarget.targetDir,
+          effectiveType,
+          {
+            locationLabel: smartNewFileTarget.locationLabel,
+            relativeSubDir: smartNewFileTarget.relativeSubDir,
+          }
+        );
+        return;
+      }
+
+      const effectiveType = requestedType ?? 'md';
+      if (smartNewFileTarget.kind === 'default-doc-dir') {
+        try {
+          const { opened } = await createWorkspaceMarkdownFile({
+            rootPath: smartNewFileTarget.dirPath,
+            fileName: '',
+            fileType: effectiveType,
+          });
+          openDocumentPayload(opened);
+          if (opened.docKind === 'todo') {
+            setMode('preview');
+          } else if (/\.(json|ya?ml|toml|ini)$/i.test(opened.path || '')) {
+            setMode('source');
+          }
+          const createdBaseName =
+            opened.path?.split(/[\\/]/).pop() ||
+            `${opened.name}${getCreatableFileTypeOption(effectiveType).ext}`;
+          showToast(
+            `已在默认目录「${smartNewFileTarget.locationLabel}」新建：${createdBaseName}`
+          );
+          return;
+        } catch {
+          // Fall back to in-memory draft if default directory is unreachable
+        }
+      }
+
+      createDraftDocumentByType(effectiveType);
+    },
+    [
+      createDraftDocumentByType,
+      handleCreateFileInFolder,
+      openDocumentPayload,
+      showToast,
+      smartNewFileTarget,
+    ]
+  );
+
+  const handleCreateDoc = useCallback(() => {
+    void handleSmartCreateFile();
+  }, [handleSmartCreateFile]);
+
+  const handleCreateWordDoc = useCallback(() => {
+    void handleSmartCreateFile('docx');
+  }, [handleSmartCreateFile]);
+
+  const handleCreateSheetDoc = useCallback(() => {
+    void handleSmartCreateFile('xlsx');
+  }, [handleSmartCreateFile]);
+
+  const handleCreateTodoDoc = useCallback(() => {
+    void handleSmartCreateFile('todo');
+  }, [handleSmartCreateFile]);
+
+  const handleCreateDocByType = useCallback(
+    (typeId: CreatableFileTypeId) => {
+      void handleSmartCreateFile(typeId);
+    },
+    [handleSmartCreateFile]
   );
 
   const handleCreateSubfolderInFolder = useCallback(
@@ -3638,6 +3857,154 @@ export default function App() {
       handleExportHtml,
       handleOpenWorkspaceEntry,
       handleTogglePinDoc,
+      openDocumentPayload,
+      showToast,
+      workspaceFolders,
+    ]
+  );
+
+  const handleDropSidebarPayload = useCallback(
+    async (payload: SidebarDragOpenPayload, zone: ViewportDropZone) => {
+      const activateInZone = (targetDoc: MarkdownDocument | null) => {
+        if (!targetDoc) return;
+        if (zone === 'secondary') {
+          setSecondaryDocId(targetDoc.id);
+          showToast(`已在右侧对照分栏打开：${targetDoc.title || '无标题'}`);
+        } else {
+          if (targetDoc.id !== activeDoc.id) {
+            void handleAutoSaveDoc(activeDoc.id);
+          }
+          setActiveDocId(targetDoc.id);
+        }
+      };
+
+      if (payload.kind === 'open-doc') {
+        const existing =
+          documentsRef.current.find((d) => d.id === payload.docId) || null;
+        activateInZone(existing);
+        return;
+      }
+
+      if (payload.kind === 'workspace-entry') {
+        const liveEntry = findWorkspaceEntryInFolders(workspaceFolders, payload);
+        if (
+          !liveEntry ||
+          liveEntry.isDir ||
+          (!liveEntry.handle && !liveEntry.fullPath)
+        ) {
+          return;
+        }
+        try {
+          const opened = await openWorkspaceFileHandle(liveEntry);
+          if (!opened) return;
+          const openedDoc = openDocumentPayload(opened, {
+            activatePrimary: zone === 'primary',
+          });
+          activateInZone(openedDoc);
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : '打开文稿失败');
+        }
+        return;
+      }
+
+      if (payload.kind === 'recent-file') {
+        const normEntry = payload.filePath.replace(/\\/g, '/').toLowerCase();
+        const existing = documentsRef.current.find(
+          (d) =>
+            d.filePath &&
+            d.filePath.replace(/\\/g, '/').toLowerCase() === normEntry
+        );
+        if (existing) {
+          activateInZone(existing);
+          return;
+        }
+        if (zone === 'primary') {
+          await handleOpenRecentFile({
+            filePath: payload.filePath,
+            title: payload.title,
+            openedAt: Date.now(),
+          });
+          return;
+        }
+        const findEntry = (
+          items: WorkspaceTreeEntry[]
+        ): WorkspaceTreeEntry | null => {
+          for (const it of items) {
+            if (it.isDir && it.children) {
+              const found = findEntry(it.children);
+              if (found) return found;
+            } else if (!it.isDir) {
+              const p = (it.fullPath || it.relativePath)
+                .replace(/\\/g, '/')
+                .toLowerCase();
+              if (p === normEntry) return it;
+            }
+          }
+          return null;
+        };
+        for (const folder of workspaceFolders) {
+          const hit = findEntry(folder.entries);
+          if (hit) {
+            const opened = await openWorkspaceFileHandle(hit);
+            if (opened) {
+              const openedDoc = openDocumentPayload(opened, {
+                activatePrimary: false,
+              });
+              activateInZone(openedDoc);
+            }
+            return;
+          }
+        }
+        if (!isTauriNativeClient()) {
+          showToast('网页模式下请从所属项目文件夹或「打开文件」重新授权访问');
+          return;
+        }
+        const kind = detectDocKindFromName(payload.filePath);
+        if (
+          kind === 'docx' ||
+          kind === 'pdf' ||
+          kind === 'image' ||
+          kind === 'epub' ||
+          kind === 'app' ||
+          kind === 'dxf' ||
+          kind === 'sheet'
+        ) {
+          const binaryBytes = await readLocalBinaryFile(payload.filePath);
+          if (!binaryBytes) {
+            showToast(`未找到文件：${payload.filePath}`);
+            return;
+          }
+          const openedDoc = openDocumentPayload(
+            decodeOpenedFileFromBytes(
+              payload.filePath,
+              binaryBytes,
+              payload.title
+            ),
+            { activatePrimary: false }
+          );
+          activateInZone(openedDoc);
+          return;
+        }
+        const content = await readLocalFileContent(payload.filePath);
+        if (content === null) {
+          showToast(`未找到文件：${payload.filePath}`);
+          return;
+        }
+        const openedDoc = openDocumentPayload(
+          {
+            path: payload.filePath,
+            name: payload.title || stripDocExtension(payload.filePath),
+            content,
+          },
+          { activatePrimary: false }
+        );
+        activateInZone(openedDoc);
+      }
+    },
+    [
+      activeDoc.id,
+      handleAutoSaveDoc,
+      handleOpenRecentFile,
       openDocumentPayload,
       showToast,
       workspaceFolders,
@@ -4329,13 +4696,23 @@ export default function App() {
           requestCloseDoc(activeDoc.id);
         } else if (!e.shiftKey && e.key === '1') {
           e.preventDefault();
-          handleSwitchMode('preview');
+          if (activeDocKind === 'todo') {
+            handleTodoViewModeChange('outline');
+          } else {
+            handleSwitchMode('preview');
+          }
         } else if (!e.shiftKey && e.key === '2') {
           e.preventDefault();
-          handleSwitchMode('source');
+          if (activeDocKind === 'todo') {
+            handleTodoViewModeChange('board');
+          } else {
+            handleSwitchMode('source');
+          }
         } else if (!e.shiftKey && e.key === '3') {
-          e.preventDefault();
-          handleSwitchMode('split');
+          if (activeDocKind !== 'todo') {
+            e.preventDefault();
+            handleSwitchMode('split');
+          }
         } else if (!e.shiftKey && e.key === '\\') {
           e.preventDefault();
           setSidebarOpen((prev) => !prev);
@@ -4374,6 +4751,9 @@ export default function App() {
         } else if (e.shiftKey && keyLower === 'p') {
           e.preventDefault();
           setPaletteState({ open: true, mode: 'commands' });
+        } else if (!e.shiftKey && !e.altKey && e.code === 'Space') {
+          e.preventDefault();
+          setPaletteState((prev) => ({ open: !prev.open, mode: 'files' }));
         } else if (!e.shiftKey && e.key === ',') {
           e.preventDefault();
           if (settingsOpen) {
@@ -4398,9 +4778,12 @@ export default function App() {
             e.preventDefault();
             lastFormatUndoRef.current = null;
             updateActiveContent(undoRec.before);
-            showToast('已撤销上次 Markdown 格式整理');
+            showToast(tr('已撤销格式整理', 'Undid Format Document'));
           }
         }
+      } else if (e.altKey && !isMod && !e.shiftKey && e.code === 'Space') {
+        e.preventDefault();
+        setPaletteState((prev) => ({ open: !prev.open, mode: 'files' }));
       } else if (
         e.altKey &&
         e.shiftKey &&
@@ -4487,6 +4870,7 @@ export default function App() {
     settings.outlineOpen,
     settingsOpen,
     showToast,
+    tr,
     updateActiveContent,
     zenMode,
   ]);
@@ -4751,85 +5135,352 @@ export default function App() {
     ]
   );
 
+  // Passive global clipboard listener so copied/cut/pasted content automatically populates Super Panel Clipboard History
+  useEffect(() => {
+    const captureSelectionOrEventText = (e: ClipboardEvent) => {
+      const fromData = e.clipboardData?.getData('text/plain') || '';
+      if (fromData.trim()) {
+        recordClipboardText(fromData);
+        return;
+      }
+      const target = e.target as HTMLInputElement | HTMLTextAreaElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') &&
+        typeof target.selectionStart === 'number' &&
+        typeof target.selectionEnd === 'number' &&
+        target.selectionEnd > target.selectionStart
+      ) {
+        const sub = target.value.slice(target.selectionStart, target.selectionEnd);
+        if (sub.trim()) {
+          recordClipboardText(sub);
+          return;
+        }
+      }
+      const domSel = window.getSelection()?.toString() || '';
+      if (domSel.trim()) {
+        recordClipboardText(domSel);
+        return;
+      }
+      const cmSel = sourceEditorRef.current?.getSelectedText() || '';
+      if (cmSel.trim()) {
+        recordClipboardText(cmSel);
+      }
+    };
+
+    const onCaptureCopyOrCut = (e: ClipboardEvent) => {
+      captureSelectionOrEventText(e);
+    };
+
+    const onCapturePaste = (e: ClipboardEvent) => {
+      const plain = e.clipboardData?.getData('text/plain') || '';
+      if (plain.trim()) {
+        recordClipboardText(plain);
+      }
+      const imgFile = Array.from(e.clipboardData?.files || []).find((f) =>
+        f.type.startsWith('image/')
+      );
+      if (imgFile && imgFile.size <= 900 * 1024) {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === 'string' && reader.result.startsWith('data:image/')) {
+            recordClipboardImage(reader.result, imgFile.name || 'clipboard-image');
+          }
+        };
+        reader.readAsDataURL(imgFile);
+      }
+    };
+
+    window.addEventListener('copy', onCaptureCopyOrCut, true);
+    window.addEventListener('cut', onCaptureCopyOrCut, true);
+    window.addEventListener('paste', onCapturePaste, true);
+    return () => {
+      window.removeEventListener('copy', onCaptureCopyOrCut, true);
+      window.removeEventListener('cut', onCaptureCopyOrCut, true);
+      window.removeEventListener('paste', onCapturePaste, true);
+    };
+  }, []);
+
+  const handleQuickAppendTodo = useCallback(
+    (rawTaskText: string) => {
+      const trimmed = rawTaskText.trim();
+      if (!trimmed) return;
+
+      const existingTodoDoc =
+        getDocumentKind(activeDoc) === 'todo'
+          ? activeDoc
+          : [...documents]
+              .filter((d) => getDocumentKind(d) === 'todo')
+              .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
+
+      if (existingTodoDoc) {
+        const parsed = parseTodoJson(existingTodoDoc.content, existingTodoDoc.title);
+        const baseBoard = parsed.board;
+        const newItem = createTodoOutlineItem({
+          kind: 'task',
+          text: trimmed,
+          depth: 0,
+        });
+        const nextItems = isBlankPlaceholderBoard(baseBoard.items)
+          ? [newItem]
+          : [...baseBoard.items, newItem];
+        const nextContent = serializeTodoBoard({
+          ...baseBoard,
+          items: nextItems,
+          updatedAt: Date.now(),
+        });
+        setDocuments((prev) =>
+          prev.map((d) =>
+            d.id === existingTodoDoc.id
+              ? { ...d, content: nextContent, isDirty: true, updatedAt: Date.now() }
+              : d
+          )
+        );
+        showToast(
+          tr(
+            `已记入待办「${existingTodoDoc.title}」：${trimmed}`,
+            `Added to "${existingTodoDoc.title}": ${trimmed}`
+          )
+        );
+        return;
+      }
+
+      const newTitle = isEn ? 'Quick Todo' : '随手待办';
+      const initialBoard = createInitialTodoBoard(newTitle);
+      const populatedContent = serializeTodoBoard({
+        ...initialBoard,
+        items: [
+          createTodoOutlineItem({
+            kind: 'task',
+            text: trimmed,
+            depth: 0,
+          }),
+        ],
+        updatedAt: Date.now(),
+      });
+      const newDocId = `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const newTodoDoc: MarkdownDocument = {
+        id: newDocId,
+        title: newTitle,
+        docKind: 'todo',
+        content: populatedContent,
+        updatedAt: Date.now(),
+        isDirty: true,
+      };
+      setDocuments((prev) => [...prev, newTodoDoc]);
+      setActiveDocId(newDocId);
+      setMode('preview');
+      showToast(
+        tr(
+          `已创建「${newTitle}」并记入：${trimmed}`,
+          `Created "${newTitle}" with: ${trimmed}`
+        )
+      );
+    },
+    [activeDoc, documents, isEn, showToast, tr]
+  );
+
+  useEffect(() => {
+    let dispose: (() => void) | null = null;
+    void listenTauriEvent<string>('marklite-quick-append-todo', (taskText) => {
+      if (typeof taskText === 'string' && taskText.trim()) {
+        handleQuickAppendTodo(taskText);
+      }
+    }).then((unlisten) => {
+      dispose = unlisten;
+    });
+    return () => {
+      dispose?.();
+    };
+  }, [handleQuickAppendTodo]);
+
+  const handleInsertFromSuperPanel = useCallback(
+    (text: string) => {
+      if (!text) return;
+      recordClipboardText(text);
+
+      if (activeDocKind === 'todo') {
+        const lines = text
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+        if (lines.length > 0) {
+          handleQuickAppendTodo(lines.join(' / '));
+        }
+        return;
+      }
+
+      if (activeDocKind === 'markdown' && !activeDoc.readOnly) {
+        if ((mode === 'source' || mode === 'split') && sourceEditorRef.current) {
+          sourceEditorRef.current.pasteTextAtSelection(text);
+          showToast(tr('已插入当前光标处', 'Inserted at cursor'));
+          return;
+        }
+        const trimmedBase = activeDoc.content.replace(/\s+$/, '');
+        const nextContent = trimmedBase ? `${trimmedBase}\n\n${text}\n` : `${text}\n`;
+        updateActiveContent(nextContent);
+        showToast(tr('已追加到当前文稿末尾', 'Appended to current document'));
+        return;
+      }
+
+      if (navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(text).catch(() => {});
+      }
+      showToast(
+        tr(
+          '当前文档不支持直接插入，已复制到剪贴板',
+          'Current view is read-only; copied to clipboard'
+        )
+      );
+    },
+    [
+      activeDoc.content,
+      activeDoc.readOnly,
+      activeDocKind,
+      handleQuickAppendTodo,
+      mode,
+      showToast,
+      tr,
+      updateActiveContent,
+    ]
+  );
+
+  const handleOpenVirtualDocFromSuperPanel = useCallback(
+    (title: string, content: string) => {
+      const cleanTitle = title.trim() || (isEn ? 'Snippet.md' : '工具输出.md');
+      const newDocId = `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const newDoc: MarkdownDocument = {
+        id: newDocId,
+        title: cleanTitle,
+        docKind: 'markdown',
+        content,
+        updatedAt: Date.now(),
+        isDirty: true,
+      };
+      setDocuments((prev) => [...prev, newDoc]);
+      setActiveDocId(newDocId);
+      if (/\.(ts|js|json|ya?ml|toml|sql)$/i.test(cleanTitle)) {
+        setMode('source');
+      }
+      showToast(
+        tr(`已在新标签打开：${cleanTitle}`, `Opened in new tab: ${cleanTitle}`)
+      );
+    },
+    [isEn, showToast, tr]
+  );
+
   const paletteCommands = useMemo<PaletteCommandItem[]>(
     () => [
       {
+        id: 'open-super-toolkit',
+        label: tr('打开超级百宝箱（时间戳 / JSON / 编码 / 端口 / IP）', 'Open Super Toolkit (Timestamp / JSON / Hash / Port / IP)'),
+        description: tr(
+          '零依赖离线研发与效率工具箱，粘贴即自动识别转换',
+          'Zero-dependency offline developer & productivity utilities'
+        ),
+        shortcut: 'Alt+Space',
+        keywords: ['utools', 'toolkit', 'json', 'jwt', 'timestamp', 'base64', 'md5', 'sha256', 'port', 'ip', 'cron', 'uuid', '百宝箱', '超级面板', '工具'],
+        run: () => setPaletteState({ open: true, mode: 'toolkit' }),
+      },
+      {
+        id: 'open-clipboard-history',
+        label: tr('打开剪贴板历史管理器', 'Open Clipboard History Manager'),
+        description: tr(
+          '检索、置顶固定或一键插入近期复制的文本、代码、JSON 与截图',
+          'Search, pin, copy, or insert recent clipboard text, code, JSON & images'
+        ),
+        keywords: ['clipboard', 'clip', 'history', 'paste', 'copy', '剪贴板', '历史', '粘贴'],
+        run: () => setPaletteState({ open: true, mode: 'clipboard' }),
+      },
+      {
         id: 'new-md',
-        label: '新建 Markdown 文稿',
+        label: tr('新建 Markdown 文稿', 'New Markdown Note'),
         shortcut: 'Ctrl+N',
-        keywords: ['new', 'create', 'md', 'markdown'],
+        keywords: ['new', 'create', 'md', 'markdown', '新建'],
         run: handleCreateDoc,
       },
       {
         id: 'new-word',
-        label: '新建 Word (.docx) 文档',
-        keywords: ['word', 'docx', 'new'],
+        label: tr('新建 Word (.docx) 文档', 'New Word (.docx) Document'),
+        keywords: ['word', 'docx', 'new', '新建'],
         run: handleCreateWordDoc,
       },
       {
         id: 'new-sheet',
-        label: '新建数据表格 (.xlsx)',
+        label: tr('新建数据表格 (.xlsx)', 'New Spreadsheet (.xlsx)'),
         keywords: ['excel', 'xlsx', 'csv', 'sheet', 'table', '表格'],
         run: handleCreateSheetDoc,
       },
       {
         id: 'new-todo',
-        label: '新建待办卡片 (.todo)',
-        description: 'JSON 驱动的可视化待办卡片看板，支持描述、图片附件与源码双屏编辑',
-        keywords: ['todo', 'task', 'kanban', 'card', '待办', '任务', '看板', '卡片'],
+        label: tr('新建待办清单 (.todo)', 'New Todo (.todo)'),
+        description: tr(
+          '支持大纲速记与三栏看板双视图无缝切换，支持子任务、#标签与行内贴图',
+          'Seamless Outline & 3-column Kanban dual-view todo with subtasks, #tags & images'
+        ),
+        keywords: ['todo', 'task', 'outline', 'kanban', 'board', '待办', '任务', '大纲', '看板', '清单'],
         run: handleCreateTodoDoc,
       },
       {
         id: 'export-epub',
-        label: '导出当前文稿为 EPUB 电子书 (.epub)',
+        label: tr(
+          '导出当前文稿为 EPUB 电子书 (.epub)',
+          'Export Current Document as EPUB (.epub)'
+        ),
         keywords: ['epub', 'ebook', '电子书'],
         run: () => void handleExportEpub(activeDoc),
       },
       {
         id: 'export-zip',
-        label: '打包导出已打开笔记与本地图片 (.zip)',
+        label: tr(
+          '打包导出已打开笔记与本地图片 (.zip)',
+          'Export Open Notes & Local Images as Bundle (.zip)'
+        ),
         keywords: ['zip', 'bundle', 'backup', '知识库', '打包'],
         run: () => void handleExportZipBundle(),
       },
       {
         id: 'format-markdown',
-        label: '整理当前 Markdown 文档格式',
-        description: '表格列宽对齐、中英文间距优化、标题与列表规范化（仅作用于 Markdown）',
+        label: tr('格式整理', 'Format Document'),
+        description: tr(
+          '表格列宽对齐、中英文间距优化、标题与列表规范化（仅作用于 Markdown）',
+          'Align Markdown table columns, normalize CJK/Latin spacing, headings, and lists'
+        ),
         shortcut: 'Shift+Alt+F',
-        keywords: ['format', 'markdown', 'prettier', 'pangu', 'table', '排版', '整理', '格式化'],
+        keywords: ['format', 'markdown', 'prettier', 'pangu', 'table', '排版', '整理', '格式整理'],
         run: () => handleFormatMarkdown(activeDoc),
       },
       {
         id: 'format-json',
-        label: '格式化当前 JSON 配置文件',
+        label: tr('格式化当前 JSON 配置文件', 'Format Current JSON File'),
         keywords: ['json', 'format', 'prettify'],
         run: () => handleFormatActiveJson(false),
       },
       {
         id: 'open-file',
-        label: '打开本地文件...',
+        label: tr('打开本地文件...', 'Open Local File...'),
         shortcut: 'Ctrl+O',
-        keywords: ['open', 'file'],
+        keywords: ['open', 'file', '打开'],
         run: handleOpenLocalFile,
       },
       {
         id: 'open-folder',
-        label: '打开文件夹工作区...',
-        keywords: ['folder', 'workspace', 'project'],
+        label: tr('打开文件夹工作区...', 'Open Project Folder...'),
+        keywords: ['folder', 'workspace', 'project', '文件夹'],
         run: () => void handlePickWorkspaceFolder(),
       },
       {
         id: 'save-doc',
-        label: '保存当前文稿',
+        label: tr('保存当前文稿', 'Save Current Document'),
         shortcut: 'Ctrl+S',
-        keywords: ['save'],
+        keywords: ['save', '保存'],
         run: () => void handleSaveDoc(activeDoc.id, false),
       },
       {
         id: 'global-search',
-        label: '跨文稿与工作区全局搜索',
+        label: tr('跨文稿与工作区全局搜索', 'Global Search Across Workspace'),
         shortcut: 'Ctrl+Shift+F',
-        keywords: ['search', 'grep', 'find'],
+        keywords: ['search', 'grep', 'find', '搜索'],
         run: () => {
           setGlobalSearchSeedQuery(undefined);
           setGlobalSearchOpen(true);
@@ -4837,31 +5488,62 @@ export default function App() {
       },
       {
         id: 'toggle-outline',
-        label: settings.outlineOpen ? '收起右侧大纲面板' : '展开右侧大纲面板',
+        label: settings.outlineOpen
+          ? tr('收起右侧大纲面板', 'Hide Outline Panel')
+          : tr('展开右侧大纲面板', 'Show Outline Panel'),
         shortcut: 'Ctrl+Shift+O',
         keywords: ['outline', 'toc', '大纲'],
         run: () => handleUpdateSettings({ outlineOpen: !settings.outlineOpen }),
       },
       {
         id: 'toggle-focus',
-        label: settings.focusMode ? '关闭专注写作模式' : '开启专注写作模式（柔化非当前段）',
+        label: settings.focusMode
+          ? tr('关闭专注写作模式', 'Disable Focus Writing Mode')
+          : tr('开启专注写作模式（柔化非当前段）', 'Enable Focus Writing Mode'),
         keywords: ['focus', '专注'],
         run: () => handleUpdateSettings({ focusMode: !settings.focusMode }),
       },
       {
         id: 'toggle-zen',
-        label: zenMode ? '退出全屏禅模式' : '进入全屏禅模式',
+        label: zenMode
+          ? tr('退出全屏禅模式', 'Exit Fullscreen Zen Mode')
+          : tr('进入全屏禅模式', 'Enter Fullscreen Zen Mode'),
         shortcut: 'Alt+Z',
         keywords: ['zen', 'fullscreen', '禅'],
         run: () => setZenMode((p) => !p),
       },
       {
+        id: 'toggle-language',
+        label: tr(
+          '切换界面语言：English / 简体中文',
+          'Switch Interface Language: 简体中文 / English'
+        ),
+        description: isEn
+          ? 'Current language: English — click to switch to 简体中文'
+          : '当前语言：简体中文 — 点击切换为 English',
+        keywords: ['language', 'english', 'chinese', 'i18n', 'locale', '语言', '英文', '中文'],
+        run: () => {
+          const nextLang = isEn ? 'zh-CN' : 'en-US';
+          handleUpdateSettings({ language: nextLang });
+          showToast(
+            nextLang === 'en-US'
+              ? 'Switched interface language to English'
+              : '界面语言已切换为简体中文'
+          );
+        },
+      },
+      {
         id: 'history',
-        label: '查看当前文稿本地历史快照',
+        label: tr('查看当前文稿本地历史快照', 'View Local History Snapshots'),
         keywords: ['history', 'snapshot', 'restore', '历史', '快照'],
         run: () => {
           if (activeDocKind === 'pdf') {
-            showToast('PDF 只读文件不记录历史快照');
+            showToast(
+              tr(
+                'PDF 只读文件不记录历史快照',
+                'Read-only PDF files do not record history snapshots'
+              )
+            );
             return;
           }
           setHistoryDocId(activeDoc.id);
@@ -4869,94 +5551,109 @@ export default function App() {
       },
       {
         id: 'copy-wechat',
-        label: '复制为公众号排版（微信 / 飞书 / 知乎）',
+        label: tr(
+          '复制为公众号排版（微信 / 飞书 / 知乎）',
+          'Copy as WeChat / Rich Article Layout'
+        ),
         keywords: ['wechat', 'mp', '公众号', '排版'],
         run: () => void handleCopyWeChatHtml(activeDoc),
       },
       {
         id: 'copy-rich',
-        label: '复制为富文本格式',
-        keywords: ['rich', 'copy'],
+        label: tr('复制为富文本格式', 'Copy as Rich Text'),
+        keywords: ['rich', 'copy', '富文本'],
         run: () => void handleCopyRichText(activeDoc),
       },
       {
         id: 'export-html',
-        label: '导出独立 HTML 文件',
+        label: tr('导出独立 HTML 文件', 'Export Standalone HTML'),
         keywords: ['html', 'export'],
         run: () => void handleExportHtml(activeDoc),
       },
       {
         id: 'export-docx',
-        label: '导出 Word (.docx) 文件',
+        label: tr('导出 Word (.docx) 文件', 'Export Word (.docx)'),
         keywords: ['docx', 'word', 'export'],
         run: () => void handleExportDocx(activeDoc),
       },
       {
         id: 'print-pdf',
-        label: '打印 / 导出 PDF',
+        label: tr('打印 / 导出 PDF', 'Print / Export PDF'),
         keywords: ['print', 'pdf'],
         run: () => handlePrintPdf(activeDoc.id),
       },
       {
         id: 'mode-preview',
-        label: '切换到「直接预览」模式',
+        label: tr('切换到「直接预览」模式', 'Switch to Preview Mode'),
         shortcut: 'Ctrl+1',
-        keywords: ['preview'],
+        keywords: ['preview', '预览'],
         run: () => handleSwitchMode('preview'),
       },
       {
         id: 'mode-source',
-        label: '切换到「源代码」模式',
+        label: tr('切换到「源代码」模式', 'Switch to Source Mode'),
         shortcut: 'Ctrl+2',
-        keywords: ['source'],
+        keywords: ['source', '源码'],
         run: () => handleSwitchMode('source'),
       },
       {
         id: 'mode-split',
-        label: '切换到「双屏」模式',
+        label: tr('切换到「双屏」模式', 'Switch to Split Mode'),
         shortcut: 'Ctrl+3',
-        keywords: ['split'],
+        keywords: ['split', '双屏'],
         run: () => handleSwitchMode('split'),
       },
       {
         id: 'open-settings',
-        label: '打开偏好设置',
+        label: tr('打开偏好设置', 'Open Preferences'),
         shortcut: 'Ctrl+,',
-        keywords: ['settings', 'config', 'preferences'],
+        keywords: ['settings', 'config', 'preferences', '设置'],
         run: () => openSettingsAt('appearance'),
       },
       {
         id: 'check-updates',
-        label: '检查更新（打开系统与关于）',
+        label: tr('检查更新（打开系统与关于）', 'Check for Updates'),
         keywords: ['update', 'release', 'version', '检查更新', '升级'],
         run: handleCheckUpdatesFromMenu,
       },
       {
         id: 'open-shortcuts',
-        label: '打开快捷键速查',
+        label: tr('打开快捷键速查', 'Open Keyboard Shortcuts'),
         shortcut: 'Ctrl+/',
-        keywords: ['shortcuts', 'keys'],
+        keywords: ['shortcuts', 'keys', '快捷键'],
         run: () => setShortcutsOpen(true),
       },
-      ...MINIMALIST_THEMES.map((t) => ({
-        id: `theme-${t.id}`,
-        label: `切换风格：${t.name}`,
-        description: `${t.style.styleBadge} · ${t.subtitle}${theme === t.id ? ' · 当前使用' : ''}`,
-        keywords: [
-          'theme',
-          'style',
-          '主题',
-          '风格',
-          t.id,
-          t.name,
-          t.style.styleBadge,
-          t.isDark ? 'dark 暗色' : 'light 亮色',
-        ],
-        run: () => {
-          setTheme(t.id);
-          showToast(`已切换风格：${t.name}（${t.style.styleBadge}）`);
-        },
-      })),
+      ...MINIMALIST_THEMES.map((t) => {
+        const meta = localizeThemeMeta(t, isEn);
+        return {
+          id: `theme-${t.id}`,
+          label: tr(`切换风格：${t.name}`, `Switch Style: ${meta.name}`),
+          description: `${meta.badge} · ${meta.subtitle}${
+            theme === t.id ? tr(' · 当前使用', ' · Active') : ''
+          }`,
+          keywords: [
+            'theme',
+            'style',
+            '主题',
+            '风格',
+            t.id,
+            t.name,
+            meta.name,
+            t.style.styleBadge,
+            meta.badge,
+            t.isDark ? 'dark 暗色' : 'light 亮色',
+          ],
+          run: () => {
+            setTheme(t.id);
+            showToast(
+              tr(
+                `已切换风格：${t.name}（${t.style.styleBadge}）`,
+                `Switched style: ${meta.name} (${meta.badge})`
+              )
+            );
+          },
+        };
+      }),
     ],
     [
       activeDoc,
@@ -4980,11 +5677,13 @@ export default function App() {
       handleSaveDoc,
       handleSwitchMode,
       handleUpdateSettings,
+      isEn,
       openSettingsAt,
       settings.focusMode,
       settings.outlineOpen,
       showToast,
       theme,
+      tr,
       zenMode,
     ]
   );
@@ -5056,6 +5755,10 @@ export default function App() {
     : null;
 
   return (
+    <I18nProvider
+      language={appLang}
+      onChangeLanguage={(nextLang) => handleUpdateSettings({ language: nextLang })}
+    >
     <div
       onDragEnter={(e) => {
         if (!isExternalFileDrag(e.dataTransfer)) return;
@@ -5090,7 +5793,10 @@ export default function App() {
         ref={browserFileInputRef}
         type="file"
         accept=".md,.markdown,.txt,.docx,.xlsx,.csv,.tsv,.epub,.ipa,.apk,.todo,.dxf,.json,.yaml,.yml,.toml,.ini,.log,.zip,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.ico,.avif"
-        aria-label="打开本地文档（Markdown / 待办卡片 / CAD 图纸 / Word / 表格 / EPUB / IPA / APK / PDF / 配置 / ZIP）"
+        aria-label={tr(
+          '打开本地文档（Markdown / 待办卡片 / CAD 图纸 / Word / 表格 / EPUB / IPA / APK / PDF / 配置 / ZIP）',
+          'Open local file (Markdown / Todo / CAD / Word / Spreadsheet / EPUB / IPA / APK / PDF / Config / ZIP)'
+        )}
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -5110,7 +5816,7 @@ export default function App() {
         }}
         type="file"
         multiple
-        aria-label="导入本地项目文件夹"
+        aria-label={tr('导入本地项目文件夹', 'Import local project folder')}
         className="hidden"
         onChange={(e) => {
           const files = e.target.files ? Array.from(e.target.files) : [];
@@ -5128,7 +5834,10 @@ export default function App() {
       {isDraggingOver && (
         <div className="pointer-events-none fixed inset-3 z-50 rounded-2xl border-2 border-dashed border-accent bg-canvas/80 flex items-center justify-center">
           <span className="text-sm font-medium text-ink">
-            松开以插入图片或打开 Markdown / Word / PDF 文档
+            {tr(
+              '松开以插入图片或打开 Markdown / Word / PDF 文档',
+              'Drop to insert image or open Markdown / Word / PDF document'
+            )}
           </span>
         </div>
       )}
@@ -5229,11 +5938,17 @@ export default function App() {
             zenMode={zenMode}
             onToggleZenMode={() => setZenMode((p) => !p)}
             onReorderDocs={handleReorderDocs}
+            onDropSidebarPayload={(payload) => {
+              void handleDropSidebarPayload(payload, 'primary');
+            }}
+            newFileTargetLabel={newFileTargetLabel}
             onRequestCloseWindow={() => {
               void handleRequestCloseWindow();
             }}
             mode={mode}
             onModeChange={handleSwitchMode}
+            todoViewMode={todoViewMode}
+            onTodoViewModeChange={handleTodoViewModeChange}
           />
         )}
 
@@ -5241,9 +5956,9 @@ export default function App() {
           <button
             type="button"
             onClick={() => setZenMode(false)}
-            className="no-print fixed top-3 right-4 z-40 px-2.5 py-1 rounded-lg border border-hairline bg-surface/85 backdrop-blur-sm text-[11px] text-ink-secondary hover:text-ink hover:bg-surface shadow-sm opacity-35 hover:opacity-100 transition-opacity cursor-pointer"
+            className="no-print fixed top-3 right-4 z-40 px-2.5 py-1 rounded-lg border border-hairline bg-surface/85 backdrop-blur-sm text-[11px] text-ink-secondary hover:text-ink hover:bg-surface shadow-sm opacity-35 hover:opacity-100 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
           >
-            退出禅模式 (Esc / Alt+Z)
+            {tr('退出禅模式 (Esc / Alt+Z)', 'Exit Zen Mode (Esc / Alt+Z)')}
           </button>
         )}
 
@@ -5331,14 +6046,18 @@ export default function App() {
               void handleOpenWorkspaceEntry(entry, options);
             }}
             onUpdateProjectAllowedFileTypes={handleUpdateProjectAllowedFileTypes}
+            revealFolderTarget={revealFolderTarget}
           />
 
           {!zenMode && sidebarOpen && (
             <div
               role="separator"
               aria-orientation="vertical"
-              aria-label="拖动调整侧边栏宽度"
-              title="左右拖动调整侧栏宽度（双击恢复默认宽度）"
+              aria-label={tr('拖动调整侧边栏宽度', 'Drag to resize sidebar')}
+              title={tr(
+                '左右拖动调整侧栏宽度（双击恢复默认宽度）',
+                'Drag to resize sidebar (double-click to reset)'
+              )}
               onMouseDown={(e) => {
                 e.preventDefault();
                 setIsResizingSidebar(true);
@@ -5356,11 +6075,95 @@ export default function App() {
             </div>
           )}
 
-          <main className="print-canvas flex-1 flex min-w-0 min-h-0 relative">
+          <main
+            onDragOver={(e) => {
+              if (!hasSidebarOpenDrag(e.dataTransfer)) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'copy';
+              const hasActiveSplit = Boolean(
+                !zenMode &&
+                  secondaryDocId &&
+                  documents.some((d) => d.id === secondaryDocId)
+              );
+              const nextZone = resolveViewportDropZone(
+                e.currentTarget.getBoundingClientRect(),
+                e.clientX,
+                hasActiveSplit
+              );
+              if (viewportDropZone !== nextZone) {
+                setViewportDropZone(nextZone);
+              }
+            }}
+            onDragLeave={(e) => {
+              if (
+                !e.relatedTarget ||
+                !e.currentTarget.contains(e.relatedTarget as Node)
+              ) {
+                setViewportDropZone(null);
+              }
+            }}
+            onDrop={(e) => {
+              if (!hasSidebarOpenDrag(e.dataTransfer)) return;
+              const payload = extractSidebarDragPayload(e.dataTransfer);
+              const hasActiveSplit = Boolean(
+                !zenMode &&
+                  secondaryDocId &&
+                  documents.some((d) => d.id === secondaryDocId)
+              );
+              const dropZone = resolveViewportDropZone(
+                e.currentTarget.getBoundingClientRect(),
+                e.clientX,
+                hasActiveSplit
+              );
+              setViewportDropZone(null);
+              setActiveSidebarDragPayload(null);
+              if (payload) {
+                e.preventDefault();
+                e.stopPropagation();
+                void handleDropSidebarPayload(payload, dropZone);
+              }
+            }}
+            className="print-canvas flex-1 flex min-w-0 min-h-0 relative"
+          >
+            {/* Sidebar-to-Viewport Drag & Drop Zone Overlay */}
+            {viewportDropZone && (
+              <div
+                aria-hidden="true"
+                className={`no-print pointer-events-none absolute z-40 rounded-xl border-2 border-dashed border-accent flex flex-col items-center justify-center gap-1 transition-all duration-100 ${
+                  viewportDropZone === 'secondary'
+                    ? 'top-2.5 bottom-2.5 right-2.5 w-[38%] min-w-[220px] bg-accent/10'
+                    : 'inset-2.5 bg-canvas/75'
+                }`}
+              >
+                <span className="px-3 py-1.5 rounded-lg border border-hairline bg-surface text-xs font-medium text-ink shadow-sm">
+                  {viewportDropZone === 'secondary'
+                    ? tr('松开在右侧对照分栏打开', 'Drop to open in side-by-side split pane')
+                    : tr('松开在当前视图打开', 'Drop to open in active pane')}
+                </span>
+                {viewportDropZone === 'primary' &&
+                  !(
+                    !zenMode &&
+                    secondaryDocId &&
+                    documents.some((d) => d.id === secondaryDocId)
+                  ) && (
+                    <span className="text-[11px] text-ink-secondary bg-surface/90 px-2 py-0.5 rounded">
+                      {tr(
+                        '拖向右侧边缘可分屏对照打开',
+                        'Drag near the right edge to open side-by-side'
+                      )}
+                    </span>
+                  )}
+              </div>
+            )}
             {/* External Disk Change Banner */}
             {externalChangePrompt && externalChangePrompt.docId === activeDoc.id && (
               <div className="no-print absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2.5 px-3.5 py-2 rounded-xl border border-hairline bg-surface shadow-lg text-xs text-ink">
-                <span>磁盘上的「{externalChangePrompt.title}」已被外部修改</span>
+                <span>
+                  {tr(
+                    `磁盘上的「${externalChangePrompt.title}」已被外部修改`,
+                    `"${externalChangePrompt.title}" was modified externally on disk`
+                  )}
+                </span>
                 <button
                   type="button"
                   onClick={() => {
@@ -5374,11 +6177,11 @@ export default function App() {
                       )
                     );
                     setExternalChangePrompt(null);
-                    showToast('已重新加载磁盘最新版本');
+                    showToast(tr('已重新加载磁盘最新版本', 'Reloaded latest version from disk'));
                   }}
-                  className="px-2 py-1 rounded-md bg-accent text-accent-fg font-medium hover:opacity-90 cursor-pointer"
+                  className="px-2 py-1 rounded-md bg-accent text-accent-fg font-medium hover:opacity-90 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  重新加载
+                  {tr('重新加载', 'Reload')}
                 </button>
                 <button
                   type="button"
@@ -5389,9 +6192,9 @@ export default function App() {
                     );
                     setExternalChangePrompt(null);
                   }}
-                  className="px-2 py-1 rounded-md border border-hairline text-ink-secondary hover:text-ink hover:bg-subtle cursor-pointer"
+                  className="px-2 py-1 rounded-md border border-hairline text-ink-secondary hover:text-ink hover:bg-subtle whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  保留当前
+                  {tr('保留当前', 'Keep Current')}
                 </button>
               </div>
             )}
@@ -5761,88 +6564,25 @@ export default function App() {
 
             {activeDocKind === 'todo' && (
               <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
-                {mode === 'source' ? (
-                  <div className="flex-1 min-w-0 min-h-0">
-                    <SourceEditor
-                      ref={sourceEditorRef}
-                      docId={activeDoc.id}
-                      language="json"
-                      value={activeDoc.content}
-                      onChange={updateActiveContent}
-                      onEditorBlur={() => {
-                        void handleAutoSaveDoc(activeDoc.id);
-                      }}
-                      enableMultiCursorSelectWord={true}
-                      typewriterScroll={Boolean(settings.typewriterScroll)}
-                      showLineNumbers={true}
-                      focusMode={false}
-                      canvasWidth={settings.canvasWidth}
-                      searchMatches={sourceSearchMatches}
-                      activeSearchMatchIndex={safeMatchIndex}
-                    />
-                  </div>
-                ) : mode === 'split' ? (
-                  <div className="flex-1 min-w-0 min-h-0 flex">
-                    <div className="flex-1 min-w-0 min-h-0 flex border-r border-hairline">
-                      <Suspense
-                        fallback={
-                          <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
-                            正在加载待办卡片看板...
-                          </div>
-                        }
-                      >
-                        <TodoBoardViewer
-                          docId={activeDoc.id}
-                          title={activeDoc.title}
-                          content={activeDoc.content}
-                          readOnly={activeDoc.readOnly}
-                          onChange={updateActiveContent}
-                          onSwitchToSource={() => setMode('source')}
-                          onConvertToMarkdown={handleOpenConvertedMarkdown}
-                          onNotify={showToast}
-                        />
-                      </Suspense>
+                <Suspense
+                  fallback={
+                    <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
+                      {tr('正在加载待办视图...', 'Loading todo view...')}
                     </div>
-                    <div className="w-[42%] min-w-[280px] max-w-[55%] min-h-0 flex">
-                      <SourceEditor
-                        ref={sourceEditorRef}
-                        docId={activeDoc.id}
-                        language="json"
-                        value={activeDoc.content}
-                        onChange={updateActiveContent}
-                        onEditorBlur={() => {
-                          void handleAutoSaveDoc(activeDoc.id);
-                        }}
-                        enableMultiCursorSelectWord={true}
-                        typewriterScroll={Boolean(settings.typewriterScroll)}
-                        showLineNumbers={true}
-                        focusMode={false}
-                        canvasWidth="wide"
-                        searchMatches={sourceSearchMatches}
-                        activeSearchMatchIndex={safeMatchIndex}
-                      />
-                    </div>
-                  </div>
-                ) : (
-                  <Suspense
-                    fallback={
-                      <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
-                        正在加载待办卡片看板...
-                      </div>
-                    }
-                  >
-                    <TodoBoardViewer
-                      docId={activeDoc.id}
-                      title={activeDoc.title}
-                      content={activeDoc.content}
-                      readOnly={activeDoc.readOnly}
-                      onChange={updateActiveContent}
-                      onSwitchToSource={() => setMode('source')}
-                      onConvertToMarkdown={handleOpenConvertedMarkdown}
-                      onNotify={showToast}
-                    />
-                  </Suspense>
-                )}
+                  }
+                >
+                  <TodoBoardViewer
+                    docId={activeDoc.id}
+                    title={activeDoc.title}
+                    content={activeDoc.content}
+                    readOnly={activeDoc.readOnly}
+                    viewMode={todoViewMode}
+                    onViewModeChange={handleTodoViewModeChange}
+                    onChange={updateActiveContent}
+                    onConvertToMarkdown={handleOpenConvertedMarkdown}
+                    onNotify={showToast}
+                  />
+                </Suspense>
               </div>
             )}
 
@@ -6023,8 +6763,11 @@ export default function App() {
                         <div
                           role="separator"
                           aria-orientation="vertical"
-                          aria-label="拖动调整左右分栏宽度"
-                          title="左右拖动调整栏宽（双击恢复 50:50）"
+                          aria-label={tr('拖动调整左右分栏宽度', 'Drag to resize split panes')}
+                          title={tr(
+                            '左右拖动调整栏宽（双击恢复 50:50）',
+                            'Drag to resize split panes (double-click to reset 50:50)'
+                          )}
                           onMouseDown={(e) => {
                             e.preventDefault();
                             setIsDraggingSplit(true);
@@ -6076,7 +6819,7 @@ export default function App() {
               <div
                 role="status"
                 aria-live="polite"
-                className="no-print fixed bottom-3 left-5 z-30 px-3 py-1.5 rounded-lg bg-surface border border-hairline text-xs text-ink-secondary shadow-sm pointer-events-none"
+                className="no-print absolute bottom-3 left-4 z-30 px-3 py-1.5 rounded-lg bg-surface border border-hairline text-xs text-ink-secondary shadow-sm pointer-events-none"
               >
                 {statusMessage}
               </div>
@@ -6093,40 +6836,48 @@ export default function App() {
                 {statsPopoverOpen && (
                   <div
                     role="dialog"
-                    aria-label="文稿字数与结构统计"
+                    aria-label={tr('文稿字数与结构统计', 'Document Word & Structure Statistics')}
                     className="mb-2 w-56 rounded-xl border border-hairline bg-surface p-3 shadow-lg text-xs text-ink space-y-1.5"
                   >
                     <div className="text-[11px] font-semibold text-ink-secondary pb-1 border-b border-hairline/70">
-                      文稿统计详情
+                      {tr('文稿统计详情', 'Document Statistics')}
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-ink-muted">中文 / 字符块</span>
-                      <span className="tabular-nums font-medium">{stats.cjkChars} 字</span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-ink-muted">英文 / 单词</span>
-                      <span className="tabular-nums font-medium">{stats.latinWords} 词</span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-ink-muted">预计阅读时间</span>
+                      <span className="text-ink-muted">{tr('中文 / 字符块', 'CJK Characters')}</span>
                       <span className="tabular-nums font-medium">
-                        约 {stats.readingMinutes} 分钟
+                        {isEn ? `${stats.cjkChars}` : `${stats.cjkChars} 字`}
                       </span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-ink-muted">总行数</span>
-                      <span className="tabular-nums font-medium">{stats.lineCount} 行</span>
+                      <span className="text-ink-muted">{tr('英文 / 单词', 'Latin Words')}</span>
+                      <span className="tabular-nums font-medium">
+                        {isEn ? `${stats.latinWords}` : `${stats.latinWords} 词`}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-ink-muted">{tr('预计阅读时间', 'Reading Time')}</span>
+                      <span className="tabular-nums font-medium">
+                        {isEn
+                          ? `~${stats.readingMinutes} min`
+                          : `约 ${stats.readingMinutes} 分钟`}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-ink-muted">{tr('总行数', 'Total Lines')}</span>
+                      <span className="tabular-nums font-medium">
+                        {isEn ? `${stats.lineCount}` : `${stats.lineCount} 行`}
+                      </span>
                     </div>
                     {stats.taskTotal > 0 && (
                       <div className="flex items-center justify-between">
-                        <span className="text-ink-muted">待办完成进度</span>
+                        <span className="text-ink-muted">{tr('待办完成进度', 'Tasks Completed')}</span>
                         <span className="tabular-nums font-medium">
                           {stats.taskDone} / {stats.taskTotal}
                         </span>
                       </div>
                     )}
                     <div className="flex items-center justify-between">
-                      <span className="text-ink-muted">体积占用</span>
+                      <span className="text-ink-muted">{tr('体积占用', 'Size')}</span>
                       <span className="tabular-nums font-medium">
                         {stats.byteSize >= 1024
                           ? `${(stats.byteSize / 1024).toFixed(1)} KB`
@@ -6134,7 +6885,7 @@ export default function App() {
                       </span>
                     </div>
                     <div className="flex items-center justify-between pt-1 border-t border-hairline/70">
-                      <span className="text-ink-muted">文件编码</span>
+                      <span className="text-ink-muted">{tr('文件编码', 'Encoding')}</span>
                       <span className="flex items-center gap-1.5">
                         <span className="font-code font-medium text-[11px]">
                           {activeDoc.encoding || 'UTF-8'}
@@ -6147,7 +6898,7 @@ export default function App() {
                               onClick={handleConvertActiveEncodingToUtf8}
                               className="px-1.5 py-0.5 rounded border border-hairline bg-canvas hover:bg-subtle text-[10px] text-accent whitespace-nowrap shrink-0 cursor-pointer"
                             >
-                              转为 UTF-8
+                              {tr('转为 UTF-8', 'Convert to UTF-8')}
                             </button>
                           )}
                       </span>
@@ -6157,14 +6908,17 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setStatsPopoverOpen((prev) => !prev)}
-                  title="点击查看字数、行数、编码格式与阅读耗时详情"
-                  className={`px-2 py-0.5 rounded-md text-[11px] tabular-nums transition-colors cursor-pointer ${
+                  title={tr(
+                    '点击查看字数、行数、编码格式与阅读耗时详情',
+                    'Click to view word count, lines, encoding, and reading time'
+                  )}
+                  className={`px-2 py-0.5 rounded-md text-[11px] tabular-nums transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     statsPopoverOpen
                       ? 'bg-subtle text-ink border border-hairline'
                       : 'text-ink-muted/70 hover:text-ink hover:bg-subtle/80'
                   }`}
                 >
-                  {stats.totalUnits} 字
+                  {isEn ? `${stats.totalUnits} words` : `${stats.totalUnits} 字`}
                   {activeDoc.encoding && activeDoc.encoding !== 'UTF-8'
                     ? ` · ${activeDoc.encoding}`
                     : ''}
@@ -6184,8 +6938,11 @@ export default function App() {
                 <div
                   role="separator"
                   aria-orientation="vertical"
-                  aria-label="拖动调整对照分栏宽度"
-                  title="拖动调整宽度，双击还原 50/50"
+                  aria-label={tr('拖动调整对照分栏宽度', 'Drag to resize reference pane')}
+                  title={tr(
+                    '拖动调整宽度，双击还原 50/50',
+                    'Drag to resize, double-click to reset 50/50'
+                  )}
                   onDoubleClick={() => setSecondarySplitWidth(50)}
                   onMouseDown={(e) => {
                     e.preventDefault();
@@ -6214,9 +6971,9 @@ export default function App() {
                   }`}
                 />
                 <ErrorBoundary
-                  scopeLabel="对照分栏"
+                  scopeLabel={tr('对照分栏', 'Split Reference Pane')}
                   resetKey={secondaryDoc.id}
-                  fallbackActionLabel="关闭分栏"
+                  fallbackActionLabel={tr('关闭分栏', 'Close Split Pane')}
                   onFallbackAction={() => setSecondaryDocId(null)}
                 >
                   <Suspense
@@ -6225,7 +6982,7 @@ export default function App() {
                         style={{ width: `${secondarySplitWidth}%`, flex: '0 0 auto' }}
                         className="no-print min-w-[260px] border-l border-hairline bg-canvas flex items-center justify-center text-xs text-ink-muted"
                       >
-                        正在加载对照分栏...
+                        {tr('正在加载对照分栏...', 'Loading split pane...')}
                       </div>
                     }
                   >
@@ -6238,6 +6995,9 @@ export default function App() {
                       imageAssets={imageAssets}
                       onOpenRelativeDoc={(href) => {
                         void handleOpenRelativeDoc(href);
+                      }}
+                      onDropSidebarPayload={(payload) => {
+                        void handleDropSidebarPayload(payload, 'secondary');
                       }}
                       onSelectSecondaryDoc={(nextId) => setSecondaryDocId(nextId)}
                       onSwapWithPrimary={() => {
@@ -6307,16 +7067,25 @@ export default function App() {
             activeId={activeOutlineId}
             emptyHint={
               activeDocKind === 'pdf'
-                ? '当前 PDF 未内嵌书签目录'
+                ? tr('当前 PDF 未内嵌书签目录', 'This PDF has no embedded bookmarks')
                 : activeDocKind === 'epub'
-                  ? '当前 EPUB 未包含章节目录'
+                  ? tr('当前 EPUB 未包含章节目录', 'This EPUB has no chapter table of contents')
                   : activeDocKind === 'app'
-                    ? '安装包无文档大纲，可切换源码模式浏览清单与包内文件'
+                    ? tr(
+                        '安装包无文档大纲，可切换源码模式浏览清单与包内文件',
+                        'App packages have no outline; switch to Source mode to inspect manifest & files'
+                      )
                     : activeDocKind === 'dxf'
-                      ? 'CAD 图纸支持在右侧「图层」面板按图层开关显隐或切换 DXF 源码模式'
+                      ? tr(
+                          'CAD 图纸支持在右侧「图层」面板按图层开关显隐或切换 DXF 源码模式',
+                          'Toggle CAD layers in the Layers panel or switch to DXF Source mode'
+                        )
                       : activeDocKind === 'todo'
-                        ? '待办卡片看板支持在顶部快速筛选任务或切换 JSON / 双屏视图'
-                        : '当前文档暂无标题大纲'
+                        ? tr(
+                            '待办支持在「大纲」与「看板」两种视图间无缝切换，并按 #标签 快速筛选',
+                            'Switch seamlessly between Outline and Board views or filter tasks by #tag'
+                          )
+                        : tr('当前文档暂无标题大纲', 'No headings in current document')
             }
             showBacklinksTab={activeDocKind === 'markdown'}
             backlinks={activeBacklinks}
@@ -6608,7 +7377,7 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* Quick Open File, Content Search & Command Palette (Ctrl+P / Ctrl+Shift+P) */}
+      {/* Super Panel: Quick Open, Smart Clipboard Recognition, Toolkit, Clipboard History & Commands */}
       <CommandPaletteModal
         open={paletteState.open}
         initialMode={paletteState.mode}
@@ -6620,6 +7389,10 @@ export default function App() {
         diskIndexStatus={diskIndexStatus}
         commands={paletteCommands}
         onClose={() => setPaletteState((p) => ({ ...p, open: false }))}
+        onNotify={showToast}
+        onInsertIntoActiveDoc={handleInsertFromSuperPanel}
+        onOpenVirtualDoc={handleOpenVirtualDocFromSuperPanel}
+        onQuickAppendTodo={handleQuickAppendTodo}
         onOpenDiskSearchSettings={handleOpenDiskSearchSettings}
         onSelectDoc={(id) => {
           if (id !== activeDoc.id) {
@@ -6730,7 +7503,12 @@ export default function App() {
                     : d
                 )
               );
-              showToast('已恢复历史快照内容（原版本已自动备份）');
+              showToast(
+                tr(
+                  '已恢复历史快照内容（原版本已自动备份）',
+                  'Restored snapshot (previous version backed up automatically)'
+                )
+              );
             }}
           />
         </Suspense>
@@ -6755,19 +7533,22 @@ export default function App() {
           >
             <div className="space-y-1.5">
               <h2 id="window-close-confirm-title" className="text-sm font-semibold">
-                仍有未保存到本地文件的文稿
+                {tr('仍有未保存到本地文件的文稿', 'Unsaved Drafts Remaining')}
               </h2>
               <p className="text-xs text-ink-muted leading-relaxed">
-                存在尚未保存到磁盘路径的新建或修改文稿，确定直接退出吗？（草稿仍会保留在本地缓存中）
+                {tr(
+                  '存在尚未保存到磁盘路径的新建或修改文稿，确定直接退出吗？（草稿仍会保留在本地缓存中）',
+                  'Some new or modified documents have not been saved to disk yet. Exit anyway? (Drafts remain cached locally.)'
+                )}
               </p>
             </div>
             <div className="flex items-center justify-end gap-2 text-xs">
               <button
                 type="button"
                 onClick={() => setPendingWindowClose(false)}
-                className="px-3 py-1.5 rounded-lg border border-hairline text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+                className="px-3 py-1.5 rounded-lg border border-hairline text-ink-secondary hover:text-ink hover:bg-subtle transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                取消
+                {tr('取消', 'Cancel')}
               </button>
               <button
                 type="button"
@@ -6775,9 +7556,9 @@ export default function App() {
                   setPendingWindowClose(false);
                   void closeNativeWindow();
                 }}
-                className="px-3 py-1.5 rounded-lg bg-accent text-accent-fg font-medium hover:opacity-90 transition-opacity cursor-pointer"
+                className="px-3 py-1.5 rounded-lg bg-accent text-accent-fg font-medium hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
               >
-                退出窗口
+                {tr('退出窗口', 'Exit Window')}
               </button>
             </div>
           </div>
@@ -6807,19 +7588,25 @@ export default function App() {
             >
               <div className="space-y-1.5">
                 <h2 id="remove-folder-confirm-title" className="text-sm font-semibold">
-                  移除文件夹“{targetFolder.folderName}”？
+                  {tr(
+                    `移除文件夹“${targetFolder.folderName}”？`,
+                    `Remove folder "${targetFolder.folderName}"?`
+                  )}
                 </h2>
                 <p className="text-xs text-ink-muted leading-relaxed">
-                  仅会从左侧项目列表移除，不会删除本地磁盘上的任何文件。
+                  {tr(
+                    '仅会从左侧项目列表移除，不会删除本地磁盘上的任何文件。',
+                    'This only removes the folder from the Projects sidebar and does not delete any files on disk.'
+                  )}
                 </p>
               </div>
               <div className="flex items-center justify-end gap-2 text-xs">
                 <button
                   type="button"
                   onClick={() => setPendingRemoveFolderId(null)}
-                  className="px-3 py-1.5 rounded-lg border border-hairline text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+                  className="px-3 py-1.5 rounded-lg border border-hairline text-ink-secondary hover:text-ink hover:bg-subtle transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  取消
+                  {tr('取消', 'Cancel')}
                 </button>
                 <button
                   type="button"
@@ -6827,9 +7614,9 @@ export default function App() {
                     handleCloseWorkspaceFolder(targetFolder.id);
                     setPendingRemoveFolderId(null);
                   }}
-                  className="px-3 py-1.5 rounded-lg bg-accent text-accent-fg font-medium hover:opacity-90 transition-opacity cursor-pointer"
+                  className="px-3 py-1.5 rounded-lg bg-accent text-accent-fg font-medium hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  确认移除
+                  {tr('确认移除', 'Remove')}
                 </button>
               </div>
             </div>
@@ -6855,19 +7642,25 @@ export default function App() {
           >
             <div className="space-y-1.5">
               <h2 id="close-confirm-title" className="text-sm font-semibold">
-                保存对“{pendingCloseDoc.title || '无标题'}”的更改？
+                {tr(
+                  `保存对“${pendingCloseDoc.title || '无标题'}”的更改？`,
+                  `Save changes to "${pendingCloseDoc.title || 'Untitled'}"?`
+                )}
               </h2>
               <p className="text-xs text-ink-muted leading-relaxed">
-                关闭后未保存到本地文件的修改将会丢失。
+                {tr(
+                  '关闭后未保存到本地文件的修改将会丢失。',
+                  'Unsaved modifications will be lost if you close without saving.'
+                )}
               </p>
             </div>
             <div className="flex items-center justify-end gap-2 text-xs">
               <button
                 type="button"
                 onClick={() => setPendingCloseDocId(null)}
-                className="px-3 py-1.5 rounded-lg border border-hairline text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+                className="px-3 py-1.5 rounded-lg border border-hairline text-ink-secondary hover:text-ink hover:bg-subtle transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                取消
+                {tr('取消', 'Cancel')}
               </button>
               <button
                 type="button"
@@ -6876,9 +7669,9 @@ export default function App() {
                   setPendingCloseDocId(null);
                   performCloseDoc(id);
                 }}
-                className="px-3 py-1.5 rounded-lg border border-hairline text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+                className="px-3 py-1.5 rounded-lg border border-hairline text-ink-secondary hover:text-ink hover:bg-subtle transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                不保存
+                {tr('不保存', "Don't Save")}
               </button>
               <button
                 type="button"
@@ -6890,14 +7683,15 @@ export default function App() {
                     performCloseDoc(id);
                   }
                 }}
-                className="px-3 py-1.5 rounded-lg bg-accent text-accent-fg font-medium hover:opacity-90 transition-opacity cursor-pointer"
+                className="px-3 py-1.5 rounded-lg bg-accent text-accent-fg font-medium hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
               >
-                保存并关闭
+                {tr('保存并关闭', 'Save & Close')}
               </button>
             </div>
           </div>
         </div>
       )}
     </div>
+    </I18nProvider>
   );
 }

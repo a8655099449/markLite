@@ -1,5 +1,6 @@
 import React from 'react';
 import { CheckCircle2, Download, RefreshCw, RotateCcw, X } from './ThemedIcons';
+import { useI18n } from '../i18n';
 import type { DesktopUpdateController } from '../hooks/useDesktopUpdate';
 import {
   formatByteSize,
@@ -16,6 +17,7 @@ export const UpdateControls: React.FC<UpdateControlsProps> = ({
   update,
   controller,
 }) => {
+  const { tr } = useI18n();
   const {
     installer,
     nativeInstallerSupported,
@@ -39,8 +41,14 @@ export const UpdateControls: React.FC<UpdateControlsProps> = ({
           <div className="flex items-center justify-between gap-2 text-[11px] text-ink-secondary tabular-nums">
             <span>
               {percent === undefined
-                ? `正在连接下载 v${installer.version}…`
-                : `下载 v${installer.version} · ${percent}%`}
+                ? tr(
+                    `正在连接下载 v${installer.version}…`,
+                    `Connecting to download v${installer.version}…`
+                  )
+                : tr(
+                    `下载 v${installer.version} · ${percent}%`,
+                    `Downloading v${installer.version} · ${percent}%`
+                  )}
             </span>
             {installer.bytesPerSecond > 0 && (
               <span className="text-ink-muted">
@@ -60,10 +68,10 @@ export const UpdateControls: React.FC<UpdateControlsProps> = ({
         <button
           type="button"
           onClick={cancelDownload}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-hairline text-xs text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer shrink-0"
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-hairline text-xs text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer shrink-0 whitespace-nowrap"
         >
           <X className="w-3.5 h-3.5" aria-hidden="true" />
-          <span>取消</span>
+          <span>{tr('取消', 'Cancel')}</span>
         </button>
       </div>
     );
@@ -78,8 +86,14 @@ export const UpdateControls: React.FC<UpdateControlsProps> = ({
         <RefreshCw className="w-3.5 h-3.5 animate-spin text-accent" aria-hidden="true" />
         <span>
           {installer.status === 'verifying'
-            ? `正在校验 v${installer.version} (SHA-256)…`
-            : `正在重启并安装 v${installer.version}…`}
+            ? tr(
+                `正在校验 v${installer.version} (SHA-256)…`,
+                `Verifying v${installer.version} (SHA-256)…`
+              )
+            : tr(
+                `正在重启并安装 v${installer.version}…`,
+                `Restarting & installing v${installer.version}…`
+              )}
         </span>
       </span>
     );
@@ -92,28 +106,33 @@ export const UpdateControls: React.FC<UpdateControlsProps> = ({
         <span className="inline-flex items-center gap-1 text-[11px] text-ink-muted">
           <CheckCircle2 className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
           <span>
-            {installer.signed ? '数字签名已验证' : '未签名 · SHA-256 已校验'}
+            {installer.signed
+              ? tr('数字签名已验证', 'Signature verified')
+              : tr('未签名 · SHA-256 已校验', 'Unsigned · SHA-256 verified')}
           </span>
         </span>
         <button
           type="button"
           onClick={() => install(installer.version)}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-accent-fg text-xs font-medium hover:opacity-90 transition-opacity cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-accent-fg text-xs font-medium hover:opacity-90 transition-opacity cursor-pointer whitespace-nowrap"
         >
           <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
           <span>
             {matchesLatest
-              ? '重启并更新'
-              : `重启并更新至 v${installer.version}`}
+              ? tr('重启并更新', 'Restart & Update')
+              : tr(
+                  `重启并更新至 v${installer.version}`,
+                  `Restart & Update to v${installer.version}`
+                )}
           </span>
         </button>
         {!matchesLatest && asset && (
           <button
             type="button"
             onClick={download}
-            className="px-2.5 py-1.5 rounded-lg border border-hairline text-xs text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+            className="px-2.5 py-1.5 rounded-lg border border-hairline text-xs text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
           >
-            下载 v{latestVersion}
+            {tr(`下载 v${latestVersion}`, `Download v${latestVersion}`)}
           </button>
         )}
       </div>
@@ -127,10 +146,10 @@ export const UpdateControls: React.FC<UpdateControlsProps> = ({
         href={asset.browserDownloadUrl}
         target="_blank"
         rel="noopener noreferrer"
-        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-accent-fg text-xs font-medium hover:opacity-90 transition-opacity"
+        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-accent-fg text-xs font-medium hover:opacity-90 transition-opacity whitespace-nowrap"
       >
         <Download className="w-3.5 h-3.5" aria-hidden="true" />
-        <span>下载 {asset.name}</span>
+        <span>{tr(`下载 ${asset.name}`, `Download ${asset.name}`)}</span>
         {asset.size > 0 && (
           <span className="opacity-85 tabular-nums">
             ({formatByteSize(asset.size)})
@@ -150,13 +169,13 @@ export const UpdateControls: React.FC<UpdateControlsProps> = ({
       <button
         type="button"
         onClick={download}
-        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-accent-fg text-xs font-medium hover:opacity-90 transition-opacity cursor-pointer"
+        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-accent-fg text-xs font-medium hover:opacity-90 transition-opacity cursor-pointer whitespace-nowrap"
       >
         <Download className="w-3.5 h-3.5" aria-hidden="true" />
         <span>
           {installer.status === 'error'
-            ? '重试下载'
-            : `更新至 v${latestVersion}`}
+            ? tr('重试下载', 'Retry Download')
+            : tr(`更新至 v${latestVersion}`, `Update to v${latestVersion}`)}
         </span>
         {asset.size > 0 && (
           <span className="opacity-85 tabular-nums">
@@ -170,9 +189,9 @@ export const UpdateControls: React.FC<UpdateControlsProps> = ({
           href={asset.browserDownloadUrl}
           target="_blank"
           rel="noopener noreferrer"
-          className="px-2.5 py-1.5 rounded-lg border border-hairline text-xs text-ink-secondary hover:text-ink hover:bg-subtle transition-colors"
+          className="px-2.5 py-1.5 rounded-lg border border-hairline text-xs text-ink-secondary hover:text-ink hover:bg-subtle transition-colors whitespace-nowrap"
         >
-          手动下载安装包
+          {tr('手动下载安装包', 'Manual Download')}
         </a>
       )}
     </div>

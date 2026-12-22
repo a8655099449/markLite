@@ -1,86 +1,393 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  addInlineTagToText,
+  computeCollapsedState,
   computeTodoStats,
   createInitialTodoBoard,
-  createTodoCard,
-  filterTodoCards,
+  createTodoOutlineItem,
+  extractCleanTaskTitle,
+  extractKanbanCards,
+  extractOutlineMetadata,
+  filterOutlineItems,
+  getItemTaskStatus,
+  getSubtreeRange,
+  getTaskChildProgress,
+  indentItemSubtree,
+  isBlankPlaceholderBoard,
+  moveItemSubtree,
+  moveItemSubtreeToIndex,
+  moveKanbanCardSubtree,
+  outdentItemSubtree,
+  parseInlineTokens,
+  parseMultiLinePaste,
   parseTodoJson,
+  removeInlineTagFromText,
+  replaceCleanTaskTitle,
   serializeTodoBoard,
+  setInlineDueInText,
+  setInlinePriorityInText,
+  setOutlineItemStatus,
   todoBoardToMarkdown,
 } from './todoCodec';
 
-test('serializeTodoBoard and parseTodoJson round-trip cards with descriptions, images, and checklists', () => {
-  const board = createInitialTodoBoard('Q4 发布清单');
-  board.cards.push(
-    createTodoCard({
-      title: '核对 iOS 与 Android 图标',
-      description: '确保 .ipa 为苹果图标，.apk 为安卓图标。',
-      status: 'done',
-      priority: 'high',
-      tags: ['视觉', '图标'],
-      dueDate: '2026-12-30',
+test('createInitialTodoBoard generates version 2 outline with 1 empty task row and zero sample junk', () => {
+  const board = createInitialTodoBoard('今日速记');
+  assert.equal(board.format, 'marklite-todo');
+  assert.equal(board.version, 2);
+  assert.equal(board.title, '今日速记');
+  assert.equal(board.items.length, 1);
+  assert.equal(board.items[0].kind, 'task');
+  assert.equal(board.items[0].text, '');
+  assert.equal(board.items[0].done, false);
+  assert.equal(board.items[0].depth, 0);
+  assert.deepEqual(board.items[0].images, []);
+  assert.equal(isBlankPlaceholderBoard(board.items), true);
+  assert.deepEqual(extractKanbanCards(board.items), []);
+});
+
+test('serializeTodoBoard and parseTodoJson round-trip v2 sections, nested tasks, notes, images, and collapsed state', () => {
+  const board = createInitialTodoBoard('Q4 发布大纲');
+  board.items = [
+    createTodoOutlineItem({
+      id: 'sec-1',
+      kind: 'section',
+      text: '视觉与交互',
+    }),
+    createTodoOutlineItem({
+      id: 't-1',
+      kind: 'task',
+      text: '重构大纲待办视图 #视觉 !高优 @今天',
+      done: false,
+      status: 'doing',
+      depth: 0,
+      collapsed: true,
+      note: '保持居中纸面布局，零卡片边框。',
       images: [
         {
           id: 'img-1',
           src: 'data:image/png;base64,iVBORw0KGgo=',
-          alt: '图标预览',
+          alt: '纸面草图',
         },
       ],
-      checklist: [
-        { id: 'c1', text: '校验暗色主题', done: true },
-        { id: 'c2', text: '校验亮色主题', done: true },
-      ],
-    })
-  );
+    }),
+    createTodoOutlineItem({
+      id: 't-2',
+      kind: 'task',
+      text: '校验亮暗主题对比度 #视觉',
+      done: true,
+      depth: 1,
+    }),
+  ];
 
   const json = serializeTodoBoard(board);
   assert.ok(json.includes('"format": "marklite-todo"'));
+  assert.ok(json.includes('"version": 2'));
+  assert.ok(json.includes('"status": "doing"'));
 
   const parsed = parseTodoJson(json);
   assert.equal(parsed.parseError, null);
-  assert.equal(parsed.board.title, 'Q4 发布清单');
-  assert.equal(parsed.board.cards.length, 3);
-  const last = parsed.board.cards[2];
-  assert.equal(last.title, '核对 iOS 与 Android 图标');
-  assert.equal(last.images.length, 1);
-  assert.equal(last.images[0].alt, '图标预览');
-  assert.equal(last.checklist.length, 2);
+  assert.equal(parsed.board.version, 2);
+  assert.equal(parsed.board.title, 'Q4 发布大纲');
+  assert.equal(parsed.board.items.length, 3);
 
-  const stats = computeTodoStats(parsed.board.cards);
-  assert.equal(stats.total, 3);
+  const [sec, parent, child] = parsed.board.items;
+  assert.equal(sec.kind, 'section');
+  assert.equal(sec.depth, 0);
+  assert.equal(parent.text, '重构大纲待办视图 #视觉 !高优 @今天');
+  assert.equal(getItemTaskStatus(parent), 'doing');
+  assert.equal(parent.collapsed, true);
+  assert.equal(parent.note, '保持居中纸面布局，零卡片边框。');
+  assert.equal(parent.images.length, 1);
+  assert.equal(parent.images[0].alt, '纸面草图');
+  assert.equal(child.depth, 1);
+  assert.equal(child.done, true);
+
+  const stats = computeTodoStats(parsed.board.items);
+  assert.equal(stats.total, 2);
+  assert.equal(stats.doing, 1);
+  assert.equal(stats.todo, 0);
   assert.equal(stats.done, 1);
-  assert.equal(stats.completionPercent, 33);
+  assert.equal(stats.remaining, 1);
+  assert.equal(stats.completionPercent, 50);
+
+  const collapsed = computeCollapsedState(parsed.board.items);
+  assert.equal(collapsed.anyCollapsed, true);
+  assert.equal(collapsed.hiddenCountByIndex.get(1), 1);
+  assert.equal(collapsed.hiddenIndices.has(2), true);
 });
 
-test('parseTodoJson tolerates hand-written JSON arrays and reports syntax errors gracefully', () => {
+test('parseTodoJson losslessly migrates v1 three-column Kanban .todo files, hand-written arrays, and handles invalid JSON safely', () => {
+  const legacyV1Json = JSON.stringify({
+    format: 'marklite-todo',
+    version: 1,
+    title: '历史迭代看板',
+    cards: [
+      {
+        id: 'c-todo',
+        title: '整理发布日志',
+        description: '核对版本号与变更摘要',
+        status: 'todo',
+        priority: 'medium',
+        tags: ['文档'],
+        dueDate: '2026-12-30',
+        images: [{ id: 'img-9', src: 'data:image/png;base64,AAAA', alt: '截图' }],
+        checklist: [
+          { id: 'chk-1', text: '检查版本号', done: true },
+          { id: 'chk-2', text: '检查构建产物', done: false },
+        ],
+      },
+      {
+        id: 'c-doing',
+        title: '修复输入法回车',
+        status: 'doing',
+        priority: 'urgent',
+        tags: ['键盘流', 'IME'],
+        images: [],
+        checklist: [],
+      },
+      {
+        id: 'c-done',
+        title: '清理旧版三栏抽屉',
+        status: 'done',
+        priority: 'high',
+        tags: [],
+        images: [],
+        checklist: [],
+      },
+    ],
+  });
+
+  const migrated = parseTodoJson(legacyV1Json);
+  assert.equal(migrated.parseError, null);
+  assert.equal(migrated.board.version, 2);
+  assert.equal(migrated.board.title, '历史迭代看板');
+
+  // Expect sections in order: 进行中 -> 待办 -> 已完成
+  const sectionTitles = migrated.board.items
+    .filter((it) => it.kind === 'section')
+    .map((it) => it.text);
+  assert.deepEqual(sectionTitles, ['进行中', '待办', '已完成']);
+
+  const doingTask = migrated.board.items.find((it) => it.id === 'c-doing');
+  assert.ok(doingTask);
+  assert.equal(doingTask.done, false);
+  assert.equal(getItemTaskStatus(doingTask), 'doing');
+  assert.ok(doingTask.text.includes('!!紧急'));
+  assert.ok(doingTask.text.includes('#键盘流'));
+  assert.ok(doingTask.text.includes('#IME'));
+
+  const todoTaskIndex = migrated.board.items.findIndex((it) => it.id === 'c-todo');
+  assert.ok(todoTaskIndex >= 0);
+  const todoTask = migrated.board.items[todoTaskIndex];
+  assert.equal(todoTask.note, '核对版本号与变更摘要');
+  assert.equal(todoTask.images.length, 1);
+  assert.ok(todoTask.text.includes('#文档'));
+  assert.ok(todoTask.text.includes('@2026-12-30'));
+
+  // Legacy checklist items become depth: 1 child tasks immediately below parent
+  assert.equal(migrated.board.items[todoTaskIndex + 1].depth, 1);
+  assert.equal(migrated.board.items[todoTaskIndex + 1].text, '检查版本号');
+  assert.equal(migrated.board.items[todoTaskIndex + 1].done, true);
+  assert.equal(migrated.board.items[todoTaskIndex + 2].depth, 1);
+  assert.equal(migrated.board.items[todoTaskIndex + 2].done, false);
+
+  const doneTask = migrated.board.items.find((it) => it.id === 'c-done');
+  assert.ok(doneTask);
+  assert.equal(doneTask.done, true);
+  assert.ok(doneTask.text.includes('!高优'));
+
+  // Hand-written JSON array
   const handWritten = JSON.stringify([
     { title: '修 Bug', done: true, priority: 'high' },
-    { title: '写测试', status: 'doing' },
+    { title: '写测试', status: 'todo' },
   ]);
-  const res = parseTodoJson(handWritten, '快捷清单');
-  assert.equal(res.parseError, null);
-  assert.equal(res.board.cards.length, 2);
-  assert.equal(res.board.cards[0].status, 'done');
-  assert.equal(res.board.cards[1].status, 'doing');
+  const arrayParsed = parseTodoJson(handWritten, '快捷清单');
+  assert.equal(arrayParsed.parseError, null);
+  assert.equal(arrayParsed.board.title, '快捷清单');
+  assert.ok(arrayParsed.board.items.some((it) => it.text.includes('修 Bug') && it.done));
 
+  // Malformed JSON returns non-destructive parseError
   const broken = parseTodoJson('{ invalid json');
   assert.ok(broken.parseError !== null);
-  assert.equal(broken.board.cards.length, 0);
+  assert.equal(broken.board.items.length, 0);
 });
 
-test('filterTodoCards and todoBoardToMarkdown produce expected outputs', () => {
-  const board = createInitialTodoBoard('迭代看板');
-  const highOnly = filterTodoCards(board.cards, { priority: 'high' });
-  assert.equal(highOnly.length, 1);
+test('parseInlineTokens extracts #tags, !priority, and @due tokens without false positives on URLs, hex codes, or emails', () => {
+  const parsed = parseInlineTokens(
+    '联调登录接口 #后端 #Auth，修复 !高优 @2026-12-30 详见 https://example.com/a#sec color:#fff dev@marklite.app'
+  );
+  assert.deepEqual(parsed.tags, ['后端', 'Auth']);
+  assert.equal(parsed.priority, 'high');
+  assert.equal(parsed.dueLabel, '2026-12-30');
 
-  const byQuery = filterTodoCards(board.cards, { query: 'json' });
-  assert.equal(byQuery.length, 1);
-  assert.ok(byQuery[0].title.includes('JSON'));
+  // Reconstructed raw segments must match original text 100% character-for-character
+  const joined = parsed.segments.map((s) => s.raw).join('');
+  assert.equal(
+    joined,
+    '联调登录接口 #后端 #Auth，修复 !高优 @2026-12-30 详见 https://example.com/a#sec color:#fff dev@marklite.app'
+  );
 
-  const md = todoBoardToMarkdown(board);
-  assert.ok(md.includes('# 迭代看板'));
-  assert.ok(md.includes('## 待办 (1)'));
-  assert.ok(md.includes('- [ ] **整理本周核心任务目标**'));
-  assert.ok(md.includes('- [x] 拆分关键里程碑'));
+  const urgent = parseInlineTokens('线上回滚 !!紧急 @今天');
+  assert.equal(urgent.priority, 'urgent');
+  assert.equal(urgent.dueLabel, '今天');
+
+  const enThisWeek = parseInlineTokens('Ship release @this-week !high');
+  assert.equal(enThisWeek.dueLabel, 'this-week');
+  assert.equal(enThisWeek.priority, 'high');
 });
+
+test('parseMultiLinePaste converts headings, GFM checkboxes, bullets, numbered lists, and leading indents cleanly', () => {
+  const pasted = [
+    '## 今日重点',
+    '- [ ] 完成大纲重构 #视觉 !高优',
+    '  - [x] 数据层 codec 与迁移',
+    '  - [ ] 键盘流组件验证',
+    '    * 深度嵌套三级子项',
+    '1. 回归所有单元测试',
+  ].join('\n');
+
+  const items = parseMultiLinePaste(pasted, 0);
+  assert.equal(items.length, 6);
+  assert.equal(items[0].kind, 'section');
+  assert.equal(items[0].text, '今日重点');
+  assert.equal(items[0].depth, 0);
+
+  assert.equal(items[1].kind, 'task');
+  assert.equal(items[1].text, '完成大纲重构 #视觉 !高优');
+  assert.equal(items[1].depth, 0);
+  assert.equal(items[1].done, false);
+
+  assert.equal(items[2].depth, 1);
+  assert.equal(items[2].done, true);
+  assert.equal(items[2].text, '数据层 codec 与迁移');
+
+  assert.equal(items[3].depth, 1);
+  assert.equal(items[4].depth, 2);
+  assert.equal(items[4].text, '深度嵌套三级子项');
+
+  assert.equal(items[5].depth, 0);
+  assert.equal(items[5].text, '回归所有单元测试');
+});
+
+test('subtree indent, outdent, move, drag-reorder, child progress, ancestor-retaining filter, and Markdown export work accurately', () => {
+  let items = [
+    createTodoOutlineItem({ id: 'sec-a', kind: 'section', text: '研发模块' }),
+    createTodoOutlineItem({ id: 'a1', kind: 'task', text: '父任务 A #架构', depth: 0 }),
+    createTodoOutlineItem({ id: 'a2', kind: 'task', text: '兄弟任务 B', depth: 0 }),
+    createTodoOutlineItem({ id: 'a2-sub', kind: 'task', text: 'B 的子任务 #单测 !高优', depth: 1, done: true }),
+  ];
+
+  // Indent 'a2' (along with 'a2-sub') under 'a1' -> depths become 1 and 2
+  items = indentItemSubtree(items, 2);
+  assert.equal(items[2].depth, 1);
+  assert.equal(items[3].depth, 2);
+  assert.deepEqual(getSubtreeRange(items, 1), { start: 1, end: 3 });
+  assert.deepEqual(getTaskChildProgress(items, 1), { total: 2, done: 1 });
+
+  // Outdent 'a2' back to depth 0 -> 'a2-sub' returns to depth 1
+  items = outdentItemSubtree(items, 2);
+  assert.equal(items[2].depth, 0);
+  assert.equal(items[3].depth, 1);
+
+  // Move 'a2' subtree up above 'a1'
+  const movedUp = moveItemSubtree(items, 2, 'up');
+  assert.deepEqual(
+    movedUp.map((it) => it.id),
+    ['sec-a', 'a2', 'a2-sub', 'a1']
+  );
+
+  // Reject dropping 'a2' inside its own subtree (index 2)
+  const rejectedSelfDrop = moveItemSubtreeToIndex(movedUp, 1, 2);
+  assert.deepEqual(
+    rejectedSelfDrop.map((it) => it.id),
+    ['sec-a', 'a2', 'a2-sub', 'a1']
+  );
+
+  // Filter by '#单测' on deep child 'a2-sub': must retain owning section 'sec-a' and parent task 'a2', excluding unrelated 'a1'
+  const visibleByTag = filterOutlineItems(movedUp, { tag: '单测' });
+  assert.deepEqual(
+    Array.from(visibleByTag).sort((x, y) => x - y),
+    [0, 1, 2]
+  );
+
+  const meta = extractOutlineMetadata(movedUp);
+  assert.deepEqual(meta.tags, ['单测', '架构']);
+  assert.equal(meta.hasHighPriority, true);
+
+  const md = todoBoardToMarkdown({
+    format: 'marklite-todo',
+    version: 2,
+    title: '冲刺清单',
+    items: movedUp,
+    updatedAt: Date.now(),
+  });
+  assert.ok(md.includes('# 冲刺清单'));
+  assert.ok(md.includes('## 研发模块'));
+  assert.ok(md.includes('- [ ] 兄弟任务 B'));
+  assert.ok(md.includes('  - [x] B 的子任务 #单测 !高优'));
+  assert.ok(md.includes('- [ ] 父任务 A #架构'));
+});
+
+test('bi-directional Outline <-> Kanban helpers synchronize clean titles, tags, priorities, due dates, subtasks, and drag status transitions', () => {
+  let raw = '完成双视图融合 #体验 !高优 @今天';
+  assert.equal(extractCleanTaskTitle(raw), '完成双视图融合');
+
+  raw = replaceCleanTaskTitle(raw, '完成大纲与看板融合');
+  assert.equal(extractCleanTaskTitle(raw), '完成大纲与看板融合');
+  assert.deepEqual(parseInlineTokens(raw).tags, ['体验']);
+  assert.equal(parseInlineTokens(raw).priority, 'high');
+  assert.equal(parseInlineTokens(raw).dueLabel, '今天');
+
+  raw = setInlinePriorityInText(raw, 'urgent', false);
+  assert.equal(parseInlineTokens(raw).priority, 'urgent');
+  assert.equal(extractCleanTaskTitle(raw), '完成大纲与看板融合');
+
+  raw = setInlineDueInText(raw, '2026-12-31');
+  assert.equal(parseInlineTokens(raw).dueLabel, '2026-12-31');
+
+  raw = addInlineTagToText(raw, '看板');
+  assert.deepEqual(parseInlineTokens(raw).tags, ['体验', '看板']);
+
+  raw = removeInlineTagFromText(raw, '体验');
+  assert.deepEqual(parseInlineTokens(raw).tags, ['看板']);
+
+  raw = setInlinePriorityInText(raw, null, false);
+  raw = setInlineDueInText(raw, null);
+  assert.equal(parseInlineTokens(raw).priority, null);
+  assert.equal(parseInlineTokens(raw).dueLabel, null);
+
+  let items = [
+    createTodoOutlineItem({ id: 'sec-1', kind: 'section', text: '本周冲刺' }),
+    createTodoOutlineItem({ id: 'card-1', kind: 'task', text: '完成双视图 #看板 !高优 @今天', depth: 0 }),
+    createTodoOutlineItem({ id: 'sub-1', kind: 'task', text: '子任务一', depth: 1, done: true }),
+    createTodoOutlineItem({ id: 'sub-2', kind: 'task', text: '子任务二', depth: 1, done: false }),
+    createTodoOutlineItem({ id: 'card-2', kind: 'task', text: '移除多余JSON模式', depth: 0, status: 'doing' }),
+  ];
+
+  const cards = extractKanbanCards(items);
+  assert.equal(cards.length, 2);
+  assert.equal(cards[0].cleanTitle, '完成双视图');
+  assert.equal(cards[0].sectionTitle, '本周冲刺');
+  assert.equal(cards[0].status, 'todo');
+  assert.equal(cards[0].priority, 'high');
+  assert.equal(cards[0].dueLabel, '今天');
+  assert.deepEqual(cards[0].tags, ['看板']);
+  assert.equal(cards[0].subtasks.length, 2);
+  assert.equal(cards[0].subtasks[0].item.done, true);
+  assert.equal(cards[1].status, 'doing');
+
+  // Move card-1 subtree into 'doing' before card-2
+  items = moveKanbanCardSubtree(items, cards[0].itemIndex, 'doing', cards[1].itemIndex);
+  const movedCards = extractKanbanCards(items);
+  assert.equal(movedCards[0].item.id, 'card-1');
+  assert.equal(movedCards[0].status, 'doing');
+  assert.equal(movedCards[0].subtasks.length, 2);
+
+  // Set card-2 to 'done'
+  const card2Idx = items.findIndex((it) => it.id === 'card-2');
+  items = setOutlineItemStatus(items, card2Idx, 'done');
+  assert.equal(items[card2Idx].done, true);
+  assert.equal(getItemTaskStatus(items[card2Idx]), 'done');
+});
+

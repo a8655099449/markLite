@@ -2,6 +2,8 @@
  * Pure helpers for the Markdown body EditorContextMenu positioning and item states.
  */
 
+import { trText } from '../i18n';
+
 export interface ContextMenuPosition {
   x: number;
   y: number;
@@ -42,9 +44,12 @@ export function resolveEditorContextMenuStates(params: {
   const { readOnly, editable, hasSelection, canFormatMarkdown } = params;
   const formatDisabled = readOnly || !canFormatMarkdown;
   const formatDisabledReason = readOnly
-    ? '当前文档为只读状态，无法整理格式'
+    ? trText(
+        '当前文档为只读状态，无法进行格式整理',
+        'Document is read-only and cannot be formatted'
+      )
     : !canFormatMarkdown
-      ? '仅支持整理 Markdown 文稿'
+      ? trText('仅支持对 Markdown 文稿进行格式整理', 'Format Document is only available for Markdown notes')
       : undefined;
 
   return {

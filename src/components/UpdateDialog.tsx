@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { ArrowUpRight, X } from './ThemedIcons';
+import { useI18n } from '../i18n';
 import type { DesktopUpdateController } from '../hooks/useDesktopUpdate';
 import { ReleaseNotes } from './ReleaseNotes';
 import { UpdateControls } from './UpdateControls';
@@ -9,6 +10,7 @@ interface UpdateDialogProps {
 }
 
 export const UpdateDialog: React.FC<UpdateDialogProps> = ({ controller }) => {
+  const { isEn, tr } = useI18n();
   const { promptUpdate, installer, dismissPrompt, skipVersion } = controller;
 
   useEffect(() => {
@@ -51,19 +53,30 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ controller }) => {
               id="update-dialog-title"
               className="text-sm font-semibold text-ink"
             >
-              发现新版本 v{promptUpdate.latestVersion}
+              {tr(
+                `发现新版本 v${promptUpdate.latestVersion}`,
+                `New Version Available v${promptUpdate.latestVersion}`
+              )}
             </h2>
             <p className="text-[11px] text-ink-muted mt-0.5 tabular-nums">
-              当前版本 v{promptUpdate.currentVersion}
+              {tr(
+                `当前版本 v${promptUpdate.currentVersion}`,
+                `Current v${promptUpdate.currentVersion}`
+              )}
               {promptUpdate.publishedAt
-                ? ` · 发布于 ${new Date(promptUpdate.publishedAt).toLocaleDateString('zh-CN')}`
+                ? tr(
+                    ` · 发布于 ${new Date(promptUpdate.publishedAt).toLocaleDateString('zh-CN')}`,
+                    ` · Released ${new Date(promptUpdate.publishedAt).toLocaleDateString(
+                      isEn ? 'en-US' : 'zh-CN'
+                    )}`
+                  )
                 : ''}
             </p>
           </div>
           <button
             type="button"
             onClick={dismissPrompt}
-            aria-label="关闭更新提示"
+            aria-label={tr('关闭更新提示', 'Close update dialog')}
             className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" aria-hidden="true" />
@@ -73,7 +86,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ controller }) => {
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-xs font-semibold text-ink-secondary">
-              版本更新内容
+              {tr('版本更新内容', 'Release Notes')}
             </h3>
             {promptUpdate.htmlUrl && (
               <a
@@ -82,7 +95,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ controller }) => {
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-0.5 text-xs text-ink-secondary hover:text-ink underline underline-offset-4"
               >
-                <span>查看发行页</span>
+                <span>{tr('查看发行页', 'View Release')}</span>
                 <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
               </a>
             )}
@@ -97,17 +110,17 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({ controller }) => {
             <button
               type="button"
               onClick={() => skipVersion(promptUpdate.latestVersion!)}
-              className="mr-auto px-2.5 py-1.5 rounded-lg text-xs text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+              className="mr-auto px-2.5 py-1.5 rounded-lg text-xs text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
             >
-              跳过此版本
+              {tr('跳过此版本', 'Skip This Version')}
             </button>
           )}
           <button
             type="button"
             onClick={dismissPrompt}
-            className="px-3 py-1.5 rounded-lg border border-hairline text-xs text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+            className="px-3 py-1.5 rounded-lg border border-hairline text-xs text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
           >
-            {downloading ? '后台下载' : '稍后'}
+            {downloading ? tr('后台下载', 'Download in Background') : tr('稍后', 'Later')}
           </button>
           <UpdateControls update={promptUpdate} controller={controller} />
         </div>

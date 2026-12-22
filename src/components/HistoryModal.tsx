@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Camera, Clock, History, RotateCcw, Trash2, X } from './ThemedIcons';
+import { useI18n } from '../i18n';
 import type { MarkdownDocument } from '../types/editor';
 import { getDocumentKind } from '../utils/docType';
 import { computeLineDiff } from '../utils/diffAndLinks';
@@ -32,6 +33,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
   onClose,
   onRestoreContent,
 }) => {
+  const { tr } = useI18n();
   const [snapshots, setSnapshots] = useState<DocumentSnapshot[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<HistoryViewMode>('diff');
@@ -95,7 +97,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="本地历史快照"
+      aria-label={tr('本地历史快照', 'Local History')}
       onClick={onClose}
       className="no-print fixed inset-0 z-50 bg-black/35 backdrop-blur-[1px] flex items-center justify-center p-4"
     >
@@ -107,20 +109,23 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             <History className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
             <h2 className="text-sm font-semibold text-ink truncate">
-              本地历史快照 · {doc.title || '无标题'}
+              {tr(
+                `本地历史快照 · ${doc.title || '无标题'}`,
+                `Local History · ${doc.title || 'Untitled'}`
+              )}
             </h2>
             <span className="text-[11px] text-ink-muted shrink-0">
-              （最多保留 20 份）
+              {tr('（最多保留 20 份）', '(up to 20 snapshots)')}
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={handleManualSnapshot}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-hairline bg-canvas text-xs text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-hairline bg-canvas text-xs text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
             >
               <Camera className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>立即存快照</span>
+              <span>{tr('立即存快照', 'Take Snapshot')}</span>
             </button>
             {snapshots.length > 0 && (
               <button
@@ -129,15 +134,15 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                   clearDocumentSnapshots(doc.id, doc.filePath);
                   reload();
                 }}
-                className="px-2 py-1 rounded-lg text-xs text-ink-muted hover:text-rose-600 hover:bg-subtle transition-colors cursor-pointer"
+                className="px-2 py-1 rounded-lg text-xs text-ink-muted hover:text-rose-600 hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
               >
-                清空
+                {tr('清空', 'Clear')}
               </button>
             )}
             <button
               type="button"
               onClick={onClose}
-              aria-label="关闭历史快照窗口"
+              aria-label={tr('关闭历史快照窗口', 'Close local history')}
               className="w-7 h-7 rounded-lg flex items-center justify-center text-ink-muted hover:text-ink hover:bg-subtle cursor-pointer"
             >
               <X className="w-4 h-4" aria-hidden="true" />
@@ -150,17 +155,20 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
           <div className="w-52 sm:w-60 shrink-0 border-r border-hairline overflow-y-auto p-2 space-y-1 bg-canvas/35">
             {snapshots.length === 0 ? (
               <div className="px-3 py-10 text-center text-xs text-ink-muted leading-relaxed">
-                暂无历史快照。保存文档时会自动记录，也可以点击右上角「立即存快照」。
+                {tr(
+                  '暂无历史快照。保存文档时会自动记录，也可以点击右上角「立即存快照」。',
+                  'No history snapshots yet. Snapshots are recorded automatically on save, or click "Take Snapshot".'
+                )}
               </div>
             ) : (
               snapshots.map((snap) => {
                 const active = selectedSnap?.id === snap.id;
                 const reasonLabel =
                   snap.reason === 'manual'
-                    ? '手动快照'
+                    ? tr('手动快照', 'Manual')
                     : snap.reason === 'before-restore'
-                      ? '恢复前备份'
-                      : '保存节点';
+                      ? tr('恢复前备份', 'Pre-restore')
+                      : tr('保存节点', 'Saved');
                 return (
                   <div
                     key={snap.id}
@@ -174,12 +182,14 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 text-xs font-medium">
                         <Clock className="w-3 h-3 text-ink-muted shrink-0" aria-hidden="true" />
-                        <span className="truncate">{formatTime(snap.createdAt)}</span>
+                        <span className="truncate tabular-nums">{formatTime(snap.createdAt)}</span>
                       </div>
                       <div className="mt-0.5 text-[10px] text-ink-muted flex items-center gap-1.5">
                         <span>{reasonLabel}</span>
                         <span>·</span>
-                        <span>{snap.charCount} 字符</span>
+                        <span className="tabular-nums">
+                          {tr(`${snap.charCount} 字符`, `${snap.charCount} chars`)}
+                        </span>
                       </div>
                     </div>
                     <button
@@ -189,8 +199,8 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                         deleteDocumentSnapshot(snap.id);
                         reload();
                       }}
-                      title="删除此快照"
-                      aria-label="删除此快照"
+                      title={tr('删除此快照', 'Delete snapshot')}
+                      aria-label={tr('删除此快照', 'Delete snapshot')}
                       className="opacity-0 group-hover:opacity-100 p-1 rounded text-ink-muted hover:text-rose-600 cursor-pointer"
                     >
                       <Trash2 className="w-3 h-3" aria-hidden="true" />
@@ -209,14 +219,14 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                   <div className="flex items-center gap-2 flex-wrap">
                     <div
                       role="tablist"
-                      aria-label="历史快照查看模式"
+                      aria-label={tr('历史快照查看模式', 'Snapshot view mode')}
                       className="inline-flex items-center rounded-lg border border-hairline bg-canvas p-0.5 text-[11px]"
                     >
                       {(
                         [
-                          { id: 'diff', label: '差异对比' },
-                          { id: 'changes', label: '仅看改动' },
-                          { id: 'raw', label: '快照全文' },
+                          { id: 'diff', label: tr('差异对比', 'Diff') },
+                          { id: 'changes', label: tr('仅看改动', 'Changes Only') },
+                          { id: 'raw', label: tr('快照全文', 'Raw Text') },
                         ] as const
                       ).map((tab) => (
                         <button
@@ -225,7 +235,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                           role="tab"
                           aria-selected={viewMode === tab.id}
                           onClick={() => setViewMode(tab.id)}
-                          className={`px-2 py-0.5 rounded-md transition-colors cursor-pointer ${
+                          className={`px-2 py-0.5 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                             viewMode === tab.id
                               ? 'bg-subtle text-ink font-medium'
                               : 'text-ink-muted hover:text-ink'
@@ -244,7 +254,9 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                         -{lineDiff.removedCount}
                       </span>
                       {lineDiff.addedCount === 0 && lineDiff.removedCount === 0 && (
-                        <span className="text-[11px] text-ink-muted">与当前版本完全一致</span>
+                        <span className="text-[11px] text-ink-muted">
+                          {tr('与当前版本完全一致', 'Identical to current')}
+                        </span>
                       )}
                     </div>
                   </div>
@@ -263,10 +275,10 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                       onRestoreContent(doc.id, selectedSnap.content, selectedSnap.createdAt);
                       onClose();
                     }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-white text-xs font-medium hover:opacity-90 transition-opacity cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-accent-fg text-xs font-medium hover:opacity-90 transition-opacity cursor-pointer whitespace-nowrap"
                   >
                     <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>恢复到此版本</span>
+                    <span>{tr('恢复到此版本', 'Restore This Version')}</span>
                   </button>
                 </div>
 
@@ -276,7 +288,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                   </pre>
                 ) : displayedDiffLines.length === 0 ? (
                   <div className="flex-1 flex items-center justify-center text-xs text-ink-muted">
-                    此快照与当前内容没有差异
+                    {tr('此快照与当前内容没有差异', 'No differences from current version')}
                   </div>
                 ) : (
                   <div className="flex-1 overflow-y-auto p-3 font-mono text-xs leading-relaxed">
@@ -308,7 +320,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
               </>
             ) : (
               <div className="flex-1 flex items-center justify-center text-xs text-ink-muted">
-                选择左侧时间节点以对比差异并恢复
+                {tr('选择左侧时间节点以对比差异并恢复', 'Select a snapshot on the left to compare & restore')}
               </div>
             )}
           </div>
@@ -319,4 +331,3 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
 };
 
 export default HistoryModal;
-

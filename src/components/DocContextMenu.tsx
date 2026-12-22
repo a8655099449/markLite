@@ -17,6 +17,7 @@ import {
   Trash2,
   X,
 } from './ThemedIcons';
+import { useI18n } from '../i18n';
 import type { DocKind } from '../types/editor';
 
 export interface DocContextMenuTarget {
@@ -80,6 +81,7 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = React.memo(({
   onCloseRightTabs,
   onReopenClosedTab,
 }) => {
+  const { tr } = useI18n();
   const menuRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -90,8 +92,6 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = React.memo(({
       if (menuRef.current && targetNode && menuRef.current.contains(targetNode)) {
         return;
       }
-      // When right-clicking another tab directly, let its onContextMenu reposition
-      // the menu in-place without an unnecessary close+remount cycle.
       if (e.button === 2 && targetNode?.closest?.('[data-tab-context-target="1"]')) {
         return;
       }
@@ -114,7 +114,7 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = React.memo(({
     <div
       ref={menuRef}
       role="menu"
-      aria-label="文档操作菜单"
+      aria-label={tr('文档操作菜单', 'Document actions')}
       onMouseDown={(e) => e.stopPropagation()}
       onContextMenu={(e) => e.preventDefault()}
       style={{
@@ -122,7 +122,7 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = React.memo(({
         top: position.y,
         contain: 'layout style',
       }}
-      className="fixed z-50 w-48 rounded-xl border border-hairline bg-surface p-1 shadow-lg text-xs text-ink select-none"
+      className="fixed z-50 min-w-[200px] w-max max-w-[272px] rounded-xl border border-hairline bg-surface p-1 shadow-lg text-xs text-ink select-none"
     >
       <button
         type="button"
@@ -131,17 +131,17 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = React.memo(({
           onClose();
           onTogglePin();
         }}
-        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
       >
         {target.isPinned ? (
           <>
-            <PinOff className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-            <span>取消置顶</span>
+            <PinOff className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+            <span>{tr('取消置顶', 'Unpin')}</span>
           </>
         ) : (
           <>
-            <Pin className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-            <span>置顶文稿</span>
+            <Pin className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+            <span>{tr('置顶文稿', 'Pin Document')}</span>
           </>
         )}
       </button>
@@ -154,10 +154,10 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = React.memo(({
             onClose();
             onRename();
           }}
-          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
         >
-          <Pencil className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-          <span>重命名</span>
+          <Pencil className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+          <span>{tr('重命名', 'Rename')}</span>
         </button>
       )}
 
@@ -169,14 +169,18 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = React.memo(({
           onClose();
           onCopyPath();
         }}
-        className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left transition-colors ${
+        className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left transition-colors whitespace-nowrap ${
           target.filePath
             ? 'hover:bg-subtle cursor-pointer'
             : 'text-ink-muted/50 cursor-not-allowed'
         }`}
       >
-        <Copy className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-        <span>{target.filePath ? '复制路径' : '复制路径（未保存）'}</span>
+        <Copy className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+        <span>
+          {target.filePath
+            ? tr('复制路径', 'Copy Path')
+            : tr('复制路径（未保存）', 'Copy Path (Unsaved)')}
+        </span>
       </button>
 
       {onSave && (
@@ -187,13 +191,13 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = React.memo(({
             onClose();
             onSave();
           }}
-          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+          className="w-full flex items-center justify-between gap-4 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
         >
           <span className="flex items-center gap-2">
-            <Save className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-            <span>保存</span>
+            <Save className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+            <span>{tr('保存', 'Save')}</span>
           </span>
-          <span className="text-[10px] text-ink-muted">Ctrl+S</span>
+          <span className="text-[10px] text-ink-muted shrink-0">Ctrl+S</span>
         </button>
       )}
 
@@ -205,10 +209,10 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = React.memo(({
             onClose();
             onReveal();
           }}
-          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
         >
-          <FolderOpen className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-          <span>打开所在文件夹</span>
+          <FolderOpen className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+          <span>{tr('打开所在文件夹', 'Reveal in Folder')}</span>
         </button>
       )}
 
@@ -222,13 +226,13 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = React.memo(({
             onClose();
             onFormatMarkdown();
           }}
-          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+          className="w-full flex items-center justify-between gap-4 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
         >
           <span className="flex items-center gap-2">
-            <Sparkles className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
-            <span>整理 Markdown 格式</span>
+            <Sparkles className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
+            <span>{tr('格式整理', 'Format Document')}</span>
           </span>
-          <span className="text-[10px] text-ink-muted">Shift+Alt+F</span>
+          <span className="text-[10px] text-ink-muted shrink-0">Shift+Alt+F</span>
         </button>
       )}
 
@@ -240,10 +244,10 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = React.memo(({
             onClose();
             onConvertToMarkdown();
           }}
-          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
         >
-          <FileText className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-          <span>转为 Markdown</span>
+          <FileText className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+          <span>{tr('转为 Markdown', 'Convert to Markdown')}</span>
         </button>
       )}
 
@@ -254,10 +258,10 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = React.memo(({
           onClose();
           onExportHtml();
         }}
-        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
       >
-        <FileCode className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-        <span>导出独立 HTML</span>
+        <FileCode className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+        <span>{tr('导出独立 HTML', 'Export Standalone HTML')}</span>
       </button>
 
       <button
@@ -267,10 +271,10 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = React.memo(({
           onClose();
           onPrintPdf();
         }}
-        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
       >
-        <Printer className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-        <span>打印 / 导出 PDF</span>
+        <Printer className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+        <span>{tr('打印 / 导出 PDF', 'Print / Export PDF')}</span>
       </button>
 
       <button
@@ -280,10 +284,10 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = React.memo(({
           onClose();
           onCopyRichText();
         }}
-        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
       >
-        <Copy className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-        <span>复制为富文本格式</span>
+        <Copy className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+        <span>{tr('复制为富文本格式', 'Copy as Rich Text')}</span>
       </button>
 
       {onCopyWeChatHtml && target.docKind !== 'pdf' && target.docKind !== 'image' && (
@@ -294,10 +298,10 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = React.memo(({
             onClose();
             onCopyWeChatHtml();
           }}
-          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
         >
-          <MessageSquareShare className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-          <span>复制为公众号排版</span>
+          <MessageSquareShare className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+          <span>{tr('复制为公众号排版', 'Copy for WeChat')}</span>
         </button>
       )}
 
@@ -309,10 +313,10 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = React.memo(({
             onClose();
             onOpenHistory();
           }}
-          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
         >
-          <History className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-          <span>本地历史快照</span>
+          <History className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+          <span>{tr('本地历史快照', 'Local History')}</span>
         </button>
       )}
 
@@ -326,10 +330,10 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = React.memo(({
               onClose();
               onTrashFile();
             }}
-            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-rose-600 dark:text-rose-400 hover:bg-subtle transition-colors cursor-pointer"
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-rose-600 dark:text-rose-400 hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
           >
-            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>移至回收站</span>
+            <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>{tr('移至回收站', 'Move to Trash')}</span>
           </button>
         </>
       )}
@@ -346,10 +350,10 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = React.memo(({
                 onClose();
                 onCloseTab();
               }}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
             >
-              <X className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-              <span>关闭标签</span>
+              <X className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+              <span>{tr('关闭标签', 'Close Tab')}</span>
             </button>
           )}
 
@@ -361,10 +365,10 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = React.memo(({
                 onClose();
                 onCloseRightTabs();
               }}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
             >
-              <span className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>关闭右侧标签</span>
+              <span className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{tr('关闭右侧标签', 'Close Tabs to the Right')}</span>
             </button>
           )}
 
@@ -376,10 +380,10 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = React.memo(({
                 onClose();
                 onCloseOtherTabs();
               }}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
             >
-              <span className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>关闭其他标签</span>
+              <span className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{tr('关闭其他标签', 'Close Other Tabs')}</span>
             </button>
           )}
 
@@ -391,13 +395,13 @@ export const DocContextMenu: React.FC<DocContextMenuProps> = React.memo(({
                 onClose();
                 onReopenClosedTab();
               }}
-              className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+              className="w-full flex items-center justify-between gap-4 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
             >
               <span className="flex items-center gap-2">
-                <RotateCcw className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                <span>恢复刚关闭标签</span>
+                <RotateCcw className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+                <span>{tr('恢复刚关闭标签', 'Reopen Closed Tab')}</span>
               </span>
-              <span className="text-[10px] text-ink-muted">Ctrl+Shift+T</span>
+              <span className="text-[10px] text-ink-muted shrink-0">Ctrl+Shift+T</span>
             </button>
           )}
         </>

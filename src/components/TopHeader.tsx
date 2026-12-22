@@ -1,30 +1,34 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  BookOpen,
   ChevronDown,
   Command,
   Copy,
-  FileArchive,
-  FileCode,
   FileDown,
   FileText,
+  Globe,
   Keyboard,
-  MessageSquareShare,
   Minus,
   Printer,
   RefreshCw,
-  Sparkles,
   Square,
   X,
 } from './ThemedIcons';
 import { APP_VERSION } from '../constants/version';
+import { useI18n } from '../i18n';
 import type { EditorMode, MarkdownDocument } from '../types/editor';
 import { getDocumentKind } from '../utils/docType';
 import { isFormattableMarkdownDoc } from '../utils/markdownFormat';
 import {
   CREATABLE_FILE_TYPES,
+  localizeCreatableFileType,
   type CreatableFileTypeId,
 } from '../utils/newFileTemplates';
+import {
+  extractSidebarDragPayload,
+  hasSidebarOpenDrag,
+  setActiveSidebarDragPayload,
+  type SidebarDragOpenPayload,
+} from '../utils/workspaceDragDrop';
 import { BrandMark } from './BrandMark';
 import { DocContextMenu } from './DocContextMenu';
 import { FileTypeIcon } from './FileTypeIcon';
@@ -77,7 +81,9 @@ interface TopHeaderProps {
   onFormatMarkdown?: (doc: MarkdownDocument) => void;
   onCopyRichText: (doc: MarkdownDocument) => void;
   onCopyWeChatHtml?: (doc: MarkdownDocument) => void;
-  onOpenCommandPalette?: (mode: 'files' | 'commands') => void;
+  onOpenCommandPalette?: (
+    mode: 'files' | 'commands' | 'toolkit' | 'clipboard'
+  ) => void;
   onOpenHistory?: (doc: MarkdownDocument) => void;
   outlineOpen?: boolean;
   onToggleOutline?: () => void;
@@ -86,9 +92,13 @@ interface TopHeaderProps {
   zenMode?: boolean;
   onToggleZenMode?: () => void;
   onReorderDocs: (fromId: string, toId: string) => void;
+  onDropSidebarPayload?: (payload: SidebarDragOpenPayload) => void;
+  newFileTargetLabel?: string;
   onRequestCloseWindow?: () => void;
   mode: EditorMode;
   onModeChange: (nextMode: EditorMode) => void;
+  todoViewMode?: 'outline' | 'board';
+  onTodoViewModeChange?: (nextMode: 'outline' | 'board') => void;
 }
 
 interface TabContextMenuState {
@@ -150,6 +160,7 @@ const TabContextMenuHost = React.memo(
       },
       ref
     ) => {
+      const { tr } = useI18n();
       const [menu, setMenu] = useState<TabContextMenuState | null>(null);
 
       React.useImperativeHandle(
@@ -170,7 +181,7 @@ const TabContextMenuHost = React.memo(
         <DocContextMenu
           target={{
             docId: contextDoc.id,
-            title: contextDoc.title || '无标题',
+            title: contextDoc.title || tr('无标题', 'Untitled'),
             filePath: contextDoc.filePath,
             docKind,
             isPinned: Boolean(contextDoc.isPinned),
@@ -272,10 +283,15 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
   zenMode = false,
   onToggleZenMode,
   onReorderDocs,
+  onDropSidebarPayload,
+  newFileTargetLabel,
   onRequestCloseWindow,
   mode,
   onModeChange,
+  todoViewMode = 'outline',
+  onTodoViewModeChange,
 }) => {
+  const { language, isEn, toggleLanguage, tr } = useI18n();
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
   const [isMaximized, setIsMaximized] = useState(false);
@@ -367,8 +383,11 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
               onClick={() => setLogoMenuOpen((prev) => !prev)}
               aria-haspopup="menu"
               aria-expanded={logoMenuOpen}
-              aria-label="MarkLite 主菜单"
-              title="MarkLite 菜单（打开文件/文件夹、设置）"
+              aria-label={tr('MarkLite 主菜单', 'MarkLite Main Menu')}
+              title={tr(
+                'MarkLite 菜单（打开文件/文件夹、设置）',
+                'MarkLite Menu (Open file/folder, Settings)'
+              )}
               className={`relative h-8 px-1.5 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
                 logoMenuOpen
                   ? 'bg-subtle text-ink'
@@ -388,8 +407,8 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
             {logoMenuOpen && (
               <div
                 role="menu"
-                aria-label="MarkLite 主菜单"
-                className="absolute left-0 top-full mt-1.5 w-52 max-h-[calc(100vh-3.5rem)] overflow-y-auto rounded-xl border border-hairline bg-surface p-1 shadow-lg text-xs text-ink z-50"
+                aria-label={tr('MarkLite 主菜单', 'MarkLite Main Menu')}
+                className="absolute left-0 top-full mt-1.5 min-w-[216px] w-max max-w-[264px] max-h-[calc(100vh-3.5rem)] overflow-y-auto rounded-xl border border-hairline bg-surface p-1 shadow-lg text-xs text-ink z-50"
               >
                 <button
                   type="button"
@@ -398,13 +417,13 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                     setLogoMenuOpen(false);
                     onCreateDoc();
                   }}
-                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <span className="flex items-center gap-2">
                     <FileTypeIcon kind="markdown" className="w-3.5 h-3.5 shrink-0" />
-                    <span>新建 Markdown</span>
+                    <span>{tr('新建 Markdown', 'New Markdown')}</span>
                   </span>
-                  <span className="text-[10px] text-ink-muted">Ctrl+N</span>
+                  <span className="text-[10px] text-ink-muted shrink-0">Ctrl+N</span>
                 </button>
 
                 <button
@@ -414,11 +433,11 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                     setLogoMenuOpen(false);
                     onCreateWordDoc();
                   }}
-                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <span className="flex items-center gap-2">
                     <FileTypeIcon kind="docx" className="w-3.5 h-3.5 shrink-0" />
-                    <span>新建 Word (.docx)</span>
+                    <span>{tr('新建 Word (.docx)', 'New Word (.docx)')}</span>
                   </span>
                 </button>
 
@@ -430,11 +449,11 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                       setLogoMenuOpen(false);
                       onCreateSheetDoc();
                     }}
-                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                    className="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <span className="flex items-center gap-2">
                       <FileTypeIcon kind="sheet" className="w-3.5 h-3.5 shrink-0" />
-                      <span>新建表格 (.xlsx)</span>
+                      <span>{tr('新建表格 (.xlsx)', 'New Spreadsheet (.xlsx)')}</span>
                     </span>
                   </button>
                 )}
@@ -447,11 +466,11 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                       setLogoMenuOpen(false);
                       onCreateTodoDoc();
                     }}
-                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                    className="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <span className="flex items-center gap-2">
                       <FileTypeIcon kind="todo" className="w-3.5 h-3.5 shrink-0" />
-                      <span>新建待办卡片 (.todo)</span>
+                      <span>{tr('新建待办清单 (.todo)', 'New Todo (.todo)')}</span>
                     </span>
                   </button>
                 )}
@@ -463,13 +482,13 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                     setLogoMenuOpen(false);
                     onOpenLocalFile();
                   }}
-                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <span className="flex items-center gap-2">
                     <StyleIcon name="folder-open" className="w-3.5 h-3.5 shrink-0" />
-                    <span>打开文件...</span>
+                    <span>{tr('打开文件...', 'Open File...')}</span>
                   </span>
-                  <span className="text-[10px] text-ink-muted">Ctrl+O</span>
+                  <span className="text-[10px] text-ink-muted shrink-0">Ctrl+O</span>
                 </button>
 
                 {supportsFolderPicker && (
@@ -480,197 +499,14 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                       setLogoMenuOpen(false);
                       onPickWorkspaceFolder();
                     }}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <StyleIcon name="folder" className="w-3.5 h-3.5 shrink-0" />
-                    <span>打开文件夹...</span>
+                    <span>{tr('打开文件夹...', 'Open Folder...')}</span>
                   </button>
                 )}
 
                 <div className="my-1 h-px bg-hairline" aria-hidden="true" />
-
-                {(() => {
-                  const activeDoc = documents.find((d) => d.id === activeDocId) || documents[0];
-                  if (!activeDoc) return null;
-                  return (
-                    <>
-                      {onFormatMarkdown && isFormattableMarkdownDoc(activeDoc) && (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          disabled={Boolean(activeDoc.readOnly)}
-                          onClick={() => {
-                            setLogoMenuOpen(false);
-                            onFormatMarkdown(activeDoc);
-                          }}
-                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left transition-colors ${
-                            activeDoc.readOnly
-                              ? 'text-ink-muted/50 cursor-not-allowed'
-                              : 'hover:bg-subtle cursor-pointer'
-                          }`}
-                        >
-                          <span className="flex items-center gap-2">
-                            <Sparkles className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
-                            <span>整理 Markdown 格式</span>
-                          </span>
-                          <span className="text-[10px] text-ink-muted">Shift+Alt+F</span>
-                        </button>
-                      )}
-
-                      {getDocumentKind(activeDoc) !== 'pdf' &&
-                        getDocumentKind(activeDoc) !== 'image' &&
-                        getDocumentKind(activeDoc) !== 'sheet' &&
-                        getDocumentKind(activeDoc) !== 'epub' &&
-                        getDocumentKind(activeDoc) !== 'app' &&
-                        getDocumentKind(activeDoc) !== 'todo' && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setLogoMenuOpen(false);
-                              onExportDocx(activeDoc);
-                            }}
-                            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
-                          >
-                            <FileTypeIcon kind="docx" className="w-3.5 h-3.5 shrink-0" />
-                            <span>导出 Word (.docx)</span>
-                          </button>
-                        )}
-
-                      {onExportEpub &&
-                        (getDocumentKind(activeDoc) === 'markdown' ||
-                          getDocumentKind(activeDoc) === 'docx') && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setLogoMenuOpen(false);
-                              onExportEpub(activeDoc);
-                            }}
-                            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
-                          >
-                            <BookOpen className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
-                            <span>导出 EPUB 电子书 (.epub)</span>
-                          </button>
-                        )}
-
-                      {onExportMarkdownTablesToXlsx &&
-                        getDocumentKind(activeDoc) === 'markdown' &&
-                        /\|.+\|/.test(activeDoc.content) && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setLogoMenuOpen(false);
-                              onExportMarkdownTablesToXlsx(activeDoc);
-                            }}
-                            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
-                          >
-                            <FileTypeIcon kind="sheet" className="w-3.5 h-3.5 shrink-0" />
-                            <span>提取表格为 .xlsx</span>
-                          </button>
-                        )}
-
-                      {onExportZipBundle &&
-                        getDocumentKind(activeDoc) === 'markdown' && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setLogoMenuOpen(false);
-                              onExportZipBundle(activeDoc);
-                            }}
-                            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
-                          >
-                            <FileArchive className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
-                            <span>打包导出 .zip（含图片）</span>
-                          </button>
-                        )}
-
-                      {getDocumentKind(activeDoc) === 'markdown' && (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setLogoMenuOpen(false);
-                            onExportHtml(activeDoc);
-                          }}
-                          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
-                        >
-                          <FileCode className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                          <span>导出独立 HTML</span>
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setLogoMenuOpen(false);
-                          onPrintPdf(activeDoc.id);
-                        }}
-                        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
-                      >
-                        <span className="flex items-center gap-2">
-                          <Printer className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                          <span>打印 / 导出 PDF</span>
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setLogoMenuOpen(false);
-                          onCopyRichText(activeDoc);
-                        }}
-                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
-                      >
-                        <Copy className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                        <span>复制为富文本格式</span>
-                      </button>
-
-                      {onCopyWeChatHtml &&
-                        getDocumentKind(activeDoc) !== 'pdf' &&
-                        getDocumentKind(activeDoc) !== 'image' && (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setLogoMenuOpen(false);
-                            onCopyWeChatHtml(activeDoc);
-                          }}
-                          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
-                        >
-                          <MessageSquareShare
-                            className="w-3.5 h-3.5 text-ink-muted"
-                            aria-hidden="true"
-                          />
-                          <span>复制为公众号排版</span>
-                        </button>
-                      )}
-
-                      {onOpenHistory &&
-                        getDocumentKind(activeDoc) !== 'pdf' &&
-                        getDocumentKind(activeDoc) !== 'image' && (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setLogoMenuOpen(false);
-                            onOpenHistory(activeDoc);
-                          }}
-                          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
-                        >
-                          <StyleIcon name="history" className="w-3.5 h-3.5 shrink-0" />
-                          <span>本地历史快照</span>
-                        </button>
-                      )}
-
-                      <div className="my-1 h-px bg-hairline" aria-hidden="true" />
-                    </>
-                  );
-                })()}
 
                 {onOpenCommandPalette && (
                   <button
@@ -678,15 +514,15 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                     role="menuitem"
                     onClick={() => {
                       setLogoMenuOpen(false);
-                      onOpenCommandPalette('commands');
+                      onOpenCommandPalette('files');
                     }}
-                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                    className="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <span className="flex items-center gap-2">
-                      <Command className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                      <span>命令面板 / 找文件</span>
+                      <Command className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+                      <span>{tr('超级面板 / 找文件', 'Super Panel / Quick Open')}</span>
                     </span>
-                    <span className="text-[10px] text-ink-muted">Ctrl+P</span>
+                    <span className="text-[10px] text-ink-muted shrink-0">Ctrl+P</span>
                   </button>
                 )}
 
@@ -698,13 +534,17 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                       setLogoMenuOpen(false);
                       onToggleZenMode();
                     }}
-                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                    className="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <span className="flex items-center gap-2">
                       <StyleIcon name="zen" active={zenMode} className="w-3.5 h-3.5 shrink-0" />
-                      <span>{zenMode ? '退出禅模式' : '全屏禅模式'}</span>
+                      <span>
+                        {zenMode
+                          ? tr('退出禅模式', 'Exit Zen Mode')
+                          : tr('全屏禅模式', 'Zen Mode')}
+                      </span>
                     </span>
-                    <span className="text-[10px] text-ink-muted">Alt+Z</span>
+                    <span className="text-[10px] text-ink-muted shrink-0">Alt+Z</span>
                   </button>
                 )}
 
@@ -713,15 +553,33 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                   role="menuitem"
                   onClick={() => {
                     setLogoMenuOpen(false);
+                    toggleLanguage();
+                  }}
+                  className="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <span className="flex items-center gap-2">
+                    <Globe className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+                    <span>{tr('界面语言', 'Language')}</span>
+                  </span>
+                  <span className="text-[10px] font-mono text-ink-muted shrink-0">
+                    {isEn ? 'EN / 中文' : '中文 / EN'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setLogoMenuOpen(false);
                     onOpenSettings();
                   }}
-                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <span className="flex items-center gap-2">
                     <StyleIcon name="settings" className="w-3.5 h-3.5 shrink-0" />
-                    <span>设置</span>
+                    <span>{tr('设置', 'Settings')}</span>
                   </span>
-                  <span className="text-[10px] text-ink-muted">Ctrl+,</span>
+                  <span className="text-[10px] text-ink-muted shrink-0">Ctrl+,</span>
                 </button>
 
                 <button
@@ -731,13 +589,13 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                     setLogoMenuOpen(false);
                     onOpenShortcuts();
                   }}
-                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <span className="flex items-center gap-2">
-                    <Keyboard className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                    <span>快捷键速查</span>
+                    <Keyboard className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+                    <span>{tr('快捷键速查', 'Keyboard Shortcuts')}</span>
                   </span>
-                  <span className="text-[10px] text-ink-muted">Ctrl+/</span>
+                  <span className="text-[10px] text-ink-muted shrink-0">Ctrl+/</span>
                 </button>
 
                 <div className="my-1 h-px bg-hairline" aria-hidden="true" />
@@ -756,15 +614,15 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                       onOpenSettings();
                     }
                   }}
-                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <span className="flex items-center gap-2">
-                    <RefreshCw className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                    <span>检查更新</span>
+                    <RefreshCw className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+                    <span>{tr('检查更新', 'Check for Updates')}</span>
                   </span>
                   {hasUpdateAvailable && (
-                    <span className="px-1.5 py-0.5 rounded bg-accent/15 text-accent text-[10px] font-medium">
-                      新版本
+                    <span className="px-1.5 py-0.5 rounded bg-accent/15 text-accent text-[10px] font-medium shrink-0">
+                      {tr('新版本', 'New')}
                     </span>
                   )}
                 </button>
@@ -776,8 +634,8 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
             type="button"
             onClick={onToggleSidebar}
             aria-pressed={sidebarOpen}
-            aria-label="展开或收起侧边栏"
-            title="侧边栏 (Ctrl+\)"
+            aria-label={tr('展开或收起侧边栏', 'Toggle sidebar')}
+            title={tr('侧边栏 (Ctrl+\\)', 'Sidebar (Ctrl+\\)')}
             className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
               sidebarOpen
                 ? 'bg-subtle text-ink'
@@ -790,8 +648,8 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
           <button
             type="button"
             onClick={onOpenGlobalSearch}
-            aria-label="跨文稿全局搜索"
-            title="全局搜索 (Ctrl+Shift+F)"
+            aria-label={tr('跨文稿全局搜索', 'Global search')}
+            title={tr('全局搜索 (Ctrl+Shift+F)', 'Global Search (Ctrl+Shift+F)')}
             className="w-7 h-7 rounded-lg flex items-center justify-center text-ink-muted hover:text-ink hover:bg-subtle/80 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
           >
             <StyleIcon name="search" className="w-4 h-4 shrink-0" />
@@ -801,11 +659,28 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
         </div>
 
         {/* Left-Center: Multi-Document Tabs + Draggable Window Region */}
-        <div className="flex-1 min-w-0 h-full flex items-center gap-1">
+        <div
+          onDragOver={(e) => {
+            if (!onDropSidebarPayload || !hasSidebarOpenDrag(e.dataTransfer)) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+          }}
+          onDrop={(e) => {
+            if (!onDropSidebarPayload || !hasSidebarOpenDrag(e.dataTransfer)) return;
+            const payload = extractSidebarDragPayload(e.dataTransfer);
+            setActiveSidebarDragPayload(null);
+            if (payload) {
+              e.preventDefault();
+              e.stopPropagation();
+              onDropSidebarPayload(payload);
+            }
+          }}
+          className="flex-1 min-w-0 h-full flex items-center gap-1"
+        >
           <div
             ref={tabListRef}
             role="tablist"
-            aria-label="已打开文档标签页"
+            aria-label={tr('已打开文档标签页', 'Open document tabs')}
             onWheel={(e) => {
               if (tabListRef.current && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
                 tabListRef.current.scrollLeft += e.deltaY;
@@ -817,7 +692,7 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
               const isActive = doc.id === activeDocId;
               const isEditing = editingTabId === doc.id;
               const isDragTarget = dragOverTabId === doc.id && draggedTabId !== doc.id;
-              const displayTitle = doc.title || '无标题';
+              const displayTitle = doc.title || tr('无标题', 'Untitled');
 
               return (
                 <div
@@ -855,8 +730,14 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                   }}
                   title={
                     doc.filePath
-                      ? `${displayTitle} (${doc.filePath})\n可拖动排序 · 右键更多操作`
-                      : `${displayTitle}（可拖动排序 · 双击重命名）`
+                      ? tr(
+                          `${displayTitle} (${doc.filePath})\n可拖动排序 · 右键更多操作`,
+                          `${displayTitle} (${doc.filePath})\nDrag to reorder · Right-click for actions`
+                        )
+                      : tr(
+                          `${displayTitle}（可拖动排序 · 双击重命名）`,
+                          `${displayTitle} (Drag to reorder · Double-click to rename)`
+                        )
                   }
                   onClick={() => {
                     if (!isActive) onSelectDoc(doc.id);
@@ -865,7 +746,7 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    const menuWidth = 200;
+                    const menuWidth = 224;
                     const menuHeight = 325;
                     const clampedX = Math.min(
                       e.clientX,
@@ -935,8 +816,8 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                       e.stopPropagation();
                       onCloseDoc(doc.id);
                     }}
-                    aria-label={`关闭标签 ${displayTitle}`}
-                    title="关闭标签 (Ctrl+W)"
+                    aria-label={tr(`关闭标签 ${displayTitle}`, `Close tab ${displayTitle}`)}
+                    title={tr('关闭标签 (Ctrl+W)', 'Close Tab (Ctrl+W)')}
                     className="w-4 h-4 rounded flex items-center justify-center shrink-0 text-ink-muted hover:text-ink hover:bg-hover transition-colors cursor-pointer"
                   >
                     {doc.isDirty ? (
@@ -972,8 +853,8 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
               onClick={() => setNewFileMenuOpen((prev) => !prev)}
               aria-haspopup="menu"
               aria-expanded={newFileMenuOpen}
-              aria-label="新建文件（选择文件类型）"
-              title="新建文件（选择文件类型）"
+              aria-label={tr('新建文件（选择文件类型）', 'New file (select type)')}
+              title={tr('新建文件（选择文件类型）', 'New file (select type)')}
               className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
                 newFileMenuOpen
                   ? 'bg-subtle text-accent'
@@ -990,46 +871,59 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
             {newFileMenuOpen && (
               <div
                 role="menu"
-                aria-label="选择新建文件类型"
-                className="absolute left-0 top-full mt-1.5 w-52 rounded-xl border border-hairline bg-surface p-1 shadow-lg text-xs text-ink z-50"
+                aria-label={tr('选择新建文件类型', 'Select file type to create')}
+                className="absolute left-0 top-full mt-1.5 w-56 rounded-xl border border-hairline bg-surface p-1 shadow-lg text-xs text-ink z-50"
               >
-                <div className="px-2.5 py-1 text-[10px] font-medium text-ink-muted">
-                  选择新建文件类型
+                <div className="px-2.5 py-1.5 border-b border-hairline/70 mb-0.5 space-y-0.5">
+                  <div className="text-[10px] font-medium text-ink-muted">
+                    {tr('选择新建文件类型', 'New File Type')}
+                  </div>
+                  {newFileTargetLabel && (
+                    <div
+                      className="text-[11px] text-ink-secondary truncate"
+                      title={tr(`新建位置：${newFileTargetLabel}`, `Target: ${newFileTargetLabel}`)}
+                    >
+                      {tr(`位置：${newFileTargetLabel}`, `Target: ${newFileTargetLabel}`)}
+                    </div>
+                  )}
                 </div>
-                {CREATABLE_FILE_TYPES.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setNewFileMenuOpen(false);
-                      if (onCreateFileByType) {
-                        onCreateFileByType(item.id);
-                      } else if (item.id === 'docx') {
-                        onCreateWordDoc();
-                      } else if (item.id === 'xlsx' && onCreateSheetDoc) {
-                        onCreateSheetDoc();
-                      } else if (item.id === 'todo' && onCreateTodoDoc) {
-                        onCreateTodoDoc();
-                      } else {
-                        onCreateDoc();
-                      }
-                    }}
-                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <FileTypeIcon
-                        kind={item.docKind}
-                        fileName={item.sampleFileName}
-                        className="w-3.5 h-3.5 shrink-0"
-                      />
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    <span className="text-[10px] font-mono text-ink-muted shrink-0">
-                      {item.ext}
-                    </span>
-                  </button>
-                ))}
+                {CREATABLE_FILE_TYPES.map((item) => {
+                  const localized = localizeCreatableFileType(item, language);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setNewFileMenuOpen(false);
+                        if (onCreateFileByType) {
+                          onCreateFileByType(item.id);
+                        } else if (item.id === 'docx') {
+                          onCreateWordDoc();
+                        } else if (item.id === 'xlsx' && onCreateSheetDoc) {
+                          onCreateSheetDoc();
+                        } else if (item.id === 'todo' && onCreateTodoDoc) {
+                          onCreateTodoDoc();
+                        } else {
+                          onCreateDoc();
+                        }
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <FileTypeIcon
+                          kind={item.docKind}
+                          fileName={item.sampleFileName}
+                          className="w-3.5 h-3.5 shrink-0"
+                        />
+                        <span className="truncate">{localized.label}</span>
+                      </span>
+                      <span className="text-[10px] font-mono text-ink-muted shrink-0">
+                        {item.ext}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1059,23 +953,26 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                     onClick={() => setWordMenuOpen((prev) => !prev)}
                     aria-haspopup="menu"
                     aria-expanded={wordMenuOpen}
-                    title="Word 文档操作（保存 .docx、转 Markdown、打印 PDF）"
-                    className={`h-7 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                    title={tr(
+                      'Word 文档操作（保存 .docx、转 Markdown、打印 PDF）',
+                      'Word actions (Save .docx, Convert to Markdown, Print PDF)'
+                    )}
+                    className={`h-7 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
                       wordMenuOpen
                         ? 'bg-blue-500/20 text-blue-700 dark:text-blue-300'
                         : 'bg-blue-500/10 text-blue-600 dark:text-blue-400 hover:bg-blue-500/15'
                     }`}
                   >
                     <FileTypeIcon kind="docx" className="w-3.5 h-3.5" />
-                    <span>Word 排版</span>
+                    <span>{tr('Word 排版', 'Word Layout')}</span>
                     <ChevronDown className="w-3 h-3 opacity-75" aria-hidden="true" />
                   </button>
 
                   {wordMenuOpen && activeDoc && (
                     <div
                       role="menu"
-                      aria-label="Word 文档操作菜单"
-                      className="absolute right-0 top-full mt-1.5 w-44 rounded-xl border border-hairline bg-surface p-1 shadow-xl text-xs text-ink z-50"
+                      aria-label={tr('Word 文档操作菜单', 'Word actions')}
+                      className="absolute right-0 top-full mt-1.5 min-w-[184px] w-max rounded-xl border border-hairline bg-surface p-1 shadow-xl text-xs text-ink z-50"
                     >
                       <button
                         type="button"
@@ -1084,11 +981,11 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                           setWordMenuOpen(false);
                           onSaveDoc(activeDoc.id);
                         }}
-                        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                        className="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
                       >
                         <span className="flex items-center gap-2">
                           <FileDown className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
-                          <span>保存 .docx</span>
+                          <span>{tr('保存 .docx', 'Save .docx')}</span>
                         </span>
                         <span className="text-[10px] text-ink-muted">Ctrl+S</span>
                       </button>
@@ -1100,10 +997,10 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                           setWordMenuOpen(false);
                           onConvertWordToMarkdown(activeDoc);
                         }}
-                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
                       >
                         <FileText className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                        <span>转为 Markdown</span>
+                        <span>{tr('转为 Markdown', 'Convert to Markdown')}</span>
                       </button>
 
                       <button
@@ -1113,13 +1010,12 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                           setWordMenuOpen(false);
                           onPrintPdf(activeDoc.id);
                         }}
-                        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                        className="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
                       >
                         <span className="flex items-center gap-2">
                           <Printer className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                          <span>打印 / 导出 PDF</span>
+                          <span>{tr('打印 / 导出 PDF', 'Print / Export PDF')}</span>
                         </span>
-                        <span className="text-[10px] text-ink-muted">Ctrl+P</span>
                       </button>
                     </div>
                   )}
@@ -1129,12 +1025,12 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
             if (activeKind === 'pdf') {
               return (
                 <div
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-500/10 text-rose-600 dark:text-rose-400 text-[11px] font-medium shrink-0 ${
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-500/10 text-rose-600 dark:text-rose-400 text-[11px] font-medium whitespace-nowrap shrink-0 ${
                     isNativeDesktop ? 'mr-1.5' : 'mr-2.5'
                   }`}
                 >
                   <FileTypeIcon kind="pdf" className="w-3.5 h-3.5" />
-                  <span>PDF 只读</span>
+                  <span>{tr('PDF 只读', 'PDF Read-only')}</span>
                 </div>
               );
             }
@@ -1146,7 +1042,7 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                   }`}
                 >
                   <FileTypeIcon kind="image" className="w-3.5 h-3.5" />
-                  <span>图片预览</span>
+                  <span>{tr('图片预览', 'Image View')}</span>
                 </div>
               );
             }
@@ -1161,7 +1057,10 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                     onClick={() => setWordMenuOpen((prev) => !prev)}
                     aria-haspopup="menu"
                     aria-expanded={wordMenuOpen}
-                    title="表格操作（保存表格、转为 Markdown 表格）"
+                    title={tr(
+                      '表格操作（保存表格、转为 Markdown 表格）',
+                      'Spreadsheet actions (Save, Convert to Markdown table)'
+                    )}
                     className={`h-7 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
                       wordMenuOpen
                         ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
@@ -1169,15 +1068,15 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                     }`}
                   >
                     <FileTypeIcon kind="sheet" className="w-3.5 h-3.5" />
-                    <span>表格编辑</span>
+                    <span>{tr('表格编辑', 'Spreadsheet')}</span>
                     <ChevronDown className="w-3 h-3 opacity-75" aria-hidden="true" />
                   </button>
 
                   {wordMenuOpen && activeDoc && (
                     <div
                       role="menu"
-                      aria-label="表格操作菜单"
-                      className="absolute right-0 top-full mt-1.5 w-44 rounded-xl border border-hairline bg-surface p-1 shadow-xl text-xs text-ink z-50"
+                      aria-label={tr('表格操作菜单', 'Spreadsheet actions')}
+                      className="absolute right-0 top-full mt-1.5 min-w-[184px] w-max rounded-xl border border-hairline bg-surface p-1 shadow-xl text-xs text-ink z-50"
                     >
                       <button
                         type="button"
@@ -1186,11 +1085,11 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                           setWordMenuOpen(false);
                           onSaveDoc(activeDoc.id);
                         }}
-                        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                        className="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
                       >
                         <span className="flex items-center gap-2">
                           <FileDown className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                          <span>保存表格</span>
+                          <span>{tr('保存表格', 'Save Workbook')}</span>
                         </span>
                         <span className="text-[10px] text-ink-muted">Ctrl+S</span>
                       </button>
@@ -1203,10 +1102,10 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                             setWordMenuOpen(false);
                             onConvertSheetToMarkdown(activeDoc);
                           }}
-                          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
                         >
                           <FileText className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                          <span>转为 Markdown 表格</span>
+                          <span>{tr('转为 Markdown 表格', 'Convert to Markdown Table')}</span>
                         </button>
                       )}
                     </div>
@@ -1222,7 +1121,7 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                   }`}
                 >
                   <FileTypeIcon kind="epub" className="w-3.5 h-3.5" />
-                  <span>EPUB 阅读</span>
+                  <span>{tr('EPUB 阅读', 'EPUB Reader')}</span>
                 </div>
               );
             }
@@ -1232,15 +1131,25 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
               return (
                 <div
                   role="tablist"
-                  aria-label="DXF 图纸查看模式"
+                  aria-label={tr('DXF 图纸查看模式', 'DXF view mode')}
                   className={`flex items-center gap-0.5 p-0.5 rounded-lg bg-subtle border border-hairline shrink-0 ${
                     isNativeDesktop ? 'mr-1.5' : 'mr-2.5'
                   }`}
                 >
                   {(
                     [
-                      { id: 'preview', label: '2D 图纸', shortcut: 'Ctrl+1', iconName: 'preview' },
-                      { id: 'source', label: 'DXF 源码', shortcut: 'Ctrl+2', iconName: 'source' },
+                      {
+                        id: 'preview',
+                        label: tr('2D 图纸', '2D Drawing'),
+                        shortcut: 'Ctrl+1',
+                        iconName: 'preview',
+                      },
+                      {
+                        id: 'source',
+                        label: tr('DXF 源码', 'DXF Source'),
+                        shortcut: 'Ctrl+2',
+                        iconName: 'source',
+                      },
                     ] as ReadonlyArray<{
                       id: 'preview' | 'source';
                       label: string;
@@ -1282,15 +1191,25 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
               return (
                 <div
                   role="tablist"
-                  aria-label="安装包查看模式"
+                  aria-label={tr('安装包查看模式', 'App package view mode')}
                   className={`flex items-center gap-0.5 p-0.5 rounded-lg bg-subtle border border-hairline shrink-0 ${
                     isNativeDesktop ? 'mr-1.5' : 'mr-2.5'
                   }`}
                 >
                   {(
                     [
-                      { id: 'preview', label: '概览', shortcut: 'Ctrl+1', iconName: 'preview' },
-                      { id: 'source', label: '源码模式', shortcut: 'Ctrl+2', iconName: 'source' },
+                      {
+                        id: 'preview',
+                        label: tr('概览', 'Overview'),
+                        shortcut: 'Ctrl+1',
+                        iconName: 'preview',
+                      },
+                      {
+                        id: 'source',
+                        label: tr('源码模式', 'Source'),
+                        shortcut: 'Ctrl+2',
+                        iconName: 'source',
+                      },
                     ] as ReadonlyArray<{
                       id: 'preview' | 'source';
                       label: string;
@@ -1330,24 +1249,33 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
               return (
                 <div
                   role="tablist"
-                  aria-label="待办卡片视图模式"
+                  aria-label={tr('待办视图模式', 'Todo view mode')}
                   className={`flex items-center gap-0.5 p-0.5 rounded-lg bg-subtle border border-hairline shrink-0 ${
                     isNativeDesktop ? 'mr-1.5' : 'mr-2.5'
                   }`}
                 >
                   {(
                     [
-                      { id: 'preview', label: '卡片', shortcut: 'Ctrl+1', iconName: 'preview' },
-                      { id: 'source', label: 'JSON', shortcut: 'Ctrl+2', iconName: 'source' },
-                      { id: 'split', label: '双屏', shortcut: 'Ctrl+3', iconName: 'split' },
+                      {
+                        id: 'outline',
+                        label: tr('大纲', 'Outline'),
+                        shortcut: 'Ctrl+1',
+                        iconName: 'outline',
+                      },
+                      {
+                        id: 'board',
+                        label: tr('看板', 'Board'),
+                        shortcut: 'Ctrl+2',
+                        iconName: 'split',
+                      },
                     ] as ReadonlyArray<{
-                      id: EditorMode;
+                      id: 'outline' | 'board';
                       label: string;
                       shortcut: string;
                       iconName: StyleIconName;
                     }>
                   ).map((item) => {
-                    const active = mode === item.id;
+                    const active = todoViewMode === item.id;
                     return (
                       <button
                         key={item.id}
@@ -1356,7 +1284,7 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                         aria-selected={active}
                         aria-label={item.label}
                         title={`${item.label} (${item.shortcut})`}
-                        onClick={() => onModeChange(item.id)}
+                        onClick={() => onTodoViewModeChange?.(item.id)}
                         className={`h-7 px-2 flex items-center gap-1 rounded-md text-[11px] font-medium transition-colors shrink-0 cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-accent ${
                           active
                             ? 'bg-surface text-ink shadow-2xs'
@@ -1378,16 +1306,31 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
             return (
               <div
                 role="tablist"
-                aria-label="编辑模式"
+                aria-label={tr('编辑模式', 'Editor mode')}
                 className={`flex items-center gap-0.5 p-0.5 rounded-lg bg-subtle border border-hairline shrink-0 ${
                   isNativeDesktop ? 'mr-1.5' : 'mr-2.5'
                 }`}
               >
                 {(
                   [
-                    { id: 'preview', label: '直接预览', shortcut: 'Ctrl+1', iconName: 'preview' },
-                    { id: 'source', label: '源代码', shortcut: 'Ctrl+2', iconName: 'source' },
-                    { id: 'split', label: '双屏', shortcut: 'Ctrl+3', iconName: 'split' },
+                    {
+                      id: 'preview',
+                      label: tr('直接预览', 'Preview'),
+                      shortcut: 'Ctrl+1',
+                      iconName: 'preview',
+                    },
+                    {
+                      id: 'source',
+                      label: tr('源代码', 'Source'),
+                      shortcut: 'Ctrl+2',
+                      iconName: 'source',
+                    },
+                    {
+                      id: 'split',
+                      label: tr('双屏', 'Split'),
+                      shortcut: 'Ctrl+3',
+                      iconName: 'split',
+                    },
                   ] as ReadonlyArray<{
                     id: EditorMode;
                     label: string;
@@ -1435,8 +1378,8 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                   <button
                     type="button"
                     onClick={() => onOpenHistory(activeDoc)}
-                    aria-label="本地历史快照"
-                    title="本地历史快照"
+                    aria-label={tr('本地历史快照', 'Local History')}
+                    title={tr('本地历史快照', 'Local History')}
                     className="w-7 h-7 flex items-center justify-center rounded-md text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
                   >
                     <StyleIcon name="history" className="w-4 h-4 shrink-0" />
@@ -1447,11 +1390,14 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                     type="button"
                     onClick={onToggleSecondarySplit}
                     aria-pressed={secondarySplitOpen}
-                    aria-label="对照分栏"
+                    aria-label={tr('对照分栏', 'Reference Split')}
                     title={
                       secondarySplitOpen
-                        ? '关闭双文档对照分栏'
-                        : '双文档对照分栏（左看资料 · 右记笔记）'
+                        ? tr('关闭双文档对照分栏', 'Close dual-document reference split')
+                        : tr(
+                            '双文档对照分栏（左看资料 · 右记笔记）',
+                            'Dual-document split (view reference alongside notes)'
+                          )
                     }
                     className={`w-7 h-7 flex items-center justify-center rounded-md transition-colors cursor-pointer ${
                       secondarySplitOpen
@@ -1471,8 +1417,8 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                     type="button"
                     onClick={onToggleOutline}
                     aria-pressed={outlineOpen}
-                    aria-label="文档大纲"
-                    title="切换右侧大纲 (Ctrl+Shift+O)"
+                    aria-label={tr('文档大纲', 'Document Outline')}
+                    title={tr('切换右侧大纲 (Ctrl+Shift+O)', 'Toggle Outline (Ctrl+Shift+O)')}
                     className={`w-7 h-7 flex items-center justify-center rounded-md transition-colors cursor-pointer ${
                       outlineOpen
                         ? 'bg-subtle text-accent'
@@ -1487,8 +1433,8 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                     type="button"
                     onClick={onToggleZenMode}
                     aria-pressed={zenMode}
-                    aria-label="禅模式"
-                    title="全屏禅模式 (Alt+Z)"
+                    aria-label={tr('禅模式', 'Zen Mode')}
+                    title={tr('全屏禅模式 (Alt+Z)', 'Zen Mode (Alt+Z)')}
                     className={`w-7 h-7 flex items-center justify-center rounded-md transition-colors cursor-pointer ${
                       zenMode
                         ? 'bg-subtle text-accent'
@@ -1507,8 +1453,8 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
               <button
                 type="button"
                 onClick={() => void minimizeNativeWindow()}
-                aria-label="最小化窗口"
-                title="最小化"
+                aria-label={tr('最小化窗口', 'Minimize window')}
+                title={tr('最小化', 'Minimize')}
                 className="w-10 h-full flex items-center justify-center text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
               >
                 <Minus className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1517,8 +1463,12 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
               <button
                 type="button"
                 onClick={handleToggleMaximize}
-                aria-label={isMaximized ? '还原窗口' : '最大化窗口'}
-                title={isMaximized ? '还原' : '最大化'}
+                aria-label={
+                  isMaximized
+                    ? tr('还原窗口', 'Restore window')
+                    : tr('最大化窗口', 'Maximize window')
+                }
+                title={isMaximized ? tr('还原', 'Restore') : tr('最大化', 'Maximize')}
                 className="w-10 h-full flex items-center justify-center text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
               >
                 {isMaximized ? (
@@ -1537,8 +1487,8 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                     void closeNativeWindow();
                   }
                 }}
-                aria-label="关闭窗口"
-                title="关闭"
+                aria-label={tr('关闭窗口', 'Close window')}
+                title={tr('关闭', 'Close')}
                 className="w-10 h-full flex items-center justify-center text-ink-muted hover:bg-red-500 hover:text-white transition-colors cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />

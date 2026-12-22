@@ -1,184 +1,493 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   AlertCircle,
+  ArrowUpRight,
   Check,
-  CheckCircle2,
-  Code2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
   FileText,
   Image,
+  ListTree,
   Plus,
   Search,
+  StretchHorizontal,
   Trash2,
   X,
 } from './ThemedIcons';
-import {
-  computeTodoStats,
-  createTodoCard,
-  createTodoId,
-  filterTodoCards,
-  parseTodoJson,
-  serializeTodoBoard,
-  TODO_PRIORITY_META,
-  TODO_STATUS_META,
-  todoBoardToMarkdown,
-  type TodoBoardDocument,
-  type TodoCard,
-  type TodoCardImage,
-  type TodoCardPriority,
-  type TodoCardStatus,
-} from '../utils/todoCodec';
+import { useI18n } from '../i18n';
 import { compressImageFile } from '../utils/imageStore';
+import {
+  MAX_OUTLINE_DEPTH,
+  addInlineTagToText,
+  computeCollapsedState,
+  computeTodoStats,
+  createInitialTodoBoard,
+  createTodoId,
+  createTodoOutlineItem,
+  extractCleanTaskTitle,
+  extractKanbanCards,
+  extractOutlineMetadata,
+  filterOutlineItems,
+  getItemTaskStatus,
+  getSubtreeRange,
+  getTaskChildProgress,
+  indentItemSubtree,
+  isBlankPlaceholderBoard,
+  moveItemSubtree,
+  moveItemSubtreeToIndex,
+  moveKanbanCardSubtree,
+  normalizeOutlineHierarchy,
+  outdentItemSubtree,
+  parseInlineTokens,
+  parseMultiLinePaste,
+  parseTodoJson,
+  removeInlineTagFromText,
+  replaceCleanTaskTitle,
+  serializeTodoBoard,
+  setInlineDueInText,
+  setInlinePriorityInText,
+  setOutlineItemStatus,
+  todoBoardToMarkdown,
+  type KanbanCardProjection,
+  type TodoBoardDocument,
+  type TodoCardImage,
+  type TodoInlinePriority,
+  type TodoOutlineItem,
+  type TodoTaskStatus,
+  type TodoViewMode,
+} from '../utils/todoCodec';
 
 export interface TodoBoardViewerProps {
   docId: string;
   title: string;
   content: string;
   readOnly?: boolean;
+  viewMode?: TodoViewMode;
+  onViewModeChange?: (nextMode: TodoViewMode) => void;
   onChange: (nextJsonContent: string) => void;
   onSwitchToSource?: () => void;
   onConvertToMarkdown?: (markdown: string, suggestedTitle: string) => void;
   onNotify?: (message: string) => void;
 }
 
-type TodoLayoutMode = 'board' | 'list';
+type TodoStatusFilter = 'all' | 'todo' | 'doing' | 'done';
 
-function nextStatusOf(status: TodoCardStatus): TodoCardStatus {
-  if (status === 'todo') return 'doing';
-  if (status === 'doing') return 'done';
-  return 'todo';
+interface PendingFocusRequest {
+  itemId: string;
+  target: 'main' | 'note';
+  cursor?: number | 'start' | 'end';
 }
 
-function priorityTextClass(priority: TodoCardPriority): string {
-  if (priority === 'high') return 'text-red-600 dark:text-red-400 font-medium';
-  if (priority === 'medium') return 'text-amber-600 dark:text-amber-400';
-  return 'text-ink-muted';
+interface DropIndicatorState {
+  targetIndex: number;
+  position: 'before' | 'after';
+}
+
+const DEPTH_PAD_CLASSES = [
+  'pl-0',
+  'pl-6',
+  'pl-12',
+  'pl-[72px]',
+  'pl-24',
+] as const;
+
+const GUIDE_LEFT_CLASSES = [
+  'left-6',
+  'left-12',
+  'left-[72px]',
+  'left-24',
+] as const;
+
+const KANBAN_COLUMNS: ReadonlyArray<{
+  id: TodoTaskStatus;
+  zh: string;
+  en: string;
+  placeholderZh: string;
+  placeholderEn: string;
+}> = [
+  {
+    id: 'todo',
+    zh: '待办',
+    en: 'To Do',
+    placeholderZh: '添加待办，回车创建…',
+    placeholderEn: 'Add task, press Enter…',
+  },
+  {
+    id: 'doing',
+    zh: '进行中',
+    en: 'In Progress',
+    placeholderZh: '添加进行中任务，回车创建…',
+    placeholderEn: 'Add in-progress task…',
+  },
+  {
+    id: 'done',
+    zh: '已完成',
+    en: 'Done',
+    placeholderZh: '添加已完成记录，回车创建…',
+    placeholderEn: 'Add completed item…',
+  },
+];
+
+const SixDotGripSvg: React.FC = () => (
+  <svg
+    viewBox="0 0 12 16"
+    width="12"
+    height="14"
+    fill="currentColor"
+    aria-hidden="true"
+  >
+    <circle cx="3.5" cy="3.5" r="1.2" />
+    <circle cx="8.5" cy="3.5" r="1.2" />
+    <circle cx="3.5" cy="8" r="1.2" />
+    <circle cx="8.5" cy="8" r="1.2" />
+    <circle cx="3.5" cy="12.5" r="1.2" />
+    <circle cx="8.5" cy="12.5" r="1.2" />
+  </svg>
+);
+
+function extractClipboardImageFiles(dt: DataTransfer | null | undefined): File[] {
+  if (!dt) return [];
+  const directFiles = Array.from(dt.files || []).filter((f) =>
+    f.type.startsWith('image/')
+  );
+  if (directFiles.length > 0) return directFiles;
+
+  const fromItems: File[] = [];
+  for (const item of Array.from(dt.items || [])) {
+    if (item.kind === 'file' && item.type.startsWith('image/')) {
+      const f = item.getAsFile();
+      if (f) fromItems.push(f);
+    }
+  }
+  return fromItems;
 }
 
 export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
   ({
+    docId,
     title,
     content,
     readOnly = false,
+    viewMode: controlledViewMode,
+    onViewModeChange,
     onChange,
-    onSwitchToSource,
     onConvertToMarkdown,
     onNotify,
   }) => {
-    const parsed = useMemo(() => parseTodoJson(content, title || '待办看板'), [content, title]);
-    const board = parsed.board;
-    const stats = useMemo(() => computeTodoStats(board.cards), [board.cards]);
+    const { tr, isEn } = useI18n();
+    const fallbackTitle = title || tr('待办清单', 'Todo List');
 
-    const [layoutMode, setLayoutMode] = useState<TodoLayoutMode>('board');
-    const [statusFilter, setStatusFilter] = useState<TodoCardStatus | 'all'>('all');
-    const [searchQuery, setSearchQuery] = useState('');
-    const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
-    const [quickDrafts, setQuickDrafts] = useState<Record<TodoCardStatus, string>>({
+    const [uncontrolledMode, setUncontrolledMode] = useState<TodoViewMode>('outline');
+    const activeViewMode: TodoViewMode = controlledViewMode ?? uncontrolledMode;
+
+    const handleSwitchViewMode = useCallback(
+      (nextMode: TodoViewMode) => {
+        if (onViewModeChange) {
+          onViewModeChange(nextMode);
+        } else {
+          setUncontrolledMode(nextMode);
+        }
+      },
+      [onViewModeChange]
+    );
+
+    const parsed = useMemo(
+      () => parseTodoJson(content, fallbackTitle),
+      [content, fallbackTitle]
+    );
+
+    const [localBoard, setLocalBoard] = useState<TodoBoardDocument>(() => parsed.board);
+    const localBoardRef = useRef<TodoBoardDocument>(parsed.board);
+    const lastEmittedContentRef = useRef<string>(content);
+
+    useEffect(() => {
+      if (content !== lastEmittedContentRef.current) {
+        lastEmittedContentRef.current = content;
+        const nextParsedBoard = parseTodoJson(content, fallbackTitle).board;
+        localBoardRef.current = nextParsedBoard;
+        setLocalBoard(nextParsedBoard);
+      }
+    }, [content, fallbackTitle]);
+
+    const board = parsed.parseError ? parsed.board : localBoard;
+
+    const commitBoard = useCallback(
+      (updater: (prev: TodoBoardDocument) => TodoBoardDocument) => {
+        if (readOnly || parsed.parseError) return;
+        const updated = updater(localBoardRef.current);
+        const ensuredItems =
+          updated.items.length > 0
+            ? normalizeOutlineHierarchy(updated.items)
+            : [createTodoOutlineItem({ text: '' })];
+        const nextBoard: TodoBoardDocument = {
+          ...updated,
+          format: 'marklite-todo',
+          version: 2,
+          items: ensuredItems,
+          updatedAt: Date.now(),
+        };
+        const serialized = serializeTodoBoard(nextBoard);
+        localBoardRef.current = nextBoard;
+        lastEmittedContentRef.current = serialized;
+        setLocalBoard(nextBoard);
+        onChange(serialized);
+      },
+      [onChange, parsed.parseError, readOnly]
+    );
+
+    // Filter & Search state
+    const [statusFilter, setStatusFilter] = useState<TodoStatusFilter>('all');
+    const [activeTag, setActiveTag] = useState<string | null>(null);
+    const [highPriorityOnly, setHighPriorityOnly] = useState<boolean>(false);
+    const [searchOpen, setSearchOpen] = useState<boolean>(false);
+    const [searchQuery, setSearchQuery] = useState<string>('');
+
+    // Outline Focus & Inline Edit state
+    const [focusedId, setFocusedId] = useState<string | null>(null);
+    const [noteFocusedId, setNoteFocusedId] = useState<string | null>(null);
+    const [lightboxImage, setLightboxImage] = useState<TodoCardImage | null>(null);
+    const [imageTargetItemId, setImageTargetItemId] = useState<string | null>(null);
+
+    // Kanban Board state
+    const [columnDrafts, setColumnDrafts] = useState<Record<TodoTaskStatus, string>>({
       todo: '',
       doing: '',
       done: '',
     });
-    const [draggingCardId, setDraggingCardId] = useState<string | null>(null);
-    const [dragOverColumn, setDragOverColumn] = useState<TodoCardStatus | null>(null);
-    const [lightboxImage, setLightboxImage] = useState<TodoCardImage | null>(null);
-    const [newSubtaskText, setNewSubtaskText] = useState('');
-    const [tagInput, setTagInput] = useState('');
-    const [uploadingImages, setUploadingImages] = useState(false);
+    const [editingCardId, setEditingCardId] = useState<string | null>(null);
+    const [modalTagDraft, setModalTagDraft] = useState<string>('');
+    const [modalSubtaskDraft, setModalSubtaskDraft] = useState<string>('');
+    const [kanbanDraggingCardId, setKanbanDraggingCardId] = useState<string | null>(null);
+    const [kanbanDragOverColumn, setKanbanDragOverColumn] = useState<TodoTaskStatus | null>(null);
 
-    const imageInputRef = useRef<HTMLInputElement>(null);
+    // Outline Drag & Drop state
+    const [dragReadyItemId, setDragReadyItemId] = useState<string | null>(null);
+    const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
+    const [dropIndicator, setDropIndicator] = useState<DropIndicatorState | null>(null);
+    const [imageDropOverId, setImageDropOverId] = useState<string | null>(null);
 
-    const commitBoard = useCallback(
-      (updater: (prev: TodoBoardDocument) => TodoBoardDocument) => {
-        if (readOnly) return;
-        const next = updater(board);
-        onChange(
-          serializeTodoBoard({
-            ...next,
-            updatedAt: Date.now(),
-          })
-        );
+    // Refs for IME protection & deterministic cursor placement
+    const composingRef = useRef<boolean>(false);
+    const mainInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
+    const noteTextareaRefs = useRef<Map<string, HTMLTextAreaElement>>(new Map());
+    const searchInputRef = useRef<HTMLInputElement>(null);
+    const fileInputRef = useRef<HTMLInputElement>(null);
+    const pendingFocusRef = useRef<PendingFocusRequest | null>(null);
+
+    const requestItemFocus = useCallback(
+      (
+        itemId: string,
+        target: 'main' | 'note' = 'main',
+        cursor: number | 'start' | 'end' = 'end'
+      ) => {
+        pendingFocusRef.current = { itemId, target, cursor };
+        if (target === 'main') {
+          setNoteFocusedId(null);
+          setFocusedId(itemId);
+        } else {
+          setFocusedId(null);
+          setNoteFocusedId(itemId);
+        }
       },
-      [board, onChange, readOnly]
+      []
     );
 
-    const selectedCard = useMemo(
-      () => board.cards.find((c) => c.id === selectedCardId) || null,
-      [board.cards, selectedCardId]
+    // Auto-focus initial blank row when opening a brand-new empty `.todo` in Outline mode
+    const autoFocusedDocIdRef = useRef<string | null>(null);
+    useEffect(() => {
+      if (readOnly || parsed.parseError || activeViewMode !== 'outline') return;
+      if (autoFocusedDocIdRef.current === docId) return;
+      autoFocusedDocIdRef.current = docId;
+
+      if (isBlankPlaceholderBoard(board.items)) {
+        requestItemFocus(board.items[0].id, 'main', 'start');
+      }
+    }, [activeViewMode, board.items, docId, parsed.parseError, readOnly, requestItemFocus]);
+
+    // Apply pending focus & exact cursor offset synchronously after render
+    useLayoutEffect(() => {
+      if (activeViewMode !== 'outline') return;
+      const req = pendingFocusRef.current;
+      if (!req) return;
+
+      if (req.target === 'main') {
+        const input = mainInputRefs.current.get(req.itemId);
+        if (input) {
+          pendingFocusRef.current = null;
+          input.focus();
+          const len = input.value.length;
+          const pos =
+            req.cursor === 'start'
+              ? 0
+              : req.cursor === 'end' || req.cursor === undefined
+                ? len
+                : Math.max(0, Math.min(len, req.cursor));
+          try {
+            input.setSelectionRange(pos, pos);
+          } catch {
+            // Ignore
+          }
+        }
+      } else {
+        const textarea = noteTextareaRefs.current.get(req.itemId);
+        if (textarea) {
+          pendingFocusRef.current = null;
+          textarea.focus();
+          const len = textarea.value.length;
+          const pos =
+            req.cursor === 'start'
+              ? 0
+              : req.cursor === 'end' || req.cursor === undefined
+                ? len
+                : Math.max(0, Math.min(len, req.cursor));
+          try {
+            textarea.setSelectionRange(pos, pos);
+          } catch {
+            // Ignore
+          }
+        }
+      }
+    });
+
+    // Clear drag-ready handle flag on global mouseup
+    useEffect(() => {
+      if (!dragReadyItemId) return;
+      const clear = () => setDragReadyItemId(null);
+      window.addEventListener('mouseup', clear);
+      return () => window.removeEventListener('mouseup', clear);
+    }, [dragReadyItemId]);
+
+    // Close lightbox or card detail modal on Escape
+    useEffect(() => {
+      if (!lightboxImage && !editingCardId) return;
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          if (lightboxImage) {
+            setLightboxImage(null);
+          } else if (editingCardId) {
+            setEditingCardId(null);
+          }
+        }
+      };
+      window.addEventListener('keydown', onKey);
+      return () => window.removeEventListener('keydown', onKey);
+    }, [editingCardId, lightboxImage]);
+
+    // Derived outline metadata, stats, collapse state, and filtered visibility
+    const stats = useMemo(() => computeTodoStats(board.items), [board.items]);
+
+    const outlineMeta = useMemo(
+      () => extractOutlineMetadata(board.items),
+      [board.items]
     );
 
-    const visibleCards = useMemo(
+    useEffect(() => {
+      if (
+        activeTag &&
+        !outlineMeta.tags.some((t) => t.toLowerCase() === activeTag.toLowerCase())
+      ) {
+        setActiveTag(null);
+      }
+    }, [activeTag, outlineMeta.tags]);
+
+    const collapsedState = useMemo(
+      () => computeCollapsedState(board.items),
+      [board.items]
+    );
+
+    const hasActiveOutlineFilter =
+      statusFilter !== 'all' ||
+      activeTag !== null ||
+      highPriorityOnly ||
+      searchQuery.trim().length > 0;
+
+    const hasActiveBoardFilter =
+      activeTag !== null || highPriorityOnly || searchQuery.trim().length > 0;
+
+    const filterMatchedSet = useMemo(
       () =>
-        filterTodoCards(board.cards, {
-          status: layoutMode === 'list' ? statusFilter : 'all',
+        filterOutlineItems(board.items, {
+          status: statusFilter,
+          tag: activeTag,
+          highPriorityOnly,
           query: searchQuery,
         }),
-      [board.cards, layoutMode, searchQuery, statusFilter]
+      [activeTag, board.items, highPriorityOnly, searchQuery, statusFilter]
     );
 
-    const handleQuickAdd = useCallback(
-      (status: TodoCardStatus, explicitTitle?: string) => {
-        const draft = (explicitTitle ?? quickDrafts[status]).trim();
-        if (!draft) return;
-        const card = createTodoCard({ title: draft, status });
-        commitBoard((prev) => ({
-          ...prev,
-          cards: [card, ...prev.cards],
-        }));
-        setQuickDrafts((prev) => ({ ...prev, [status]: '' }));
-        setSelectedCardId(card.id);
-      },
-      [commitBoard, quickDrafts]
+    const visibleIndices = useMemo(() => {
+      const list: number[] = [];
+      for (let i = 0; i < board.items.length; i++) {
+        if (!filterMatchedSet.has(i)) continue;
+        if (!hasActiveOutlineFilter && collapsedState.hiddenIndices.has(i)) continue;
+        list.push(i);
+      }
+      return list;
+    }, [
+      board.items.length,
+      collapsedState.hiddenIndices,
+      filterMatchedSet,
+      hasActiveOutlineFilter,
+    ]);
+
+    // Kanban cards projection
+    const kanbanCards = useMemo(
+      () =>
+        extractKanbanCards(board.items, {
+          tag: activeTag,
+          highPriorityOnly,
+          query: searchQuery,
+        }),
+      [activeTag, board.items, highPriorityOnly, searchQuery]
     );
 
-    const handleCreateEmptyCard = useCallback(() => {
-      const targetStatus: TodoCardStatus =
-        layoutMode === 'list' && statusFilter !== 'all' ? statusFilter : 'todo';
-      const card = createTodoCard({ title: '新待办卡片', status: targetStatus });
+    const allUnfilteredKanbanCards = useMemo(
+      () => extractKanbanCards(board.items),
+      [board.items]
+    );
+
+    const editingCardProjection = useMemo<KanbanCardProjection | null>(
+      () =>
+        editingCardId
+          ? allUnfilteredKanbanCards.find((c) => c.item.id === editingCardId) || null
+          : null,
+      [allUnfilteredKanbanCards, editingCardId]
+    );
+
+    const clearAllFilters = useCallback(() => {
+      setStatusFilter('all');
+      setActiveTag(null);
+      setHighPriorityOnly(false);
+      setSearchQuery('');
+    }, []);
+
+    const handleToggleAllCollapse = useCallback(() => {
+      const shouldCollapse = !collapsedState.anyCollapsed;
       commitBoard((prev) => ({
         ...prev,
-        cards: [card, ...prev.cards],
+        items: prev.items.map((item, idx) => {
+          const { end } = getSubtreeRange(prev.items, idx);
+          if (end > idx) {
+            return { ...item, collapsed: shouldCollapse ? true : undefined };
+          }
+          return item.collapsed ? { ...item, collapsed: undefined } : item;
+        }),
       }));
-      setSelectedCardId(card.id);
-    }, [commitBoard, layoutMode, statusFilter]);
+    }, [collapsedState.anyCollapsed, commitBoard]);
 
-    const handleUpdateCard = useCallback(
-      (cardId: string, patch: Partial<TodoCard>) => {
-        commitBoard((prev) => ({
-          ...prev,
-          cards: prev.cards.map((c) =>
-            c.id === cardId ? { ...c, ...patch, updatedAt: Date.now() } : c
-          ),
-        }));
-      },
-      [commitBoard]
-    );
-
-    const handleDeleteCard = useCallback(
-      (cardId: string) => {
-        commitBoard((prev) => ({
-          ...prev,
-          cards: prev.cards.filter((c) => c.id !== cardId),
-        }));
-        if (selectedCardId === cardId) {
-          setSelectedCardId(null);
-        }
-        onNotify?.('已删除待办卡片');
-      },
-      [commitBoard, onNotify, selectedCardId]
-    );
-
-    const handleToggleCardDone = useCallback(
-      (card: TodoCard) => {
-        const nextStatus: TodoCardStatus = card.status === 'done' ? 'todo' : 'done';
-        handleUpdateCard(card.id, { status: nextStatus });
-      },
-      [handleUpdateCard]
-    );
-
-    const attachImagesToCard = useCallback(
-      async (cardId: string, files: File[]) => {
+    const attachImagesToItem = useCallback(
+      async (itemId: string, files: File[]) => {
         const imageFiles = files.filter((f) => f.type.startsWith('image/'));
-        if (imageFiles.length === 0) return;
-        setUploadingImages(true);
+        if (imageFiles.length === 0 || readOnly) return;
         try {
           const added: TodoCardImage[] = [];
           for (const file of imageFiles) {
@@ -193,889 +502,2648 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
           if (added.length > 0) {
             commitBoard((prev) => ({
               ...prev,
-              cards: prev.cards.map((c) =>
-                c.id === cardId
-                  ? { ...c, images: [...c.images, ...added], updatedAt: Date.now() }
-                  : c
+              items: prev.items.map((it) =>
+                it.id === itemId
+                  ? { ...it, images: [...it.images, ...added], updatedAt: Date.now() }
+                  : it
               ),
             }));
-            onNotify?.(`已插入 ${added.length} 张图片到待办卡片`);
+            onNotify?.(
+              tr(
+                `已贴入 ${added.length} 张图片`,
+                `Attached ${added.length} image(s)`
+              )
+            );
           }
         } catch {
-          onNotify?.('图片处理失败，请重试');
-        } finally {
-          setUploadingImages(false);
+          onNotify?.(tr('图片处理失败，请重试', 'Failed to process image'));
         }
       },
-      [commitBoard, onNotify]
+      [commitBoard, onNotify, readOnly, tr]
     );
 
-    const handleEditorPaste = useCallback(
-      (e: React.ClipboardEvent) => {
-        if (!selectedCard || readOnly) return;
-        const files = Array.from(e.clipboardData?.files || []).filter((f) =>
-          f.type.startsWith('image/')
-        );
-        if (files.length === 0) return;
-        e.preventDefault();
-        e.stopPropagation();
-        void attachImagesToCard(selectedCard.id, files);
+    const handleUpdateItemText = useCallback(
+      (item: TodoOutlineItem, rawNextText: string) => {
+        if (
+          !composingRef.current &&
+          item.kind === 'task' &&
+          /^#{1,2}\s/.test(rawNextText)
+        ) {
+          const stripped = rawNextText.replace(/^#{1,2}\s+/, '');
+          commitBoard((prev) => ({
+            ...prev,
+            items: prev.items.map((it) =>
+              it.id === item.id
+                ? {
+                    ...it,
+                    kind: 'section',
+                    depth: 0,
+                    done: false,
+                    status: undefined,
+                    text: stripped,
+                    updatedAt: Date.now(),
+                  }
+                : it
+            ),
+          }));
+          requestItemFocus(item.id, 'main', 0);
+          return;
+        }
+
+        commitBoard((prev) => ({
+          ...prev,
+          items: prev.items.map((it) =>
+            it.id === item.id
+              ? { ...it, text: rawNextText, updatedAt: Date.now() }
+              : it
+          ),
+        }));
       },
-      [attachImagesToCard, readOnly, selectedCard]
+      [commitBoard, requestItemFocus]
     );
 
-    const handleAddSubtask = useCallback(() => {
-      if (!selectedCard) return;
-      const text = newSubtaskText.trim();
-      if (!text) return;
-      handleUpdateCard(selectedCard.id, {
-        checklist: [
-          ...selectedCard.checklist,
-          { id: createTodoId('chk'), text, done: false },
-        ],
-      });
-      setNewSubtaskText('');
-    }, [handleUpdateCard, newSubtaskText, selectedCard]);
+    const handleDeleteItem = useCallback(
+      (index: number, focusPrevious = false) => {
+        if (readOnly) return;
+        const target = board.items[index];
+        if (!target) return;
 
-    const handleAddTag = useCallback(() => {
-      if (!selectedCard) return;
-      const clean = tagInput.trim().replace(/^#/, '');
-      if (!clean || selectedCard.tags.includes(clean)) {
-        setTagInput('');
+        if (board.items.length <= 1) {
+          const fresh = createTodoOutlineItem({ text: '' });
+          commitBoard((prev) => ({
+            ...prev,
+            items: [fresh],
+          }));
+          if (focusPrevious) {
+            requestItemFocus(fresh.id, 'main', 0);
+          }
+          return;
+        }
+
+        const visPos = visibleIndices.indexOf(index);
+        const prevVisibleIdx =
+          visPos > 0 ? visibleIndices[visPos - 1] : index > 0 ? index - 1 : 1;
+        const nextFocusId = board.items[prevVisibleIdx]?.id || null;
+
+        commitBoard((prev) => ({
+          ...prev,
+          items: prev.items.filter((_, idx) => idx !== index),
+        }));
+
+        if (focusPrevious && nextFocusId) {
+          requestItemFocus(nextFocusId, 'main', 'end');
+        }
+      },
+      [board.items, commitBoard, readOnly, requestItemFocus, visibleIndices]
+    );
+
+    const handleDeleteKanbanCard = useCallback(
+      (card: KanbanCardProjection) => {
+        if (readOnly) return;
+        const { start, end } = getSubtreeRange(board.items, card.itemIndex);
+        if (editingCardId === card.item.id) {
+          setEditingCardId(null);
+        }
+        commitBoard((prev) => {
+          const remaining = prev.items.filter((_, idx) => idx < start || idx > end);
+          return {
+            ...prev,
+            items: remaining.length > 0 ? remaining : [createTodoOutlineItem({ text: '' })],
+          };
+        });
+      },
+      [board.items, commitBoard, editingCardId, readOnly]
+    );
+
+    const handleCreateKanbanCardInColumn = useCallback(
+      (columnStatus: TodoTaskStatus, rawTitle?: string, initialImages?: TodoCardImage[]) => {
+        if (readOnly || parsed.parseError) return;
+        const text = (rawTitle ?? columnDrafts[columnStatus]).trim();
+        if (!text && (!initialImages || initialImages.length === 0)) return;
+
+        const created = createTodoOutlineItem({
+          kind: 'task',
+          text: text || tr('图片待办', 'Image task'),
+          status: columnStatus,
+          done: columnStatus === 'done',
+          depth: 0,
+          images: initialImages || [],
+        });
+
+        commitBoard((prev) => ({
+          ...prev,
+          items: isBlankPlaceholderBoard(prev.items)
+            ? [created]
+            : [...prev.items, created],
+        }));
+
+        if (rawTitle === undefined) {
+          setColumnDrafts((prev) => ({ ...prev, [columnStatus]: '' }));
+        }
+      },
+      [columnDrafts, commitBoard, parsed.parseError, readOnly, tr]
+    );
+
+    const handleAppendBottomTask = useCallback(() => {
+      if (readOnly || parsed.parseError) return;
+      if (hasActiveOutlineFilter) {
+        clearAllFilters();
+      }
+      const last = board.items[board.items.length - 1];
+      if (
+        last &&
+        last.kind === 'task' &&
+        last.text === '' &&
+        !last.note &&
+        last.images.length === 0
+      ) {
+        requestItemFocus(last.id, 'main', 0);
         return;
       }
-      handleUpdateCard(selectedCard.id, {
-        tags: [...selectedCard.tags, clean],
+      const created = createTodoOutlineItem({
+        kind: 'task',
+        text: '',
+        depth: 0,
       });
-      setTagInput('');
-    }, [handleUpdateCard, selectedCard, tagInput]);
+      commitBoard((prev) => ({
+        ...prev,
+        items: [...prev.items, created],
+      }));
+      requestItemFocus(created.id, 'main', 0);
+    }, [
+      board.items,
+      clearAllFilters,
+      commitBoard,
+      hasActiveOutlineFilter,
+      parsed.parseError,
+      readOnly,
+      requestItemFocus,
+    ]);
 
-    const renderCardItem = (card: TodoCard) => {
-      const isSelected = selectedCardId === card.id;
-      const doneSubtasks = card.checklist.filter((i) => i.done).length;
-      const isDone = card.status === 'done';
+    const handleRowKeyDown = useCallback(
+      (
+        e: React.KeyboardEvent<HTMLInputElement>,
+        item: TodoOutlineItem,
+        index: number
+      ) => {
+        if (
+          e.nativeEvent.isComposing ||
+          composingRef.current ||
+          e.keyCode === 229
+        ) {
+          return;
+        }
 
-      return (
-        <article
-          key={card.id}
-          draggable={!readOnly}
-          onDragStart={(e) => {
-            setDraggingCardId(card.id);
-            e.dataTransfer.setData('text/plain', card.id);
-            e.dataTransfer.effectAllowed = 'move';
-          }}
-          onDragEnd={() => {
-            setDraggingCardId(null);
-            setDragOverColumn(null);
-          }}
-          onClick={() => setSelectedCardId(card.id)}
-          className={`group rounded-lg border bg-surface p-3.5 transition-colors cursor-pointer ${
-            isSelected
-              ? 'border-accent ring-1 ring-accent/25'
-              : 'border-hairline hover:border-ink-muted/40'
-          } ${draggingCardId === card.id ? 'opacity-50' : ''}`}
-        >
-          {/* Card Header */}
-          <div className="flex items-start gap-2.5">
+        const isMod = e.ctrlKey || e.metaKey;
+        const input = e.currentTarget;
+        const selStart = input.selectionStart ?? item.text.length;
+        const selEnd = input.selectionEnd ?? item.text.length;
+
+        // Ctrl+Enter / Cmd+Enter -> toggle task done
+        if (e.key === 'Enter' && isMod && !e.shiftKey && !e.altKey) {
+          if (item.kind === 'task') {
+            e.preventDefault();
+            const nextStatus: TodoTaskStatus = item.done ? 'todo' : 'done';
+            commitBoard((prev) => ({
+              ...prev,
+              items: setOutlineItemStatus(prev.items, index, nextStatus),
+            }));
+            requestItemFocus(item.id, 'main', selStart);
+          }
+          return;
+        }
+
+        // Shift+Enter -> expand & focus inline note
+        if (e.key === 'Enter' && e.shiftKey && !isMod && !e.altKey) {
+          e.preventDefault();
+          requestItemFocus(item.id, 'note', 'end');
+          return;
+        }
+
+        // Enter -> split line or insert new sibling/child row
+        if (e.key === 'Enter' && !isMod && !e.shiftKey && !e.altKey) {
+          e.preventDefault();
+          const beforeText = item.text.slice(0, selStart);
+          const afterText = item.text.slice(selEnd);
+
+          if (item.kind === 'section') {
+            const newTask = createTodoOutlineItem({
+              kind: 'task',
+              text: afterText,
+              depth: 0,
+            });
+            commitBoard((prev) => {
+              const next = [...prev.items];
+              next[index] = { ...item, text: beforeText, updatedAt: Date.now() };
+              next.splice(index + 1, 0, newTask);
+              return { ...prev, items: next };
+            });
+            requestItemFocus(newTask.id, 'main', 0);
+            return;
+          }
+
+          const { end: subtreeEnd } = getSubtreeRange(board.items, index);
+          const hasChildren = subtreeEnd > index;
+          const atLineEnd = selStart === item.text.length && selEnd === item.text.length;
+
+          let insertAt = index + 1;
+          let nextDepth = item.depth;
+
+          if (atLineEnd && hasChildren) {
+            if (item.collapsed) {
+              insertAt = subtreeEnd + 1;
+              nextDepth = item.depth;
+            } else {
+              insertAt = index + 1;
+              nextDepth = Math.min(MAX_OUTLINE_DEPTH, item.depth + 1);
+            }
+          }
+
+          const newTask = createTodoOutlineItem({
+            kind: 'task',
+            text: afterText,
+            depth: nextDepth,
+          });
+
+          commitBoard((prev) => {
+            const next = [...prev.items];
+            next[index] = { ...item, text: beforeText, updatedAt: Date.now() };
+            next.splice(insertAt, 0, newTask);
+            return { ...prev, items: next };
+          });
+          requestItemFocus(newTask.id, 'main', 0);
+          return;
+        }
+
+        // Tab / Shift+Tab -> indent or outdent subtree
+        if (e.key === 'Tab' && !isMod && !e.altKey) {
+          e.preventDefault();
+          if (item.kind !== 'task') return;
+          commitBoard((prev) => ({
+            ...prev,
+            items: e.shiftKey
+              ? outdentItemSubtree(prev.items, index)
+              : indentItemSubtree(prev.items, index),
+          }));
+          requestItemFocus(item.id, 'main', selStart);
+          return;
+        }
+
+        // Alt+ArrowUp / Alt+ArrowDown -> move item + subtree
+        if (
+          (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
+          e.altKey &&
+          !isMod &&
+          !e.shiftKey
+        ) {
+          e.preventDefault();
+          const dir = e.key === 'ArrowUp' ? 'up' : 'down';
+          commitBoard((prev) => ({
+            ...prev,
+            items: moveItemSubtree(prev.items, index, dir),
+          }));
+          requestItemFocus(item.id, 'main', selStart);
+          return;
+        }
+
+        // ArrowUp / ArrowDown -> navigate across currently visible rows
+        if (
+          (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
+          !e.altKey &&
+          !isMod &&
+          !e.shiftKey
+        ) {
+          const visPos = visibleIndices.indexOf(index);
+          if (visPos === -1) return;
+          const targetVisIdx =
+            e.key === 'ArrowUp' ? visibleIndices[visPos - 1] : visibleIndices[visPos + 1];
+          if (targetVisIdx !== undefined && board.items[targetVisIdx]) {
+            e.preventDefault();
+            requestItemFocus(board.items[targetVisIdx].id, 'main', selStart);
+          }
+          return;
+        }
+
+        // Backspace at column 0
+        if (e.key === 'Backspace' && !isMod && !e.altKey && selStart === 0 && selEnd === 0) {
+          if (item.kind === 'section' && item.text.length === 0) {
+            e.preventDefault();
+            commitBoard((prev) => ({
+              ...prev,
+              items: prev.items.map((it) =>
+                it.id === item.id
+                  ? { ...it, kind: 'task', depth: 0, updatedAt: Date.now() }
+                  : it
+              ),
+            }));
+            requestItemFocus(item.id, 'main', 0);
+            return;
+          }
+
+          const hasNote = Boolean(item.note && item.note.trim().length > 0);
+          const hasImages = item.images.length > 0;
+
+          if (item.text.length === 0 && !hasNote && !hasImages) {
+            if (board.items.length > 1) {
+              e.preventDefault();
+              handleDeleteItem(index, true);
+            }
+            return;
+          }
+
+          const visPos = visibleIndices.indexOf(index);
+          const prevIdx = visPos > 0 ? visibleIndices[visPos - 1] : index - 1;
+          const prevItem = prevIdx >= 0 ? board.items[prevIdx] : undefined;
+          if (item.kind === 'task' && prevItem && prevItem.kind === 'task') {
+            e.preventDefault();
+            const joinOffset = prevItem.text.length;
+            const mergedText = `${prevItem.text}${item.text}`;
+            const mergedNote =
+              [prevItem.note, item.note]
+                .filter((s): s is string => Boolean(s && s.trim()))
+                .join('\n') || undefined;
+            const mergedImages = [...prevItem.images, ...item.images];
+
+            commitBoard((prev) => ({
+              ...prev,
+              items: prev.items
+                .map((it, idx) =>
+                  idx === prevIdx
+                    ? {
+                        ...it,
+                        text: mergedText,
+                        note: mergedNote,
+                        images: mergedImages,
+                        updatedAt: Date.now(),
+                      }
+                    : it
+                )
+                .filter((_, idx) => idx !== index),
+            }));
+            requestItemFocus(prevItem.id, 'main', joinOffset);
+          }
+        }
+      },
+      [
+        board.items,
+        commitBoard,
+        handleDeleteItem,
+        requestItemFocus,
+        visibleIndices,
+      ]
+    );
+
+    const handleRowPaste = useCallback(
+      (
+        e: React.ClipboardEvent<HTMLInputElement>,
+        item: TodoOutlineItem,
+        index: number
+      ) => {
+        if (readOnly) return;
+        const imageFiles = extractClipboardImageFiles(e.clipboardData);
+        if (imageFiles.length > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          void attachImagesToItem(item.id, imageFiles);
+          return;
+        }
+
+        const rawText = e.clipboardData?.getData('text/plain') || '';
+        if (!rawText.includes('\n')) return;
+
+        const parsedItems = parseMultiLinePaste(
+          rawText,
+          item.kind === 'task' ? item.depth : 0
+        );
+        if (parsedItems.length === 0) return;
+
+        e.preventDefault();
+        e.stopPropagation();
+
+        const isCurrentEmpty =
+          item.text.trim().length === 0 &&
+          !item.note?.trim() &&
+          item.images.length === 0;
+
+        commitBoard((prev) => {
+          const next = [...prev.items];
+          if (isCurrentEmpty) {
+            next.splice(index, 1, ...parsedItems);
+          } else {
+            next.splice(index + 1, 0, ...parsedItems);
+          }
+          return { ...prev, items: next };
+        });
+
+        const lastInserted = parsedItems[parsedItems.length - 1];
+        requestItemFocus(lastInserted.id, 'main', 'end');
+        onNotify?.(
+          tr(
+            `已智能拆解 ${parsedItems.length} 条待办`,
+            `Smart-pasted ${parsedItems.length} outline items`
+          )
+        );
+      },
+      [attachImagesToItem, commitBoard, onNotify, readOnly, requestItemFocus, tr]
+    );
+
+    const renderInlineRichSegments = (item: TodoOutlineItem) => {
+      if (!item.text.trim()) {
+        return (
+          <span className="text-ink-muted/45 select-none">
+            {item.kind === 'section'
+              ? tr('未命名分组', 'Untitled section')
+              : tr('输入待办内容…', 'Type a task…')}
+          </span>
+        );
+      }
+
+      const { segments } = parseInlineTokens(item.text);
+      return segments.map((seg, sIdx) => {
+        if (seg.type === 'tag') {
+          const isTagActive =
+            activeTag !== null &&
+            activeTag.toLowerCase() === seg.tag.toLowerCase();
+          return (
             <button
+              key={`${item.id}-seg-${sIdx}`}
               type="button"
-              disabled={readOnly}
               onClick={(e) => {
                 e.stopPropagation();
-                handleToggleCardDone(card);
+                setActiveTag((prev) =>
+                  prev && prev.toLowerCase() === seg.tag.toLowerCase()
+                    ? null
+                    : seg.tag
+                );
               }}
-              aria-label={isDone ? `标记「${card.title}」为未完成` : `完成「${card.title}」`}
-              className={`mt-0.5 w-4 h-4 rounded flex items-center justify-center border shrink-0 transition-colors cursor-pointer ${
-                isDone
-                  ? 'bg-accent border-accent text-white'
-                  : 'border-ink-muted/50 hover:border-accent text-transparent'
+              title={tr(`按 #${seg.tag} 筛选`, `Filter by #${seg.tag}`)}
+              className={`inline-flex items-center px-1.5 py-0.5 rounded text-[11px] leading-4 font-medium hover:underline cursor-pointer align-middle transition-colors ${
+                isTagActive
+                  ? 'bg-accent text-accent-fg'
+                  : 'bg-accent-soft text-accent'
               }`}
             >
-              <Check className="w-3 h-3" aria-hidden="true" />
+              {seg.raw}
             </button>
+          );
+        }
 
-            <div className="min-w-0 flex-1">
-              <h3
-                className={`text-sm font-medium leading-snug break-words ${
-                  isDone ? 'line-through text-ink-muted' : 'text-ink'
-                }`}
-              >
-                {card.title}
-              </h3>
+        if (seg.type === 'priority') {
+          return (
+            <span
+              key={`${item.id}-seg-${sIdx}`}
+              className={
+                seg.priority === 'urgent'
+                  ? 'inline-flex items-center px-1.5 py-0.5 rounded bg-red-500/12 text-red-600 dark:text-red-400 text-[11px] leading-4 font-medium align-middle'
+                  : 'inline-flex items-center px-1.5 py-0.5 rounded bg-amber-500/12 text-amber-600 dark:text-amber-400 text-[11px] leading-4 font-medium align-middle'
+              }
+            >
+              {seg.raw}
+            </span>
+          );
+        }
 
-              {/* Clean unboxed typographic metadata */}
-              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-ink-muted tabular-nums">
-                <span className={priorityTextClass(card.priority)}>
-                  {TODO_PRIORITY_META[card.priority].label}
+        if (seg.type === 'due') {
+          return (
+            <span
+              key={`${item.id}-seg-${sIdx}`}
+              className="inline-flex items-center px-1.5 py-0.5 rounded bg-subtle text-ink-secondary text-[11px] leading-4 tabular-nums align-middle"
+            >
+              {seg.raw}
+            </span>
+          );
+        }
+
+        return (
+          <span
+            key={`${item.id}-seg-${sIdx}`}
+            className={
+              item.done
+                ? 'line-through text-ink-muted'
+                : item.kind === 'section'
+                  ? 'text-ink font-semibold'
+                  : 'text-ink'
+            }
+          >
+            {seg.raw}
+          </span>
+        );
+      });
+    };
+
+    const renderSharedHeaderAndFilters = () => {
+      const hasAnyFilter =
+        activeViewMode === 'outline' ? hasActiveOutlineFilter : hasActiveBoardFilter;
+
+      return (
+        <>
+          {/* Non-destructive JSON recovery banner (with self-contained reset if file on disk was corrupted) */}
+          {parsed.parseError && (
+            <div
+              role="alert"
+              className="mb-6 px-4 py-2.5 rounded-lg border border-red-500/30 bg-red-500/5 flex items-center justify-between gap-3 text-xs"
+            >
+              <div className="flex items-center gap-2 text-red-600 dark:text-red-400 min-w-0">
+                <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span className="truncate">
+                  {tr(
+                    `当前待办文件格式有误：${parsed.parseError}`,
+                    `Corrupted .todo file format: ${parsed.parseError}`
+                  )}
                 </span>
-                {card.dueDate && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>截止 {card.dueDate}</span>
-                  </>
-                )}
-                {card.checklist.length > 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      清单 {doneSubtasks}/{card.checklist.length}
-                    </span>
-                  </>
-                )}
-                {card.tags.length > 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="truncate max-w-[160px]">
-                      {card.tags.map((t) => `#${t}`).join(' ')}
-                    </span>
-                  </>
-                )}
               </div>
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fresh = createInitialTodoBoard(fallbackTitle);
+                    const serialized = serializeTodoBoard(fresh);
+                    localBoardRef.current = fresh;
+                    lastEmittedContentRef.current = serialized;
+                    setLocalBoard(fresh);
+                    onChange(serialized);
+                  }}
+                  className="px-2.5 py-1 rounded-md border border-hairline bg-surface text-ink hover:bg-subtle whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {tr('重置为空白待办', 'Reset to blank todo')}
+                </button>
+              )}
             </div>
+          )}
 
-            {!readOnly && (
+          {/* Header Row: Title + Progress + In-Page Dual-Mode Switcher + Search + Export */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <input
+              type="text"
+              value={board.title}
+              disabled={readOnly || Boolean(parsed.parseError)}
+              aria-label={tr('待办清单标题', 'Todo title')}
+              placeholder={tr('无标题待办', 'Untitled Todo')}
+              onCompositionStart={() => {
+                composingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                composingRef.current = false;
+              }}
+              onChange={(e) =>
+                commitBoard((prev) => ({ ...prev, title: e.target.value }))
+              }
+              onKeyDown={(e) => {
+                if (
+                  e.nativeEvent.isComposing ||
+                  composingRef.current ||
+                  e.keyCode === 229
+                ) {
+                  return;
+                }
+                if (
+                  activeViewMode === 'outline' &&
+                  (e.key === 'Enter' || e.key === 'ArrowDown') &&
+                  visibleIndices.length > 0
+                ) {
+                  e.preventDefault();
+                  const firstVisible = board.items[visibleIndices[0]];
+                  if (firstVisible) {
+                    requestItemFocus(firstVisible.id, 'main', 'end');
+                  }
+                }
+              }}
+              className="flex-1 min-w-[180px] text-2xl font-bold tracking-tight text-ink bg-transparent outline-none placeholder:text-ink-muted/45"
+            />
+
+            <div className="flex items-center gap-2 shrink-0">
+              {/* Mini progress bar + done/total */}
+              <div
+                className="flex items-center gap-2 mr-1"
+                title={tr(
+                  `已完成 ${stats.done} / 共 ${stats.total} 项 (${stats.completionPercent}%)`,
+                  `Completed ${stats.done} of ${stats.total} (${stats.completionPercent}%)`
+                )}
+              >
+                <svg
+                  viewBox="0 0 64 6"
+                  className="w-16 h-1.5 rounded-full overflow-hidden shrink-0"
+                  aria-hidden="true"
+                >
+                  <rect
+                    x="0"
+                    y="0"
+                    width="64"
+                    height="6"
+                    rx="3"
+                    className="fill-subtle"
+                  />
+                  <rect
+                    x="0"
+                    y="0"
+                    width={Math.round((64 * stats.completionPercent) / 100)}
+                    height="6"
+                    rx="3"
+                    className="fill-accent"
+                  />
+                </svg>
+                <span className="tabular-nums text-xs text-ink-muted whitespace-nowrap">
+                  {stats.done}/{stats.total}
+                </span>
+              </div>
+
+              {/* In-page Dual-Mode Switcher: 大纲 (Outline) <-> 看板 (Board) */}
+              <div
+                role="group"
+                aria-label={tr('切换大纲与看板视图', 'Switch between Outline and Board view')}
+                className="flex items-center gap-0.5 p-0.5 rounded-lg bg-subtle border border-hairline shrink-0"
+              >
+                <button
+                  type="button"
+                  aria-pressed={activeViewMode === 'outline'}
+                  onClick={() => handleSwitchViewMode('outline')}
+                  className={`h-6 px-2 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                    activeViewMode === 'outline'
+                      ? 'bg-surface text-ink shadow-2xs'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  <ListTree className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span>{tr('大纲', 'Outline')}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={activeViewMode === 'board'}
+                  onClick={() => handleSwitchViewMode('board')}
+                  className={`h-6 px-2 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                    activeViewMode === 'board'
+                      ? 'bg-surface text-ink shadow-2xs'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  <StretchHorizontal className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span>{tr('看板', 'Board')}</span>
+                </button>
+              </div>
+
+              {/* Inline expandable search */}
+              {searchOpen || searchQuery ? (
+                <div className="relative flex items-center">
+                  <Search
+                    className="w-3.5 h-3.5 text-ink-muted absolute left-2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={searchQuery}
+                    aria-label={tr('搜索待办内容', 'Search tasks')}
+                    placeholder={tr('搜索待办…', 'Search…')}
+                    onCompositionStart={() => {
+                      composingRef.current = true;
+                    }}
+                    onCompositionEnd={() => {
+                      composingRef.current = false;
+                    }}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onBlur={() => {
+                      if (!searchQuery.trim()) setSearchOpen(false);
+                    }}
+                    onKeyDown={(e) => {
+                      if (
+                        e.nativeEvent.isComposing ||
+                        composingRef.current ||
+                        e.keyCode === 229
+                      ) {
+                        return;
+                      }
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setSearchQuery('');
+                        setSearchOpen(false);
+                      }
+                    }}
+                    className="h-7 w-36 sm:w-44 pl-7 pr-6 rounded-md border border-hairline bg-subtle/60 text-xs text-ink placeholder:text-ink-muted/70 focus:outline-none focus:border-accent"
+                  />
+                  <button
+                    type="button"
+                    aria-label={tr('关闭搜索', 'Clear search')}
+                    onClick={() => {
+                      setSearchQuery('');
+                      setSearchOpen(false);
+                    }}
+                    className="absolute right-1.5 text-ink-muted hover:text-ink cursor-pointer"
+                  >
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  aria-label={tr('搜索待办', 'Search tasks')}
+                  title={tr('搜索待办', 'Search tasks')}
+                  onClick={() => {
+                    setSearchOpen(true);
+                    window.setTimeout(() => searchInputRef.current?.focus(), 0);
+                  }}
+                  className="w-7 h-7 rounded-md text-ink-muted hover:text-ink hover:bg-subtle flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                >
+                  <Search className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
+
+              {/* Expand All / Collapse All (Outline mode only) */}
+              {activeViewMode === 'outline' && collapsedState.collapsibleCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleToggleAllCollapse}
+                  aria-label={
+                    collapsedState.anyCollapsed
+                      ? tr('全部展开', 'Expand all')
+                      : tr('全部折叠', 'Collapse all')
+                  }
+                  title={
+                    collapsedState.anyCollapsed
+                      ? tr('全部展开', 'Expand all')
+                      : tr('全部折叠', 'Collapse all')
+                  }
+                  className="w-7 h-7 rounded-md text-ink-muted hover:text-ink hover:bg-subtle flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                >
+                  <ListTree className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
+
+              {/* Export to Markdown */}
+              {onConvertToMarkdown && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onConvertToMarkdown(
+                      todoBoardToMarkdown(board),
+                      `${board.title || tr('待办清单', 'Todo List')} (Markdown)`
+                    )
+                  }
+                  aria-label={tr('导出 Markdown', 'Export Markdown')}
+                  title={tr('导出为 Markdown 任务清单', 'Export as Markdown checklist')}
+                  className="w-7 h-7 rounded-md text-ink-muted hover:text-ink hover:bg-subtle flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                >
+                  <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Minimal Filter Bar */}
+          <div className="mt-3 pb-3 border-b border-hairline/70 flex flex-wrap items-center gap-1.5 text-xs">
+            {activeViewMode === 'outline' ? (
+              (
+                [
+                  { id: 'all', zh: '全部', en: 'All', show: true },
+                  { id: 'todo', zh: '未完成', en: 'Active', show: true },
+                  {
+                    id: 'doing',
+                    zh: '进行中',
+                    en: 'In Progress',
+                    show: outlineMeta.hasDoingTasks || statusFilter === 'doing',
+                  },
+                  { id: 'done', zh: '已完成', en: 'Done', show: true },
+                ] as const
+              )
+                .filter((tab) => tab.show)
+                .map((tab) => {
+                  const isActive = statusFilter === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => setStatusFilter(tab.id)}
+                      className={`px-2 py-0.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        isActive
+                          ? 'text-ink font-medium bg-subtle'
+                          : 'text-ink-muted hover:text-ink'
+                      }`}
+                    >
+                      {tr(tab.zh, tab.en)}
+                    </button>
+                  );
+                })
+            ) : (
+              <div className="flex items-center gap-2 text-xs text-ink-muted tabular-nums">
+                <span>
+                  {tr('待办', 'To Do')} {stats.todo}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {tr('进行中', 'In Progress')} {stats.doing}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {tr('已完成', 'Done')} {stats.done}
+                </span>
+              </div>
+            )}
+
+            {(outlineMeta.hasHighPriority || outlineMeta.tags.length > 0) && (
+              <span
+                className="text-hairline select-none px-0.5"
+                aria-hidden="true"
+              >
+                |
+              </span>
+            )}
+
+            {outlineMeta.hasHighPriority && (
               <button
                 type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleUpdateCard(card.id, { status: nextStatusOf(card.status) });
-                }}
-                title={`流转状态到「${
-                  TODO_STATUS_META.find((s) => s.id === nextStatusOf(card.status))?.label
-                }」`}
-                aria-label={`流转「${card.title}」状态`}
-                className="opacity-0 group-hover:opacity-100 focus:opacity-100 px-1.5 py-0.5 rounded text-[11px] text-ink-muted hover:text-ink hover:bg-subtle transition-opacity shrink-0 cursor-pointer"
+                aria-pressed={highPriorityOnly}
+                onClick={() => setHighPriorityOnly((prev) => !prev)}
+                className={`px-1.5 py-0.5 rounded text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  highPriorityOnly
+                    ? 'bg-amber-500/22 text-amber-700 dark:text-amber-300 ring-1 ring-amber-500/40'
+                    : 'bg-amber-500/12 text-amber-600 dark:text-amber-400 hover:bg-amber-500/18'
+                }`}
               >
-                {card.status === 'todo' ? '开始' : card.status === 'doing' ? '完成' : '重开'}
+                {tr('!高优', '!High')}
+              </button>
+            )}
+
+            {outlineMeta.tags.map((tag) => {
+              const isSelected =
+                activeTag !== null &&
+                activeTag.toLowerCase() === tag.toLowerCase();
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() =>
+                    setActiveTag((prev) =>
+                      prev && prev.toLowerCase() === tag.toLowerCase()
+                        ? null
+                        : tag
+                    )
+                  }
+                  className={`px-1.5 py-0.5 rounded text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    isSelected
+                      ? 'bg-accent text-accent-fg'
+                      : 'bg-accent-soft text-accent hover:opacity-85'
+                  }`}
+                >
+                  #{tag}
+                </button>
+              );
+            })}
+
+            {hasAnyFilter && (
+              <button
+                type="button"
+                onClick={clearAllFilters}
+                className="ml-auto px-1.5 py-0.5 rounded text-[11px] text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {tr('清除筛选', 'Clear filters')}
               </button>
             )}
           </div>
+        </>
+      );
+    };
 
-          {/* Description */}
-          {card.description.trim() && (
-            <p className="mt-2 pl-6.5 text-xs text-ink-secondary leading-relaxed line-clamp-3 whitespace-pre-wrap break-words">
-              {card.description}
-            </p>
-          )}
+    const renderKanbanBoardView = () => {
+      if (parsed.parseError) return null;
 
-          {/* Embedded Image Gallery */}
-          {card.images.length > 0 && (
-            <div className="mt-2.5 pl-6.5 grid grid-cols-2 gap-1.5">
-              {card.images.slice(0, 4).map((img, idx) => (
-                <button
-                  key={img.id}
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setLightboxImage(img);
-                  }}
-                  aria-label={`查看图片 ${img.alt || img.name || idx + 1}`}
-                  className="relative aspect-[16/10] rounded-md overflow-hidden border border-hairline bg-subtle cursor-pointer group/img"
-                >
-                  <img
-                    src={img.src}
-                    alt={img.alt || img.name || '待办附图'}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover transition-transform duration-150 group-hover/img:scale-[1.02]"
-                  />
-                  {idx === 3 && card.images.length > 4 && (
-                    <span className="absolute inset-0 bg-black/55 text-white text-xs font-medium flex items-center justify-center tabular-nums">
-                      +{card.images.length - 4}
-                    </span>
+      return (
+        <div className="mt-5 grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
+          {KANBAN_COLUMNS.map((col) => {
+            const colCards = kanbanCards.filter((c) => c.status === col.id);
+            const isColDragTarget = kanbanDragOverColumn === col.id;
+
+            return (
+              <section
+                key={col.id}
+                aria-label={tr(`${col.zh}列`, `${col.en} column`)}
+                onDragOver={(e) => {
+                  if (readOnly || !kanbanDraggingCardId) return;
+                  e.preventDefault();
+                  if (kanbanDragOverColumn !== col.id) {
+                    setKanbanDragOverColumn(col.id);
+                  }
+                }}
+                onDragLeave={(e) => {
+                  if (
+                    !e.relatedTarget ||
+                    !e.currentTarget.contains(e.relatedTarget as Node)
+                  ) {
+                    if (kanbanDragOverColumn === col.id) {
+                      setKanbanDragOverColumn(null);
+                    }
+                  }
+                }}
+                onDrop={(e) => {
+                  if (readOnly || !kanbanDraggingCardId) return;
+                  e.preventDefault();
+                  const draggedCard = allUnfilteredKanbanCards.find(
+                    (c) => c.item.id === kanbanDraggingCardId
+                  );
+                  setKanbanDraggingCardId(null);
+                  setKanbanDragOverColumn(null);
+                  if (!draggedCard) return;
+                  commitBoard((prev) => ({
+                    ...prev,
+                    items: moveKanbanCardSubtree(
+                      prev.items,
+                      draggedCard.itemIndex,
+                      col.id,
+                      null
+                    ),
+                  }));
+                }}
+                className={`rounded-xl border p-3 transition-colors min-h-[340px] flex flex-col ${
+                  isColDragTarget
+                    ? 'border-accent bg-accent/5'
+                    : 'border-hairline bg-subtle/35'
+                }`}
+              >
+                {/* Column Header */}
+                <div className="flex items-center justify-between px-1 pb-2.5">
+                  <h3 className="text-xs font-semibold text-ink tracking-tight">
+                    {tr(col.zh, col.en)}
+                  </h3>
+                  <span className="text-xs text-ink-muted tabular-nums">
+                    {colCards.length}
+                  </span>
+                </div>
+
+                {/* Quick-Add Input Right Inside Column */}
+                {!readOnly && (
+                  <div className="mb-2.5 flex items-center gap-1.5 rounded-lg border border-hairline bg-surface px-2.5 py-1.5 focus-within:border-accent transition-colors">
+                    <Plus
+                      className="w-3.5 h-3.5 text-ink-muted shrink-0"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="text"
+                      value={columnDrafts[col.id]}
+                      aria-label={tr(
+                        `在「${col.zh}」新建卡片`,
+                        `Add card to ${col.en}`
+                      )}
+                      placeholder={tr(col.placeholderZh, col.placeholderEn)}
+                      onCompositionStart={() => {
+                        composingRef.current = true;
+                      }}
+                      onCompositionEnd={() => {
+                        composingRef.current = false;
+                      }}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setColumnDrafts((prev) => ({ ...prev, [col.id]: val }));
+                      }}
+                      onKeyDown={(e) => {
+                        if (
+                          e.nativeEvent.isComposing ||
+                          composingRef.current ||
+                          e.keyCode === 229
+                        ) {
+                          return;
+                        }
+                        if (e.key === 'Enter' && columnDrafts[col.id].trim()) {
+                          e.preventDefault();
+                          handleCreateKanbanCardInColumn(col.id);
+                        }
+                      }}
+                      onPaste={(e) => {
+                        const imgFiles = extractClipboardImageFiles(
+                          e.clipboardData
+                        );
+                        if (imgFiles.length > 0) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          void (async () => {
+                            const imgs: TodoCardImage[] = [];
+                            for (const f of imgFiles) {
+                              const c = await compressImageFile(f);
+                              imgs.push({
+                                id: createTodoId('img'),
+                                src: c.dataUrl,
+                                alt: c.altText || f.name,
+                                name: f.name,
+                              });
+                            }
+                            if (imgs.length > 0) {
+                              handleCreateKanbanCardInColumn(
+                                col.id,
+                                columnDrafts[col.id].trim() ||
+                                  tr('图片待办', 'Image task'),
+                                imgs
+                              );
+                              setColumnDrafts((prev) => ({
+                                ...prev,
+                                [col.id]: '',
+                              }));
+                            }
+                          })();
+                        }
+                      }}
+                      className="flex-1 min-w-0 bg-transparent text-xs text-ink placeholder:text-ink-muted/55 outline-none"
+                    />
+                  </div>
+                )}
+
+                {/* Cards Stack */}
+                <div className="space-y-2.5 flex-1">
+                  {colCards.map((card) => {
+                    const subDone = card.subtasks.filter((s) => s.item.done).length;
+                    const subTotal = card.subtasks.length;
+                    const isCardImgDrop = imageDropOverId === card.item.id;
+
+                    return (
+                      <article
+                        key={card.item.id}
+                        draggable={!readOnly}
+                        onDragStart={(e) => {
+                          setKanbanDraggingCardId(card.item.id);
+                          e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('text/plain', card.item.id);
+                        }}
+                        onDragEnd={() => {
+                          setKanbanDraggingCardId(null);
+                          setKanbanDragOverColumn(null);
+                        }}
+                        onDragOver={(e) => {
+                          if (readOnly) return;
+                          const hasFiles = Array.from(
+                            e.dataTransfer?.types || []
+                          ).includes('Files');
+                          if (hasFiles) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (imageDropOverId !== card.item.id) {
+                              setImageDropOverId(card.item.id);
+                            }
+                          }
+                        }}
+                        onDragLeave={(e) => {
+                          if (
+                            !e.relatedTarget ||
+                            !e.currentTarget.contains(e.relatedTarget as Node)
+                          ) {
+                            if (imageDropOverId === card.item.id) {
+                              setImageDropOverId(null);
+                            }
+                          }
+                        }}
+                        onDrop={(e) => {
+                          if (readOnly) return;
+                          setImageDropOverId(null);
+                          const droppedImgs = Array.from(
+                            e.dataTransfer?.files || []
+                          ).filter((f) => f.type.startsWith('image/'));
+                          if (droppedImgs.length > 0) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            void attachImagesToItem(card.item.id, droppedImgs);
+                            return;
+                          }
+
+                          if (
+                            kanbanDraggingCardId &&
+                            kanbanDraggingCardId !== card.item.id
+                          ) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const draggedCard = allUnfilteredKanbanCards.find(
+                              (c) => c.item.id === kanbanDraggingCardId
+                            );
+                            setKanbanDraggingCardId(null);
+                            setKanbanDragOverColumn(null);
+                            if (draggedCard) {
+                              commitBoard((prev) => ({
+                                ...prev,
+                                items: moveKanbanCardSubtree(
+                                  prev.items,
+                                  draggedCard.itemIndex,
+                                  col.id,
+                                  card.itemIndex
+                                ),
+                              }));
+                            }
+                          }
+                        }}
+                        onClick={() => {
+                          setModalTagDraft('');
+                          setModalSubtaskDraft('');
+                          setEditingCardId(card.item.id);
+                        }}
+                        className={`group rounded-xl border bg-surface p-3 transition-colors cursor-pointer ${
+                          isCardImgDrop
+                            ? 'border-accent ring-1 ring-accent'
+                            : 'border-hairline hover:border-accent/45'
+                        } ${
+                          kanbanDraggingCardId === card.item.id
+                            ? 'opacity-45'
+                            : ''
+                        }`}
+                      >
+                        {/* Optional Section Group Kicker */}
+                        {card.sectionTitle && (
+                          <div className="mb-1 text-[11px] text-ink-muted truncate">
+                            {card.sectionTitle}
+                          </div>
+                        )}
+
+                        {/* Card Title + Direct Checkbox + Quick Move / Delete */}
+                        <div className="flex items-start gap-2">
+                          <button
+                            type="button"
+                            role="checkbox"
+                            aria-checked={card.status === 'done'}
+                            disabled={readOnly}
+                            aria-label={
+                              card.status === 'done'
+                                ? tr(
+                                    `标记「${card.cleanTitle || '待办'}」为未完成`,
+                                    `Mark "${card.cleanTitle || 'task'}" incomplete`
+                                  )
+                                : tr(
+                                    `完成「${card.cleanTitle || '待办'}」`,
+                                    `Complete "${card.cleanTitle || 'task'}"`
+                                  )
+                            }
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const nextSt: TodoTaskStatus =
+                                card.status === 'done' ? 'todo' : 'done';
+                              commitBoard((prev) => ({
+                                ...prev,
+                                items: setOutlineItemStatus(
+                                  prev.items,
+                                  card.itemIndex,
+                                  nextSt
+                                ),
+                              }));
+                            }}
+                            className={`mt-0.5 w-4 h-4 rounded-[5px] border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                              card.status === 'done'
+                                ? 'bg-accent border-accent text-accent-fg'
+                                : 'border-ink-muted/45 hover:border-accent bg-transparent text-transparent'
+                            }`}
+                          >
+                            <Check className="w-3 h-3" aria-hidden="true" />
+                          </button>
+
+                          <div
+                            className={`flex-1 min-w-0 text-[13px] font-medium leading-5 break-words ${
+                              card.status === 'done'
+                                ? 'line-through text-ink-muted'
+                                : 'text-ink'
+                            }`}
+                          >
+                            {card.cleanTitle || tr('未命名待办', 'Untitled task')}
+                          </div>
+
+                          {!readOnly && (
+                            <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-0.5 shrink-0">
+                              {card.status === 'todo' && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    commitBoard((prev) => ({
+                                      ...prev,
+                                      items: setOutlineItemStatus(
+                                        prev.items,
+                                        card.itemIndex,
+                                        'doing'
+                                      ),
+                                    }));
+                                  }}
+                                  title={tr('移至进行中', 'Move to In Progress')}
+                                  aria-label={tr('移至进行中', 'Move to In Progress')}
+                                  className="w-5 h-5 rounded text-ink-muted hover:text-accent hover:bg-subtle flex items-center justify-center cursor-pointer"
+                                >
+                                  <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleDeleteKanbanCard(card);
+                                }}
+                                title={tr('删除卡片', 'Delete card')}
+                                aria-label={tr('删除卡片', 'Delete card')}
+                                className="w-5 h-5 rounded text-ink-muted hover:text-red-500 hover:bg-subtle flex items-center justify-center cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Note Excerpt */}
+                        {card.item.note && card.item.note.trim() && (
+                          <p className="mt-1.5 pl-6 text-xs text-ink-secondary line-clamp-2 leading-relaxed">
+                            {card.item.note}
+                          </p>
+                        )}
+
+                        {/* Attached Thumbnails */}
+                        {card.item.images.length > 0 && (
+                          <div className="mt-2 pl-6 flex flex-wrap gap-1.5">
+                            {card.item.images.map((img, iIdx) => (
+                              <button
+                                key={img.id}
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setLightboxImage(img);
+                                }}
+                                aria-label={tr(
+                                  `查看图片 ${img.alt || iIdx + 1}`,
+                                  `View image ${img.alt || iIdx + 1}`
+                                )}
+                                className="h-14 max-w-[112px] rounded-md overflow-hidden border border-hairline bg-subtle block cursor-pointer"
+                              >
+                                <img
+                                  src={img.src}
+                                  alt={img.alt || img.name || tr('附图', 'Attachment')}
+                                  referrerPolicy="no-referrer"
+                                  className="h-full w-auto max-w-[112px] object-cover"
+                                />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Interactive Subtask Checklist Directly on Card */}
+                        {subTotal > 0 && (
+                          <div className="mt-2.5 pl-6 space-y-1">
+                            {card.subtasks.slice(0, 4).map((sub) => (
+                              <div
+                                key={sub.item.id}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (readOnly) return;
+                                  commitBoard((prev) => ({
+                                    ...prev,
+                                    items: setOutlineItemStatus(
+                                      prev.items,
+                                      sub.itemIndex,
+                                      sub.item.done ? 'todo' : 'done'
+                                    ),
+                                  }));
+                                }}
+                                className="flex items-center gap-1.5 text-xs text-ink-secondary hover:text-ink"
+                              >
+                                <span
+                                  className={`w-3.5 h-3.5 rounded-[4px] border flex items-center justify-center shrink-0 ${
+                                    sub.item.done
+                                      ? 'bg-accent/85 border-accent text-accent-fg'
+                                      : 'border-ink-muted/40'
+                                  }`}
+                                >
+                                  {sub.item.done && (
+                                    <Check className="w-2.5 h-2.5" aria-hidden="true" />
+                                  )}
+                                </span>
+                                <span
+                                  className={`truncate ${
+                                    sub.item.done ? 'line-through text-ink-muted' : ''
+                                  }`}
+                                >
+                                  {sub.cleanTitle}
+                                </span>
+                              </div>
+                            ))}
+                            {subTotal > 4 && (
+                              <div className="text-[11px] text-ink-muted tabular-nums">
+                                {tr(
+                                  `还有 ${subTotal - 4} 项子任务 (${subDone}/${subTotal})`,
+                                  `+${subTotal - 4} more (${subDone}/${subTotal})`
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Metadata Footer (Priority · Due · Interactive Tag Filters · Subtask Count) */}
+                        {(card.priority ||
+                          card.dueLabel ||
+                          card.tags.length > 0 ||
+                          subTotal > 0) && (
+                          <div className="mt-2.5 pl-6 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
+                            {card.priority && (
+                              <span
+                                className={
+                                  card.priority === 'urgent'
+                                    ? 'text-red-600 dark:text-red-400 font-semibold leading-4'
+                                    : 'text-amber-600 dark:text-amber-400 font-semibold leading-4'
+                                }
+                              >
+                                {card.priority === 'urgent'
+                                  ? tr('紧急', 'Urgent')
+                                  : tr('高优', 'High')}
+                              </span>
+                            )}
+
+                            {card.priority && (card.dueLabel || card.tags.length > 0) && (
+                              <span aria-hidden="true" className="text-ink-muted/50">
+                                ·
+                              </span>
+                            )}
+
+                            {card.dueLabel && (
+                              <span className="text-ink-secondary tabular-nums leading-4">
+                                {card.dueLabel}
+                              </span>
+                            )}
+
+                            {card.dueLabel && card.tags.length > 0 && (
+                              <span aria-hidden="true" className="text-ink-muted/50">
+                                ·
+                              </span>
+                            )}
+
+                            {card.tags.map((tag) => (
+                              <button
+                                key={`${card.item.id}-t-${tag}`}
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setActiveTag((prev) =>
+                                    prev && prev.toLowerCase() === tag.toLowerCase()
+                                      ? null
+                                      : tag
+                                  );
+                                }}
+                                className={`font-medium leading-4 hover:underline cursor-pointer ${
+                                  activeTag &&
+                                  activeTag.toLowerCase() === tag.toLowerCase()
+                                    ? 'text-accent underline'
+                                    : 'text-accent/90 hover:text-accent'
+                                }`}
+                              >
+                                #{tag}
+                              </button>
+                            ))}
+
+                            {subTotal > 0 && (
+                              <span className="ml-auto text-ink-muted tabular-nums">
+                                {subDone}/{subTotal}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
+
+                  {colCards.length === 0 && (
+                    <div className="py-8 text-center text-xs text-ink-muted/65 select-none">
+                      {tr(
+                        `暂无${col.zh}项，可在上方输入回车新建或拖入卡片`,
+                        `No ${col.en.toLowerCase()} tasks yet`
+                      )}
+                    </div>
                   )}
-                </button>
-              ))}
-            </div>
-          )}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      );
+    };
 
-          {/* Compact checklist progress bar */}
-          {card.checklist.length > 0 && (
-            <div className="mt-2.5 pl-6.5 flex items-center gap-2">
-              <div className="flex-1 h-1 rounded-full bg-subtle overflow-hidden">
-                <div
-                  className="h-full bg-accent transition-[width] duration-150"
-                  style={{
-                    width: `${Math.round((doneSubtasks / card.checklist.length) * 100)}%`,
-                  }}
-                />
+    const renderCardDetailModal = () => {
+      if (!editingCardProjection) return null;
+      const card = editingCardProjection;
+      const subDone = card.subtasks.filter((s) => s.item.done).length;
+
+      return (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={tr('编辑待办卡片详情', 'Edit task card details')}
+          onClick={() => setEditingCardId(null)}
+          className="fixed inset-0 z-40 bg-black/45 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            onPaste={(e) => {
+              if (readOnly) return;
+              const imgs = extractClipboardImageFiles(e.clipboardData);
+              if (imgs.length > 0) {
+                e.preventDefault();
+                e.stopPropagation();
+                void attachImagesToItem(card.item.id, imgs);
+              }
+            }}
+            className="w-full max-w-lg max-h-[86vh] overflow-y-auto rounded-2xl border border-hairline bg-surface text-ink shadow-xl p-5 space-y-4"
+          >
+            {/* Modal Top: Title + Close */}
+            <div className="flex items-start justify-between gap-3">
+              <input
+                type="text"
+                disabled={readOnly}
+                value={card.cleanTitle}
+                aria-label={tr('卡片标题', 'Card title')}
+                placeholder={tr('输入任务标题…', 'Task title…')}
+                onChange={(e) => {
+                  const nextTitle = e.target.value;
+                  commitBoard((prev) => ({
+                    ...prev,
+                    items: prev.items.map((it) =>
+                      it.id === card.item.id
+                        ? {
+                            ...it,
+                            text: replaceCleanTaskTitle(it.text, nextTitle),
+                            updatedAt: Date.now(),
+                          }
+                        : it
+                    ),
+                  }));
+                }}
+                className="flex-1 min-w-0 text-lg font-semibold text-ink bg-transparent outline-none placeholder:text-ink-muted/45"
+              />
+              <button
+                type="button"
+                onClick={() => setEditingCardId(null)}
+                aria-label={tr('关闭详情', 'Close details')}
+                className="w-7 h-7 rounded-md text-ink-muted hover:text-ink hover:bg-subtle flex items-center justify-center cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            {/* Row 1: Visual Status & Priority Segmented Pickers (Zero Syntax Needed!) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="space-y-1.5">
+                <span className="text-ink-muted">{tr('状态', 'Status')}</span>
+                <div className="flex items-center gap-1 p-0.5 rounded-lg bg-subtle border border-hairline">
+                  {KANBAN_COLUMNS.map((st) => {
+                    const active = card.status === st.id;
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        disabled={readOnly}
+                        onClick={() =>
+                          commitBoard((prev) => ({
+                            ...prev,
+                            items: setOutlineItemStatus(
+                              prev.items,
+                              card.itemIndex,
+                              st.id
+                            ),
+                          }))
+                        }
+                        className={`flex-1 py-1 rounded-md font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                          active
+                            ? 'bg-surface text-ink shadow-2xs'
+                            : 'text-ink-muted hover:text-ink'
+                        }`}
+                      >
+                        {tr(st.zh, st.en)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="text-ink-muted">{tr('优先级', 'Priority')}</span>
+                <div className="flex items-center gap-1 p-0.5 rounded-lg bg-subtle border border-hairline">
+                  {(
+                    [
+                      { id: null, zh: '普通', en: 'Normal' },
+                      { id: 'high', zh: '高优', en: 'High' },
+                      { id: 'urgent', zh: '紧急', en: 'Urgent' },
+                    ] as ReadonlyArray<{
+                      id: TodoInlinePriority | null;
+                      zh: string;
+                      en: string;
+                    }>
+                  ).map((pri) => {
+                    const active = card.priority === pri.id;
+                    return (
+                      <button
+                        key={pri.id || 'normal'}
+                        type="button"
+                        disabled={readOnly}
+                        onClick={() =>
+                          commitBoard((prev) => ({
+                            ...prev,
+                            items: prev.items.map((it) =>
+                              it.id === card.item.id
+                                ? {
+                                    ...it,
+                                    text: setInlinePriorityInText(
+                                      it.text,
+                                      pri.id,
+                                      isEn
+                                    ),
+                                    updatedAt: Date.now(),
+                                  }
+                                : it
+                            ),
+                          }))
+                        }
+                        className={`flex-1 py-1 rounded-md font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                          active
+                            ? 'bg-surface text-ink shadow-2xs'
+                            : 'text-ink-muted hover:text-ink'
+                        }`}
+                      >
+                        {tr(pri.zh, pri.en)}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
-          )}
-        </article>
+
+            {/* Row 2: Visual Due Date Quick Pickers + Native Date Input */}
+            <div className="space-y-1.5 text-xs">
+              <span className="text-ink-muted">{tr('截止时间', 'Due Date')}</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { val: isEn ? 'today' : '今天', zh: '今天', en: 'Today' },
+                    { val: isEn ? 'tomorrow' : '明天', zh: '明天', en: 'Tomorrow' },
+                    { val: isEn ? 'this-week' : '本周', zh: '本周', en: 'This Week' },
+                  ] as const
+                ).map((preset) => {
+                  const active = card.dueLabel === preset.val;
+                  return (
+                    <button
+                      key={preset.zh}
+                      type="button"
+                      disabled={readOnly}
+                      onClick={() =>
+                        commitBoard((prev) => ({
+                          ...prev,
+                          items: prev.items.map((it) =>
+                            it.id === card.item.id
+                              ? {
+                                  ...it,
+                                  text: setInlineDueInText(
+                                    it.text,
+                                    active ? null : preset.val
+                                  ),
+                                  updatedAt: Date.now(),
+                                }
+                              : it
+                          ),
+                        }))
+                      }
+                      className={`px-2.5 py-1 rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'border-accent bg-accent-soft text-accent font-medium'
+                          : 'border-hairline bg-subtle/50 text-ink-secondary hover:text-ink'
+                      }`}
+                    >
+                      {tr(preset.zh, preset.en)}
+                    </button>
+                  );
+                })}
+
+                <input
+                  type="date"
+                  disabled={readOnly}
+                  aria-label={tr('选择截止日期', 'Pick due date')}
+                  value={
+                    card.dueLabel && /^\d{4}-\d{2}-\d{2}$/.test(card.dueLabel)
+                      ? card.dueLabel
+                      : ''
+                  }
+                  onChange={(e) => {
+                    const nextVal = e.target.value || null;
+                    commitBoard((prev) => ({
+                      ...prev,
+                      items: prev.items.map((it) =>
+                        it.id === card.item.id
+                          ? {
+                              ...it,
+                              text: setInlineDueInText(it.text, nextVal),
+                              updatedAt: Date.now(),
+                            }
+                          : it
+                      ),
+                    }));
+                  }}
+                  className="h-7 px-2 rounded-md border border-hairline bg-subtle/50 text-xs text-ink tabular-nums outline-none focus:border-accent"
+                />
+
+                {card.dueLabel && !readOnly && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      commitBoard((prev) => ({
+                        ...prev,
+                        items: prev.items.map((it) =>
+                          it.id === card.item.id
+                            ? {
+                                ...it,
+                                text: setInlineDueInText(it.text, null),
+                                updatedAt: Date.now(),
+                              }
+                            : it
+                        ),
+                      }))
+                    }
+                    className="px-2 py-1 rounded-md text-ink-muted hover:text-ink hover:bg-subtle cursor-pointer"
+                  >
+                    {tr('清除', 'Clear')}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Row 3: Visual Tags Picker */}
+            <div className="space-y-1.5 text-xs">
+              <span className="text-ink-muted">{tr('标签', 'Tags')}</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {card.tags.map((tag) => (
+                  <span
+                    key={tag}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-accent-soft text-accent font-medium"
+                  >
+                    <span>#{tag}</span>
+                    {!readOnly && (
+                      <button
+                        type="button"
+                        aria-label={tr(`移除标签 ${tag}`, `Remove tag ${tag}`)}
+                        onClick={() =>
+                          commitBoard((prev) => ({
+                            ...prev,
+                            items: prev.items.map((it) =>
+                              it.id === card.item.id
+                                ? {
+                                    ...it,
+                                    text: removeInlineTagFromText(it.text, tag),
+                                    updatedAt: Date.now(),
+                                  }
+                                : it
+                            ),
+                          }))
+                        }
+                        className="hover:opacity-75 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" aria-hidden="true" />
+                      </button>
+                    )}
+                  </span>
+                ))}
+
+                {!readOnly && (
+                  <input
+                    type="text"
+                    value={modalTagDraft}
+                    placeholder={tr('+ 输入标签回车…', '+ Add tag…')}
+                    aria-label={tr('添加标签', 'Add tag')}
+                    onCompositionStart={() => {
+                      composingRef.current = true;
+                    }}
+                    onCompositionEnd={() => {
+                      composingRef.current = false;
+                    }}
+                    onChange={(e) => setModalTagDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (
+                        e.nativeEvent.isComposing ||
+                        composingRef.current ||
+                        e.keyCode === 229
+                      ) {
+                        return;
+                      }
+                      if (e.key === 'Enter' && modalTagDraft.trim()) {
+                        e.preventDefault();
+                        const toAdd = modalTagDraft.trim();
+                        setModalTagDraft('');
+                        commitBoard((prev) => ({
+                          ...prev,
+                          items: prev.items.map((it) =>
+                            it.id === card.item.id
+                              ? {
+                                  ...it,
+                                  text: addInlineTagToText(it.text, toAdd),
+                                  updatedAt: Date.now(),
+                                }
+                              : it
+                          ),
+                        }));
+                      }
+                    }}
+                    className="h-6 w-28 px-2 rounded-md border border-hairline bg-subtle/40 text-xs text-ink placeholder:text-ink-muted/60 outline-none focus:border-accent"
+                  />
+                )}
+              </div>
+            </div>
+
+            {/* Row 4: Note / Description */}
+            <div className="space-y-1.5 text-xs">
+              <span className="text-ink-muted">{tr('备注说明', 'Notes')}</span>
+              <textarea
+                rows={3}
+                disabled={readOnly}
+                value={card.item.note || ''}
+                placeholder={tr(
+                  '记录详细说明，支持直接 Ctrl+V 粘贴截图…',
+                  'Add details or press Ctrl+V to paste screenshots…'
+                )}
+                onChange={(e) => {
+                  const nextNote = e.target.value;
+                  commitBoard((prev) => ({
+                    ...prev,
+                    items: prev.items.map((it) =>
+                      it.id === card.item.id
+                        ? {
+                            ...it,
+                            note: nextNote.length > 0 ? nextNote : undefined,
+                            updatedAt: Date.now(),
+                          }
+                        : it
+                    ),
+                  }));
+                }}
+                className="w-full rounded-lg border border-hairline bg-subtle/35 p-2.5 text-xs text-ink leading-relaxed resize-y outline-none focus:border-accent"
+              />
+            </div>
+
+            {/* Row 5: Subtasks Checklist (Synced 1:1 with Outline depth:1 subtasks!) */}
+            <div className="space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-ink-muted">{tr('子任务清单', 'Subtasks')}</span>
+                {card.subtasks.length > 0 && (
+                  <span className="text-ink-muted tabular-nums">
+                    {subDone}/{card.subtasks.length}
+                  </span>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                {card.subtasks.map((sub) => (
+                  <div key={sub.item.id} className="flex items-center gap-2 group/sub">
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={sub.item.done}
+                      disabled={readOnly}
+                      onClick={() =>
+                        commitBoard((prev) => ({
+                          ...prev,
+                          items: setOutlineItemStatus(
+                            prev.items,
+                            sub.itemIndex,
+                            sub.item.done ? 'todo' : 'done'
+                          ),
+                        }))
+                      }
+                      className={`w-4 h-4 rounded-[4px] border flex items-center justify-center shrink-0 cursor-pointer ${
+                        sub.item.done
+                          ? 'bg-accent border-accent text-accent-fg'
+                          : 'border-ink-muted/45 hover:border-accent'
+                      }`}
+                    >
+                      {sub.item.done && <Check className="w-3 h-3" aria-hidden="true" />}
+                    </button>
+                    <input
+                      type="text"
+                      disabled={readOnly}
+                      value={sub.item.text}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        commitBoard((prev) => ({
+                          ...prev,
+                          items: prev.items.map((it) =>
+                            it.id === sub.item.id
+                              ? { ...it, text: val, updatedAt: Date.now() }
+                              : it
+                          ),
+                        }));
+                      }}
+                      className={`flex-1 min-w-0 bg-transparent outline-none py-0.5 ${
+                        sub.item.done ? 'line-through text-ink-muted' : 'text-ink'
+                      }`}
+                    />
+                    {!readOnly && (
+                      <button
+                        type="button"
+                        aria-label={tr('删除子任务', 'Delete subtask')}
+                        onClick={() =>
+                          commitBoard((prev) => ({
+                            ...prev,
+                            items: prev.items.filter((it) => it.id !== sub.item.id),
+                          }))
+                        }
+                        className="opacity-0 group-hover/sub:opacity-100 text-ink-muted hover:text-red-500 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+
+                {!readOnly && (
+                  <div className="flex items-center gap-2 pt-1">
+                    <Plus className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+                    <input
+                      type="text"
+                      value={modalSubtaskDraft}
+                      placeholder={tr('添加子任务，回车新增…', 'Add subtask, press Enter…')}
+                      aria-label={tr('新增子任务', 'Add subtask')}
+                      onCompositionStart={() => {
+                        composingRef.current = true;
+                      }}
+                      onCompositionEnd={() => {
+                        composingRef.current = false;
+                      }}
+                      onChange={(e) => setModalSubtaskDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (
+                          e.nativeEvent.isComposing ||
+                          composingRef.current ||
+                          e.keyCode === 229
+                        ) {
+                          return;
+                        }
+                        if (e.key === 'Enter' && modalSubtaskDraft.trim()) {
+                          e.preventDefault();
+                          const subText = modalSubtaskDraft.trim();
+                          setModalSubtaskDraft('');
+                          const newSub = createTodoOutlineItem({
+                            kind: 'task',
+                            text: subText,
+                            depth: 1,
+                          });
+                          commitBoard((prev) => {
+                            const { end } = getSubtreeRange(
+                              prev.items,
+                              card.itemIndex
+                            );
+                            const next = [...prev.items];
+                            next.splice(end + 1, 0, newSub);
+                            return { ...prev, items: next };
+                          });
+                        }
+                      }}
+                      className="flex-1 min-w-0 bg-transparent text-xs text-ink placeholder:text-ink-muted/60 outline-none"
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Row 6: Images */}
+            <div className="space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-ink-muted">{tr('图片附件', 'Attachments')}</span>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setImageTargetItemId(card.item.id);
+                      fileInputRef.current?.click();
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-subtle hover:opacity-85 text-ink cursor-pointer"
+                  >
+                    <Image className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{tr('上传图片', 'Attach image')}</span>
+                  </button>
+                )}
+              </div>
+
+              {card.item.images.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {card.item.images.map((img, iIdx) => (
+                    <div
+                      key={img.id}
+                      className="h-16 max-w-[140px] rounded-md overflow-hidden border border-hairline bg-subtle relative group/mimg shrink-0"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setLightboxImage(img)}
+                        aria-label={tr(`预览图片 ${iIdx + 1}`, `Preview image ${iIdx + 1}`)}
+                        className="h-full block cursor-pointer"
+                      >
+                        <img
+                          src={img.src}
+                          alt={img.alt || img.name || tr('附图', 'Attachment')}
+                          referrerPolicy="no-referrer"
+                          className="h-full w-auto max-w-[140px] object-cover"
+                        />
+                      </button>
+                      {!readOnly && (
+                        <button
+                          type="button"
+                          aria-label={tr('移除图片', 'Remove image')}
+                          onClick={() =>
+                            commitBoard((prev) => ({
+                              ...prev,
+                              items: prev.items.map((it) =>
+                                it.id === card.item.id
+                                  ? {
+                                      ...it,
+                                      images: it.images.filter((x) => x.id !== img.id),
+                                      updatedAt: Date.now(),
+                                    }
+                                  : it
+                              ),
+                            }))
+                          }
+                          className="absolute top-1 right-1 w-4 h-4 rounded-full bg-black/65 text-white flex items-center justify-center opacity-0 group-hover/mimg:opacity-100 cursor-pointer"
+                        >
+                          <X className="w-2.5 h-2.5" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
       );
     };
 
     return (
-      <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-canvas text-ink">
-        {/* Top Workspace Control Bar */}
-        <div className="px-6 py-3.5 border-b border-hairline bg-surface/60 flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div className="min-w-[260px] flex-1">
-            <div className="flex items-center gap-3 min-w-0">
-              <input
-                type="text"
-                aria-label="待办看板标题"
-                value={board.title}
-                disabled={readOnly}
-                onChange={(e) =>
-                  commitBoard((prev) => ({ ...prev, title: e.target.value }))
-                }
-                className="text-base font-semibold text-ink bg-transparent border-none focus:outline-none focus:ring-1 focus:ring-accent/40 rounded px-1 -ml-1 min-w-[120px] max-w-[280px] truncate"
-              />
-              <span className="text-xs text-ink-muted tabular-nums whitespace-nowrap">
-                已完成 {stats.done}/{stats.total} · {stats.completionPercent}%
-              </span>
-            </div>
-            <input
-              type="text"
-              aria-label="待办看板简介"
-              value={board.description}
-              disabled={readOnly}
-              placeholder="添加看板说明（自动保存为 .todo JSON）..."
-              onChange={(e) =>
-                commitBoard((prev) => ({ ...prev, description: e.target.value }))
-              }
-              className="mt-0.5 w-full text-xs text-ink-muted bg-transparent border-none focus:outline-none focus:text-ink px-1 -ml-1"
-            />
-          </div>
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-canvas text-ink overflow-hidden">
+        {/* Hidden image picker shared across outline rows & Kanban cards */}
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          aria-label={tr('为待办插入图片', 'Attach image to task')}
+          className="hidden"
+          onChange={(e) => {
+            const files = Array.from(e.target.files || []);
+            if (files.length > 0 && imageTargetItemId) {
+              void attachImagesToItem(imageTargetItemId, files);
+            }
+            e.target.value = '';
+          }}
+        />
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {/* Search */}
-            <div className="relative">
-              <Search
-                className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                aria-hidden="true"
-              />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="搜索卡片..."
-                aria-label="搜索待办卡片"
-                className="h-8 w-40 pl-8 pr-2.5 rounded-lg border border-hairline bg-canvas text-xs text-ink placeholder:text-ink-muted focus:outline-none focus:border-accent"
-              />
-            </div>
+        {/* Scrollable Workspace Canvas */}
+        <div
+          className="flex-1 overflow-y-auto"
+          onClick={(e) => {
+            if (
+              activeViewMode === 'outline' &&
+              e.target === e.currentTarget &&
+              !readOnly &&
+              !parsed.parseError
+            ) {
+              handleAppendBottomTask();
+            }
+          }}
+        >
+          <div
+            className={
+              activeViewMode === 'board'
+                ? 'max-w-6xl w-full mx-auto px-6 pt-7 pb-16'
+                : 'max-w-3xl w-full mx-auto px-6 sm:px-10 pt-8 pb-24'
+            }
+          >
+            {renderSharedHeaderAndFilters()}
 
-            {/* Layout Switcher */}
-            <div
-              role="group"
-              aria-label="待办布局切换"
-              className="flex items-center gap-0.5 p-0.5 rounded-lg bg-subtle border border-hairline"
-            >
-              <button
-                type="button"
-                aria-pressed={layoutMode === 'board'}
-                onClick={() => setLayoutMode('board')}
-                className={`h-7 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                  layoutMode === 'board'
-                    ? 'bg-surface text-ink shadow-2xs'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                看板
-              </button>
-              <button
-                type="button"
-                aria-pressed={layoutMode === 'list'}
-                onClick={() => setLayoutMode('list')}
-                className={`h-7 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                  layoutMode === 'list'
-                    ? 'bg-surface text-ink shadow-2xs'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                列表
-              </button>
-            </div>
+            {/* Mode 2: Three-Column Kanban Board */}
+            {activeViewMode === 'board' && renderKanbanBoardView()}
 
-            {onConvertToMarkdown && (
-              <button
-                type="button"
-                onClick={() =>
-                  onConvertToMarkdown(
-                    todoBoardToMarkdown(board),
-                    `${board.title || '待办看板'} (Markdown)`
-                  )
-                }
-                className="h-8 px-2.5 rounded-lg border border-hairline bg-surface hover:bg-subtle text-xs text-ink inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <FileText className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                <span>导出 Markdown</span>
-              </button>
-            )}
+            {/* Mode 1: Minimalist Paper Outline Stream */}
+            {activeViewMode === 'outline' && !parsed.parseError && (
+              <div role="list" className="mt-3 space-y-0.5">
+                {visibleIndices.map((index) => {
+                  const item = board.items[index];
+                  if (!item) return null;
 
-            {!readOnly && (
-              <button
-                type="button"
-                onClick={handleCreateEmptyCard}
-                className="h-8 px-3 rounded-lg bg-accent text-white hover:opacity-90 text-xs font-medium inline-flex items-center gap-1.5 transition-opacity cursor-pointer whitespace-nowrap"
-              >
-                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>新建待办</span>
-              </button>
-            )}
-          </div>
-        </div>
+                  const isSection = item.kind === 'section';
+                  const itemStatus = getItemTaskStatus(item);
+                  const isDoing = !isSection && itemStatus === 'doing';
+                  const isEditing = !readOnly && focusedId === item.id;
+                  const isNoteOpen =
+                    Boolean(item.note && item.note.length > 0) ||
+                    (!readOnly && noteFocusedId === item.id);
 
-        {/* JSON Parse Error Banner (non-destructive) */}
-        {parsed.parseError && (
-          <div className="mx-6 mt-4 px-4 py-2.5 rounded-lg border border-red-500/30 bg-red-500/5 flex items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-2 text-red-600 dark:text-red-400 min-w-0">
-              <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span className="truncate">
-                当前 .todo JSON 语法不完整：{parsed.parseError}
-              </span>
-            </div>
-            {onSwitchToSource && (
-              <button
-                type="button"
-                onClick={onSwitchToSource}
-                className="px-2.5 py-1 rounded-md border border-hairline bg-surface text-ink hover:bg-subtle inline-flex items-center gap-1 shrink-0 cursor-pointer"
-              >
-                <Code2 className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>切到源码修复</span>
-              </button>
-            )}
-          </div>
-        )}
+                  const subtreeRange = getSubtreeRange(board.items, index);
+                  const hasChildren = subtreeRange.end > index;
+                  const childProgress = hasChildren
+                    ? getTaskChildProgress(board.items, index)
+                    : { total: 0, done: 0 };
+                  const hiddenCount =
+                    !hasActiveOutlineFilter
+                      ? collapsedState.hiddenCountByIndex.get(index) || 0
+                      : 0;
 
-        {/* Main Content Area + Right Inspector Drawer */}
-        <div className="flex-1 min-w-0 min-h-0 flex overflow-hidden">
-          <div className="flex-1 min-w-0 min-h-0 overflow-auto p-6">
-            {layoutMode === 'board' ? (
-              <div className="grid grid-cols-[repeat(auto-fit,minmax(250px,1fr))] gap-4 items-start max-w-6xl mx-auto">
-                {TODO_STATUS_META.map((col) => {
-                  const colCards = visibleCards.filter((c) => c.status === col.id);
-                  const isDropActive = dragOverColumn === col.id;
+                  const showDropBefore =
+                    dropIndicator?.targetIndex === index &&
+                    dropIndicator.position === 'before';
+                  const showDropAfter =
+                    dropIndicator?.targetIndex === index &&
+                    dropIndicator.position === 'after';
+
+                  const placeholderText = isSection
+                    ? tr('输入分组标题…', 'Section heading…')
+                    : index === 0 && board.items.length === 1
+                      ? tr(
+                          '直接输入待办…（Enter 换行 · Tab 缩进 · ## 分组 · #标签 · !高优 · @今天 · Ctrl+V 贴图）',
+                          'Type a task… (Enter new line · Tab indent · ## section · #tag · !high · @today · Ctrl+V image)'
+                        )
+                      : tr('输入待办内容…', 'Type a task…');
+
                   return (
-                    <section
-                      key={col.id}
-                      aria-label={`${col.label}列表`}
+                    <div
+                      key={item.id}
+                      role="listitem"
+                      draggable={!readOnly && dragReadyItemId === item.id}
+                      onDragStart={(e) => {
+                        setDraggingIndex(index);
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', String(index));
+                      }}
+                      onDragEnd={() => {
+                        setDragReadyItemId(null);
+                        setDraggingIndex(null);
+                        setDropIndicator(null);
+                      }}
                       onDragOver={(e) => {
                         if (readOnly) return;
+                        const hasFiles = Array.from(
+                          e.dataTransfer?.types || []
+                        ).includes('Files');
+                        if (hasFiles) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          if (imageDropOverId !== item.id) {
+                            setImageDropOverId(item.id);
+                          }
+                          return;
+                        }
+
+                        if (draggingIndex === null) return;
+                        const dragRange = getSubtreeRange(
+                          board.items,
+                          draggingIndex
+                        );
+                        if (index >= dragRange.start && index <= dragRange.end) {
+                          if (dropIndicator) setDropIndicator(null);
+                          return;
+                        }
                         e.preventDefault();
-                        if (dragOverColumn !== col.id) setDragOverColumn(col.id);
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const pos: 'before' | 'after' =
+                          e.clientY < rect.top + rect.height / 2
+                            ? 'before'
+                            : 'after';
+                        if (
+                          dropIndicator?.targetIndex !== index ||
+                          dropIndicator.position !== pos
+                        ) {
+                          setDropIndicator({ targetIndex: index, position: pos });
+                        }
                       }}
-                      onDragLeave={() => {
-                        if (dragOverColumn === col.id) setDragOverColumn(null);
+                      onDragLeave={(e) => {
+                        if (
+                          !e.relatedTarget ||
+                          !e.currentTarget.contains(e.relatedTarget as Node)
+                        ) {
+                          if (imageDropOverId === item.id) {
+                            setImageDropOverId(null);
+                          }
+                          if (dropIndicator?.targetIndex === index) {
+                            setDropIndicator(null);
+                          }
+                        }
                       }}
                       onDrop={(e) => {
-                        e.preventDefault();
-                        setDragOverColumn(null);
-                        const cardId = e.dataTransfer.getData('text/plain') || draggingCardId;
-                        if (cardId) {
-                          handleUpdateCard(cardId, { status: col.id });
+                        if (readOnly) return;
+                        setImageDropOverId(null);
+                        const droppedImages = Array.from(
+                          e.dataTransfer?.files || []
+                        ).filter((f) => f.type.startsWith('image/'));
+                        if (droppedImages.length > 0) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          void attachImagesToItem(item.id, droppedImages);
+                          return;
                         }
-                        setDraggingCardId(null);
-                      }}
-                      className={`rounded-xl border p-3.5 transition-colors min-h-[240px] ${
-                        isDropActive
-                          ? 'border-accent bg-accent/5'
-                          : 'border-hairline bg-subtle/40'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between mb-3 px-0.5">
-                        <h2 className="text-xs font-semibold text-ink">{col.label}</h2>
-                        <span className="text-xs text-ink-muted tabular-nums">
-                          {colCards.length}
-                        </span>
-                      </div>
 
-                      {!readOnly && (
-                        <form
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            handleQuickAdd(col.id);
-                          }}
-                          className="mb-3 flex items-center gap-1.5"
-                        >
-                          <input
-                            type="text"
-                            value={quickDrafts[col.id]}
-                            onChange={(e) =>
-                              setQuickDrafts((prev) => ({
-                                ...prev,
-                                [col.id]: e.target.value,
-                              }))
-                            }
-                            placeholder={`快速添加到「${col.label}」...`}
-                            aria-label={`快速添加到${col.label}`}
-                            className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-hairline bg-surface text-xs text-ink placeholder:text-ink-muted focus:outline-none focus:border-accent"
-                          />
-                          <button
-                            type="submit"
-                            disabled={!quickDrafts[col.id].trim()}
-                            aria-label={`添加卡片到${col.label}`}
-                            className="h-8 w-8 rounded-lg border border-hairline bg-surface hover:bg-subtle disabled:opacity-40 flex items-center justify-center text-ink cursor-pointer shrink-0"
-                          >
-                            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
-                        </form>
+                        if (draggingIndex === null || !dropIndicator) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const slot =
+                          dropIndicator.position === 'before'
+                            ? index
+                            : getSubtreeRange(board.items, index).end + 1;
+                        const fromIdx = draggingIndex;
+                        setDraggingIndex(null);
+                        setDropIndicator(null);
+                        setDragReadyItemId(null);
+                        commitBoard((prev) => ({
+                          ...prev,
+                          items: moveItemSubtreeToIndex(prev.items, fromIdx, slot),
+                        }));
+                      }}
+                      className={`group relative rounded-md transition-colors ${
+                        DEPTH_PAD_CLASSES[item.depth] || 'pl-0'
+                      } ${
+                        isSection ? 'mt-4 first:mt-1' : ''
+                      } ${
+                        imageDropOverId === item.id
+                          ? 'ring-1 ring-accent bg-accent/5'
+                          : 'hover:bg-subtle/40'
+                      } ${draggingIndex === index ? 'opacity-45' : ''}`}
+                    >
+                      {showDropBefore && (
+                        <div
+                          aria-hidden="true"
+                          className="pointer-events-none absolute left-0 right-0 top-0 h-0.5 bg-accent rounded-full z-10"
+                        />
+                      )}
+                      {showDropAfter && (
+                        <div
+                          aria-hidden="true"
+                          className="pointer-events-none absolute left-0 right-0 bottom-0 h-0.5 bg-accent rounded-full z-10"
+                        />
                       )}
 
-                      <div className="space-y-2.5">
-                        {colCards.map(renderCardItem)}
-                        {colCards.length === 0 && (
-                          <div className="py-8 text-center text-xs text-ink-muted border border-dashed border-hairline rounded-lg">
-                            暂无{col.label}卡片
+                      {item.depth > 0 &&
+                        Array.from({ length: item.depth }).map((_, lvl) => (
+                          <span
+                            key={`${item.id}-guide-${lvl}`}
+                            aria-hidden="true"
+                            className={`pointer-events-none absolute top-0 bottom-0 w-px bg-hairline/60 ${
+                              GUIDE_LEFT_CLASSES[lvl] || 'left-6'
+                            }`}
+                          />
+                        ))}
+
+                      {/* Primary Row */}
+                      <div className="flex items-center gap-1 min-h-[30px] py-0.5 pr-1">
+                        {!readOnly ? (
+                          <span
+                            role="button"
+                            tabIndex={-1}
+                            aria-label={tr('拖拽排序', 'Drag to reorder')}
+                            title={tr('按住上下拖拽排序', 'Drag to reorder')}
+                            onMouseDown={() => setDragReadyItemId(item.id)}
+                            className="w-4 h-5 flex items-center justify-center text-ink-muted opacity-0 group-hover:opacity-60 hover:!opacity-100 cursor-grab active:cursor-grabbing shrink-0 select-none"
+                          >
+                            <SixDotGripSvg />
+                          </span>
+                        ) : (
+                          <span className="w-4 shrink-0" aria-hidden="true" />
+                        )}
+
+                        {hasChildren && !hasActiveOutlineFilter ? (
+                          <button
+                            type="button"
+                            aria-label={
+                              item.collapsed
+                                ? tr('展开子项', 'Expand children')
+                                : tr('折叠子项', 'Collapse children')
+                            }
+                            aria-expanded={!item.collapsed}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              commitBoard((prev) => ({
+                                ...prev,
+                                items: prev.items.map((it) =>
+                                  it.id === item.id
+                                    ? {
+                                        ...it,
+                                        collapsed: it.collapsed ? undefined : true,
+                                      }
+                                    : it
+                                ),
+                              }));
+                            }}
+                            className="w-4 h-5 rounded flex items-center justify-center text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer shrink-0"
+                          >
+                            {item.collapsed ? (
+                              <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                            )}
+                          </button>
+                        ) : (
+                          <span className="w-4 shrink-0" aria-hidden="true" />
+                        )}
+
+                        {!isSection && (
+                          <button
+                            type="button"
+                            role="checkbox"
+                            aria-checked={item.done}
+                            disabled={readOnly}
+                            aria-label={
+                              item.done
+                                ? tr(
+                                    `标记「${item.text || '待办'}」为未完成`,
+                                    `Mark "${item.text || 'task'}" incomplete`
+                                  )
+                                : tr(
+                                    `完成「${item.text || '待办'}」`,
+                                    `Complete "${item.text || 'task'}"`
+                                  )
+                            }
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const nextSt: TodoTaskStatus = item.done ? 'todo' : 'done';
+                              commitBoard((prev) => ({
+                                ...prev,
+                                items: setOutlineItemStatus(prev.items, index, nextSt),
+                              }));
+                            }}
+                            className={`mr-1.5 w-4 h-4 rounded-[5px] border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                              item.done
+                                ? 'bg-accent border-accent text-accent-fg'
+                                : isDoing
+                                  ? 'border-accent bg-accent/12 text-accent'
+                                  : 'border-ink-muted/45 hover:border-accent bg-transparent text-transparent'
+                            }`}
+                          >
+                            {item.done ? (
+                              <Check className="w-3 h-3" aria-hidden="true" />
+                            ) : isDoing ? (
+                              <span className="w-1.5 h-1.5 rounded-full bg-accent" aria-hidden="true" />
+                            ) : (
+                              <Check className="w-3 h-3" aria-hidden="true" />
+                            )}
+                          </button>
+                        )}
+
+                        {/* Text Area */}
+                        <div className="min-w-0 flex-1 flex items-center gap-1.5">
+                          {isEditing ? (
+                            <input
+                              ref={(el) => {
+                                if (el) {
+                                  mainInputRefs.current.set(item.id, el);
+                                } else {
+                                  mainInputRefs.current.delete(item.id);
+                                }
+                              }}
+                              type="text"
+                              value={item.text}
+                              placeholder={placeholderText}
+                              aria-label={
+                                isSection
+                                  ? tr('分组标题', 'Section heading')
+                                  : tr('待办内容', 'Task text')
+                              }
+                              onCompositionStart={() => {
+                                composingRef.current = true;
+                              }}
+                              onCompositionEnd={(e) => {
+                                composingRef.current = false;
+                                const val = e.currentTarget.value;
+                                if (item.kind === 'task' && /^#{1,2}\s/.test(val)) {
+                                  handleUpdateItemText(item, val);
+                                }
+                              }}
+                              onChange={(e) =>
+                                handleUpdateItemText(item, e.target.value)
+                              }
+                              onKeyDown={(e) => handleRowKeyDown(e, item, index)}
+                              onPaste={(e) => handleRowPaste(e, item, index)}
+                              onBlur={() => {
+                                setFocusedId((cur) => (cur === item.id ? null : cur));
+                              }}
+                              className={`w-full bg-transparent outline-none placeholder:text-ink-muted/45 ${
+                                isSection
+                                  ? 'text-sm font-semibold tracking-tight text-ink'
+                                  : item.done
+                                    ? 'text-[14px] leading-6 text-ink-muted line-through'
+                                    : 'text-[14px] leading-6 text-ink'
+                              }`}
+                            />
+                          ) : (
+                            <div
+                              onClick={() => {
+                                if (!readOnly) {
+                                  requestItemFocus(item.id, 'main', 'end');
+                                }
+                              }}
+                              className={`min-w-0 flex-1 break-words cursor-text ${
+                                isSection
+                                  ? 'text-sm font-semibold tracking-tight text-ink'
+                                  : 'text-[14px] leading-6'
+                              }`}
+                            >
+                              {renderInlineRichSegments(item)}
+                            </div>
+                          )}
+
+                          {isDoing && (
+                            <span className="text-[11px] leading-4 font-medium text-accent whitespace-nowrap shrink-0 select-none">
+                              {tr('进行中', 'Doing')}
+                            </span>
+                          )}
+
+                          {childProgress.total > 0 && (
+                            <span className="text-[11px] text-ink-muted tabular-nums whitespace-nowrap shrink-0 select-none">
+                              {childProgress.done}/{childProgress.total}
+                            </span>
+                          )}
+
+                          {hiddenCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                commitBoard((prev) => ({
+                                  ...prev,
+                                  items: prev.items.map((it) =>
+                                    it.id === item.id
+                                      ? { ...it, collapsed: undefined }
+                                      : it
+                                  ),
+                                }));
+                              }}
+                              title={tr(
+                                `点击展开隐藏的 ${hiddenCount} 项`,
+                                `Expand ${hiddenCount} hidden item(s)`
+                              )}
+                              className="px-1.5 py-0.5 rounded bg-subtle text-ink-muted hover:text-ink text-[10px] tabular-nums whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              +{hiddenCount}
+                            </button>
+                          )}
+                        </div>
+
+                        {/* Right Hover Micro-Actions (1-click Doing, Note, Image, Delete) */}
+                        {!readOnly && (
+                          <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-0.5 shrink-0">
+                            {!isSection && !item.done && (
+                              <button
+                                type="button"
+                                tabIndex={-1}
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  commitBoard((prev) => ({
+                                    ...prev,
+                                    items: setOutlineItemStatus(
+                                      prev.items,
+                                      index,
+                                      isDoing ? 'todo' : 'doing'
+                                    ),
+                                  }));
+                                }}
+                                aria-label={
+                                  isDoing
+                                    ? tr('取消进行中', 'Unset In Progress')
+                                    : tr('标记为进行中', 'Mark In Progress')
+                                }
+                                title={
+                                  isDoing
+                                    ? tr('取消进行中状态', 'Move back to To Do')
+                                    : tr('标记为进行中', 'Mark as In Progress')
+                                }
+                                className={`w-6 h-6 rounded flex items-center justify-center cursor-pointer ${
+                                  isDoing
+                                    ? 'text-accent bg-accent-soft'
+                                    : 'text-ink-muted hover:text-ink hover:bg-subtle'
+                                }`}
+                              >
+                                <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                requestItemFocus(item.id, 'note', 'end');
+                              }}
+                              aria-label={tr('编辑行内备注', 'Edit inline note')}
+                              title={tr('备注 (Shift+Enter)', 'Note (Shift+Enter)')}
+                              className="w-6 h-6 rounded text-ink-muted hover:text-ink hover:bg-subtle flex items-center justify-center cursor-pointer"
+                            >
+                              <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setImageTargetItemId(item.id);
+                                fileInputRef.current?.click();
+                              }}
+                              aria-label={tr('插入图片附件', 'Attach image')}
+                              title={tr('贴图 / 插图 (Ctrl+V)', 'Attach image (Ctrl+V)')}
+                              className="w-6 h-6 rounded text-ink-muted hover:text-ink hover:bg-subtle flex items-center justify-center cursor-pointer"
+                            >
+                              <Image className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteItem(index, false);
+                              }}
+                              aria-label={tr('删除当前行', 'Delete row')}
+                              title={tr('删除该行', 'Delete row')}
+                              className="w-6 h-6 rounded text-ink-muted hover:text-red-500 hover:bg-subtle flex items-center justify-center cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
                           </div>
                         )}
                       </div>
-                    </section>
+
+                      {/* Inline Note Block */}
+                      {isNoteOpen && (
+                        <div
+                          className={`${
+                            isSection ? 'ml-9' : 'ml-[62px]'
+                          } mr-2 rounded-md bg-subtle/40 px-2.5 py-1 mt-0.5 mb-1`}
+                        >
+                          <textarea
+                            ref={(el) => {
+                              if (el) {
+                                noteTextareaRefs.current.set(item.id, el);
+                              } else {
+                                noteTextareaRefs.current.delete(item.id);
+                              }
+                            }}
+                            rows={Math.max(1, (item.note || '').split('\n').length)}
+                            disabled={readOnly}
+                            value={item.note || ''}
+                            aria-label={tr('行内补充说明', 'Inline note')}
+                            placeholder={tr(
+                              '添加补充说明…（Esc 返回任务，空内容按 Backspace 收起）',
+                              'Add note… (Esc to return to task, Backspace when empty to hide)'
+                            )}
+                            onCompositionStart={() => {
+                              composingRef.current = true;
+                            }}
+                            onCompositionEnd={() => {
+                              composingRef.current = false;
+                            }}
+                            onChange={(e) => {
+                              const nextNote = e.target.value;
+                              commitBoard((prev) => ({
+                                ...prev,
+                                items: prev.items.map((it) =>
+                                  it.id === item.id
+                                    ? {
+                                        ...it,
+                                        note: nextNote.length > 0 ? nextNote : undefined,
+                                        updatedAt: Date.now(),
+                                      }
+                                    : it
+                                ),
+                              }));
+                            }}
+                            onKeyDown={(e) => {
+                              if (
+                                e.nativeEvent.isComposing ||
+                                composingRef.current ||
+                                e.keyCode === 229
+                              ) {
+                                return;
+                              }
+                              if (e.key === 'Escape') {
+                                e.preventDefault();
+                                requestItemFocus(item.id, 'main', 'end');
+                                return;
+                              }
+                              if (
+                                e.key === 'Backspace' &&
+                                (item.note || '').length === 0
+                              ) {
+                                e.preventDefault();
+                                requestItemFocus(item.id, 'main', 'end');
+                              }
+                            }}
+                            onPaste={(e) => {
+                              if (readOnly) return;
+                              const imageFiles = extractClipboardImageFiles(
+                                e.clipboardData
+                              );
+                              if (imageFiles.length > 0) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                void attachImagesToItem(item.id, imageFiles);
+                              }
+                            }}
+                            onBlur={() => {
+                              setNoteFocusedId((cur) =>
+                                cur === item.id ? null : cur
+                              );
+                            }}
+                            className="w-full text-xs text-ink-secondary leading-relaxed bg-transparent resize-none outline-none placeholder:text-ink-muted/45"
+                          />
+                        </div>
+                      )}
+
+                      {/* Inline Attached Image Thumbnails */}
+                      {item.images.length > 0 && (
+                        <div
+                          className={`${
+                            isSection ? 'ml-9' : 'ml-[62px]'
+                          } mt-1.5 mb-1.5 flex flex-wrap gap-2`}
+                        >
+                          {item.images.map((img, imgIdx) => (
+                            <div
+                              key={img.id}
+                              className="h-16 max-w-[140px] rounded-md overflow-hidden border border-hairline bg-subtle relative group/img shrink-0"
+                            >
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setLightboxImage(img);
+                                }}
+                                aria-label={tr(
+                                  `查看图片 ${img.alt || img.name || imgIdx + 1}`,
+                                  `View image ${img.alt || img.name || imgIdx + 1}`
+                                )}
+                                className="h-full block cursor-pointer"
+                              >
+                                <img
+                                  src={img.src}
+                                  alt={img.alt || img.name || tr('待办附图', 'Task attachment')}
+                                  referrerPolicy="no-referrer"
+                                  className="h-full w-auto max-w-[140px] object-cover transition-transform duration-150 group-hover/img:scale-[1.02]"
+                                />
+                              </button>
+                              {!readOnly && (
+                                <button
+                                  type="button"
+                                  aria-label={tr('移除图片', 'Remove image')}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    commitBoard((prev) => ({
+                                      ...prev,
+                                      items: prev.items.map((it) =>
+                                        it.id === item.id
+                                          ? {
+                                              ...it,
+                                              images: it.images.filter(
+                                                (x) => x.id !== img.id
+                                              ),
+                                              updatedAt: Date.now(),
+                                            }
+                                          : it
+                                      ),
+                                    }));
+                                  }}
+                                  className="absolute top-1 right-1 w-4 h-4 rounded-full bg-black/65 text-white flex items-center justify-center opacity-0 group-hover/img:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+                                >
+                                  <X className="w-2.5 h-2.5" aria-hidden="true" />
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
-              </div>
-            ) : (
-              <div className="max-w-4xl mx-auto space-y-4">
-                {/* Status Filter Bar in List Mode */}
-                <div className="flex items-center gap-1 p-1 rounded-lg bg-subtle border border-hairline w-fit">
-                  {(
-                    [
-                      { id: 'all', label: `全部 (${stats.total})` },
-                      { id: 'todo', label: `待办 (${stats.todo})` },
-                      { id: 'doing', label: `进行中 (${stats.doing})` },
-                      { id: 'done', label: `已完成 (${stats.done})` },
-                    ] as const
-                  ).map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setStatusFilter(tab.id)}
-                      className={`px-3 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer tabular-nums whitespace-nowrap ${
-                        statusFilter === tab.id
-                          ? 'bg-surface text-ink shadow-2xs'
-                          : 'text-ink-muted hover:text-ink'
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
-                </div>
 
-                {visibleCards.length > 0 ? (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                    {visibleCards.map(renderCardItem)}
+                {hasActiveOutlineFilter && visibleIndices.length === 0 && (
+                  <div className="py-10 text-center text-xs text-ink-muted space-y-2">
+                    <p>{tr('当前筛选条件下无匹配待办', 'No tasks match current filters')}</p>
+                    <button
+                      type="button"
+                      onClick={clearAllFilters}
+                      className="px-2.5 py-1 rounded-md bg-subtle text-ink hover:opacity-85 transition-opacity cursor-pointer"
+                    >
+                      {tr('清除筛选', 'Clear filters')}
+                    </button>
                   </div>
-                ) : (
-                  <div className="py-16 text-center rounded-xl border border-dashed border-hairline bg-surface/40">
-                    <CheckCircle2
-                      className="w-8 h-8 text-ink-muted mx-auto mb-2"
-                      aria-hidden="true"
-                    />
-                    <p className="text-sm text-ink-secondary">当前筛选下暂无待办卡片</p>
-                    {!readOnly && (
-                      <button
-                        type="button"
-                        onClick={handleCreateEmptyCard}
-                        className="mt-3 px-3.5 py-1.5 rounded-lg bg-accent text-white text-xs font-medium cursor-pointer"
-                      >
-                        创建第一张待办卡片
-                      </button>
-                    )}
+                )}
+
+                {!readOnly && (
+                  <div className="pt-2">
+                    <button
+                      type="button"
+                      onClick={handleAppendBottomTask}
+                      className="inline-flex items-center gap-1.5 text-xs text-ink-muted hover:text-ink py-2 px-1 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{tr('添加待办', 'Add task')}</span>
+                    </button>
                   </div>
                 )}
               </div>
             )}
           </div>
-
-          {/* Right Card Inspector / Direct Editor Panel */}
-          {selectedCard && (
-            <aside
-              aria-label="编辑待办卡片详情"
-              onPaste={handleEditorPaste}
-              className="w-[360px] max-w-full shrink-0 border-l border-hairline bg-surface flex flex-col min-h-0"
-            >
-              <div className="px-4 py-3 border-b border-hairline flex items-center justify-between gap-2 shrink-0">
-                <span className="text-xs font-semibold text-ink">卡片详情与编辑</span>
-                <div className="flex items-center gap-1">
-                  {!readOnly && (
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteCard(selectedCard.id)}
-                      aria-label="删除当前待办卡片"
-                      title="删除卡片"
-                      className="w-7 h-7 rounded-md text-ink-muted hover:text-red-500 hover:bg-subtle flex items-center justify-center cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setSelectedCardId(null)}
-                    aria-label="关闭卡片详情"
-                    className="w-7 h-7 rounded-md text-ink-muted hover:text-ink hover:bg-subtle flex items-center justify-center cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex-1 overflow-y-auto p-4 space-y-4">
-                {/* Title */}
-                <div>
-                  <label
-                    htmlFor="todo-card-title"
-                    className="block text-[11px] font-medium text-ink-muted mb-1"
-                  >
-                    卡片标题
-                  </label>
-                  <input
-                    id="todo-card-title"
-                    type="text"
-                    disabled={readOnly}
-                    value={selectedCard.title}
-                    onChange={(e) =>
-                      handleUpdateCard(selectedCard.id, { title: e.target.value })
-                    }
-                    className="w-full px-3 py-2 rounded-lg border border-hairline bg-canvas text-sm font-medium text-ink focus:outline-none focus:border-accent"
-                  />
-                </div>
-
-                {/* Status & Priority */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label
-                      htmlFor="todo-card-status"
-                      className="block text-[11px] font-medium text-ink-muted mb-1"
-                    >
-                      状态
-                    </label>
-                    <select
-                      id="todo-card-status"
-                      disabled={readOnly}
-                      value={selectedCard.status}
-                      onChange={(e) =>
-                        handleUpdateCard(selectedCard.id, {
-                          status: e.target.value as TodoCardStatus,
-                        })
-                      }
-                      className="w-full h-8 px-2.5 rounded-lg border border-hairline bg-canvas text-xs text-ink focus:outline-none focus:border-accent cursor-pointer"
-                    >
-                      {TODO_STATUS_META.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="todo-card-priority"
-                      className="block text-[11px] font-medium text-ink-muted mb-1"
-                    >
-                      优先级
-                    </label>
-                    <select
-                      id="todo-card-priority"
-                      disabled={readOnly}
-                      value={selectedCard.priority}
-                      onChange={(e) =>
-                        handleUpdateCard(selectedCard.id, {
-                          priority: e.target.value as TodoCardPriority,
-                        })
-                      }
-                      className="w-full h-8 px-2.5 rounded-lg border border-hairline bg-canvas text-xs text-ink focus:outline-none focus:border-accent cursor-pointer"
-                    >
-                      <option value="high">高优先级</option>
-                      <option value="medium">中优先级</option>
-                      <option value="low">低优先级</option>
-                    </select>
-                  </div>
-                </div>
-
-                {/* Due Date */}
-                <div>
-                  <label
-                    htmlFor="todo-card-due"
-                    className="block text-[11px] font-medium text-ink-muted mb-1"
-                  >
-                    截止日期
-                  </label>
-                  <input
-                    id="todo-card-due"
-                    type="date"
-                    disabled={readOnly}
-                    value={selectedCard.dueDate || ''}
-                    onChange={(e) =>
-                      handleUpdateCard(selectedCard.id, {
-                        dueDate: e.target.value || undefined,
-                      })
-                    }
-                    className="w-full h-8 px-2.5 rounded-lg border border-hairline bg-canvas text-xs text-ink focus:outline-none focus:border-accent"
-                  />
-                </div>
-
-                {/* Description */}
-                <div>
-                  <label
-                    htmlFor="todo-card-desc"
-                    className="block text-[11px] font-medium text-ink-muted mb-1"
-                  >
-                    详细描述（支持直接 Ctrl+V 粘贴截图）
-                  </label>
-                  <textarea
-                    id="todo-card-desc"
-                    rows={5}
-                    disabled={readOnly}
-                    value={selectedCard.description}
-                    onChange={(e) =>
-                      handleUpdateCard(selectedCard.id, { description: e.target.value })
-                    }
-                    placeholder="记录任务背景、验收标准或注意事项..."
-                    className="w-full px-3 py-2 rounded-lg border border-hairline bg-canvas text-xs text-ink leading-relaxed resize-y focus:outline-none focus:border-accent"
-                  />
-                </div>
-
-                {/* Images Attachment Section */}
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-[11px] font-medium text-ink-muted">
-                      图片附件 ({selectedCard.images.length})
-                    </span>
-                    {!readOnly && (
-                      <button
-                        type="button"
-                        disabled={uploadingImages}
-                        onClick={() => imageInputRef.current?.click()}
-                        className="px-2 py-1 rounded-md border border-hairline bg-canvas hover:bg-subtle text-[11px] text-ink inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Image className="w-3 h-3" aria-hidden="true" />
-                        <span>{uploadingImages ? '处理中...' : '插入图片'}</span>
-                      </button>
-                    )}
-                    <input
-                      ref={imageInputRef}
-                      type="file"
-                      accept="image/*"
-                      multiple
-                      aria-label="为待办卡片插入图片"
-                      className="hidden"
-                      onChange={(e) => {
-                        const files = Array.from(e.target.files || []);
-                        if (files.length > 0 && selectedCard) {
-                          void attachImagesToCard(selectedCard.id, files);
-                        }
-                        e.target.value = '';
-                      }}
-                    />
-                  </div>
-
-                  <div
-                    onDragOver={(e) => {
-                      if (readOnly) return;
-                      e.preventDefault();
-                    }}
-                    onDrop={(e) => {
-                      if (readOnly) return;
-                      const files = Array.from(e.dataTransfer?.files || []).filter((f) =>
-                        f.type.startsWith('image/')
-                      );
-                      if (files.length > 0) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        void attachImagesToCard(selectedCard.id, files);
-                      }
-                    }}
-                    className="rounded-lg border border-dashed border-hairline bg-canvas/60 p-2.5"
-                  >
-                    {selectedCard.images.length > 0 ? (
-                      <div className="grid grid-cols-2 gap-2">
-                        {selectedCard.images.map((img) => (
-                          <div
-                            key={img.id}
-                            className="relative group/att rounded-md overflow-hidden border border-hairline bg-subtle aspect-[4/3]"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => setLightboxImage(img)}
-                              className="w-full h-full block cursor-pointer"
-                              aria-label={`放大查看 ${img.alt || img.name || '图片'}`}
-                            >
-                              <img
-                                src={img.src}
-                                alt={img.alt || img.name || '待办图片'}
-                                referrerPolicy="no-referrer"
-                                className="w-full h-full object-cover"
-                              />
-                            </button>
-                            {!readOnly && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleUpdateCard(selectedCard.id, {
-                                    images: selectedCard.images.filter(
-                                      (x) => x.id !== img.id
-                                    ),
-                                  })
-                                }
-                                aria-label="移除该图片"
-                                className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/65 text-white flex items-center justify-center opacity-0 group-hover/att:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
-                              >
-                                <X className="w-3 h-3" aria-hidden="true" />
-                              </button>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="text-[11px] text-ink-muted text-center py-3">
-                        点击「插入图片」、拖入图片，或直接 Ctrl+V 粘贴截图
-                      </p>
-                    )}
-                  </div>
-                </div>
-
-                {/* Checklist / Subtasks */}
-                <div>
-                  <span className="block text-[11px] font-medium text-ink-muted mb-1.5">
-                    子任务清单 ({selectedCard.checklist.filter((i) => i.done).length}/
-                    {selectedCard.checklist.length})
-                  </span>
-                  <div className="space-y-1.5 mb-2">
-                    {selectedCard.checklist.map((item) => (
-                      <div
-                        key={item.id}
-                        className="flex items-center gap-2 px-2 py-1.5 rounded-md bg-canvas border border-hairline"
-                      >
-                        <button
-                          type="button"
-                          disabled={readOnly}
-                          onClick={() =>
-                            handleUpdateCard(selectedCard.id, {
-                              checklist: selectedCard.checklist.map((c) =>
-                                c.id === item.id ? { ...c, done: !c.done } : c
-                              ),
-                            })
-                          }
-                          aria-label={item.done ? `取消完成 ${item.text}` : `完成 ${item.text}`}
-                          className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 cursor-pointer ${
-                            item.done
-                              ? 'bg-accent border-accent text-white'
-                              : 'border-ink-muted/50 text-transparent'
-                          }`}
-                        >
-                          <Check className="w-2.5 h-2.5" aria-hidden="true" />
-                        </button>
-                        <span
-                          className={`flex-1 text-xs break-words ${
-                            item.done ? 'line-through text-ink-muted' : 'text-ink'
-                          }`}
-                        >
-                          {item.text}
-                        </span>
-                        {!readOnly && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleUpdateCard(selectedCard.id, {
-                                checklist: selectedCard.checklist.filter(
-                                  (c) => c.id !== item.id
-                                ),
-                              })
-                            }
-                            aria-label={`删除子任务 ${item.text}`}
-                            className="text-ink-muted hover:text-red-500 cursor-pointer"
-                          >
-                            <X className="w-3 h-3" aria-hidden="true" />
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                  {!readOnly && (
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        handleAddSubtask();
-                      }}
-                      className="flex items-center gap-1.5"
-                    >
-                      <input
-                        type="text"
-                        value={newSubtaskText}
-                        onChange={(e) => setNewSubtaskText(e.target.value)}
-                        placeholder="新增子任务..."
-                        aria-label="新增子任务"
-                        className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-hairline bg-canvas text-xs text-ink focus:outline-none focus:border-accent"
-                      />
-                      <button
-                        type="submit"
-                        disabled={!newSubtaskText.trim()}
-                        aria-label="添加子任务"
-                        className="h-8 px-2.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle disabled:opacity-40 text-xs text-ink cursor-pointer"
-                      >
-                        添加
-                      </button>
-                    </form>
-                  )}
-                </div>
-
-                {/* Tags */}
-                <div>
-                  <span className="block text-[11px] font-medium text-ink-muted mb-1.5">
-                    标签
-                  </span>
-                  <div className="flex flex-wrap items-center gap-2 mb-2 text-xs text-ink-secondary">
-                    {selectedCard.tags.map((tag) => (
-                      <span
-                        key={tag}
-                        className="inline-flex items-center gap-1 text-ink-secondary"
-                      >
-                        <span>#{tag}</span>
-                        {!readOnly && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleUpdateCard(selectedCard.id, {
-                                tags: selectedCard.tags.filter((t) => t !== tag),
-                              })
-                            }
-                            aria-label={`移除标签 ${tag}`}
-                            className="text-ink-muted hover:text-ink cursor-pointer"
-                          >
-                            <X className="w-3 h-3" aria-hidden="true" />
-                          </button>
-                        )}
-                      </span>
-                    ))}
-                  </div>
-                  {!readOnly && (
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        handleAddTag();
-                      }}
-                      className="flex items-center gap-1.5"
-                    >
-                      <input
-                        type="text"
-                        value={tagInput}
-                        onChange={(e) => setTagInput(e.target.value)}
-                        placeholder="输入标签后回车..."
-                        aria-label="添加标签"
-                        className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-hairline bg-canvas text-xs text-ink focus:outline-none focus:border-accent"
-                      />
-                      <button
-                        type="submit"
-                        disabled={!tagInput.trim()}
-                        className="h-8 px-2.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle disabled:opacity-40 text-xs text-ink cursor-pointer"
-                      >
-                        添加
-                      </button>
-                    </form>
-                  )}
-                </div>
-              </div>
-            </aside>
-          )}
         </div>
 
-        {/* Lightbox Image Modal */}
+        {/* Focused Kanban Card Detail Modal */}
+        {renderCardDetailModal()}
+
+        {/* Lightbox Image Preview Modal */}
         {lightboxImage && (
           <div
             role="dialog"
             aria-modal="true"
-            aria-label={lightboxImage.alt || '查看卡片图片'}
+            aria-label={lightboxImage.alt || tr('查看待办附图', 'View task attachment')}
             onClick={() => setLightboxImage(null)}
             className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-6"
           >
@@ -1086,21 +3154,21 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
               <button
                 type="button"
                 onClick={() => setLightboxImage(null)}
-                aria-label="关闭大图预览"
-                className="self-end w-8 h-8 rounded-full bg-black/60 text-white hover:bg-black/80 flex items-center justify-center cursor-pointer"
+                aria-label={tr('关闭大图预览', 'Close image preview')}
+                className="self-end w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
               <img
                 src={lightboxImage.src}
-                alt={lightboxImage.alt || lightboxImage.name || '卡片大图'}
+                alt={lightboxImage.alt || lightboxImage.name || tr('待办附图', 'Task attachment')}
                 referrerPolicy="no-referrer"
-                className="max-w-full max-h-[78vh] rounded-lg object-contain bg-surface"
+                className="max-w-full max-h-[78vh] rounded-lg object-contain shadow-2xl"
               />
-              {(lightboxImage.alt || lightboxImage.name) && (
-                <p className="text-xs text-white/85">
-                  {lightboxImage.alt || lightboxImage.name}
-                </p>
+              {(lightboxImage.name || lightboxImage.alt) && (
+                <span className="text-xs text-white/80">
+                  {lightboxImage.name || lightboxImage.alt}
+                </span>
               )}
             </div>
           </div>
@@ -1111,4 +3179,5 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
 );
 
 TodoBoardViewer.displayName = 'TodoBoardViewer';
+
 export default TodoBoardViewer;

@@ -17,9 +17,9 @@ import {
   type WorkspaceTreeEntry,
 } from '../utils/localFileBridge';
 import {
-  CREATABLE_FILE_TYPES,
-  getCreatableFileTypeOption,
+  resolveDefaultCreatableTypeForFolder,
   type CreatableFileTypeId,
+  type WorkspaceCreationPreview,
 } from '../utils/newFileTemplates';
 import {
   SIDEBAR_FILTER_CATEGORIES,
@@ -38,10 +38,19 @@ import {
   type SidebarTreeExpansionState,
 } from '../utils/projectFilter';
 import { safeLocalStorage } from '../utils/safeStorage';
+import {
+  WORKSPACE_OPEN_MIME,
+  collectSiblingNamesInTree,
+  serializeSidebarDragPayload,
+  setActiveSidebarDragPayload,
+  type SidebarDragOpenPayload,
+} from '../utils/workspaceDragDrop';
 import { DocContextMenu } from './DocContextMenu';
 import { FileTypeIcon } from './FileTypeIcon';
+import { InlineWorkspaceCreator } from './InlineWorkspaceCreator';
 import { ProjectSettingsModal } from './ProjectSettingsModal';
 import { StyleIcon } from './StyleIcon';
+import { useI18n } from '../i18n';
 
 export interface WorkspaceFolderState {
   id: string;
@@ -120,6 +129,11 @@ interface SidebarProps {
     folderId: string,
     allowedFileTypes: ProjectFileTypeId[] | undefined
   ) => void;
+  revealFolderTarget?: {
+    nonce: number;
+    folderId: string;
+    relativeSubDir?: string;
+  } | null;
 }
 
 type FileContextState =
@@ -187,9 +201,35 @@ interface RenameTargetState {
 
 const WORKSPACE_DRAG_MIME = 'application/x-marklite-file-path';
 
+interface CreatingInFolderState {
+  folderId: string;
+  mode: 'file' | 'dir';
+  targetDir?: string;
+  relativeSubDir?: string;
+}
+
+function startSidebarOpenDrag(
+  e: React.DragEvent,
+  payload: SidebarDragOpenPayload,
+  nativeMoveFilePath?: string
+): void {
+  setActiveSidebarDragPayload(payload);
+  e.dataTransfer.setData(
+    WORKSPACE_OPEN_MIME,
+    serializeSidebarDragPayload(payload)
+  );
+  if (nativeMoveFilePath) {
+    e.dataTransfer.setData(WORKSPACE_DRAG_MIME, nativeMoveFilePath);
+    e.dataTransfer.effectAllowed = 'copyMove';
+  } else {
+    e.dataTransfer.effectAllowed = 'copy';
+  }
+}
+
 interface WorkspaceTreeListProps {
   folderId: string;
   folderPersistKey: string;
+  rootAllEntries: readonly WorkspaceTreeEntry[];
   entries: WorkspaceTreeEntry[];
   depth?: number;
   normActiveFilePath?: string;
@@ -202,6 +242,16 @@ interface WorkspaceTreeListProps {
   renameDraft: string;
   renameInputRef: React.RefObject<HTMLInputElement | null>;
   canDragMove?: boolean;
+  canCreateDir: boolean;
+  activeCreation?: CreatingInFolderState | null;
+  newFileNameDraft: string;
+  newFileType: CreatableFileTypeId;
+  onNewFileNameDraftChange: (next: string) => void;
+  onSelectNewFileType: (nextType: CreatableFileTypeId) => void;
+  onChangeCreationMode: (nextMode: 'file' | 'dir') => void;
+  onBeginCreateInSubDir: (entry: WorkspaceTreeEntry) => void;
+  onSubmitCreation: (preview: WorkspaceCreationPreview) => void;
+  onCancelCreation: () => void;
   onRenameDraftChange: (next: string) => void;
   onCommitRename: () => void;
   onCancelRename: () => void;
@@ -227,6 +277,7 @@ const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
   ({
     folderId,
     folderPersistKey,
+    rootAllEntries,
     entries,
     depth = 0,
     normActiveFilePath,
@@ -239,6 +290,16 @@ const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
     renameDraft,
     renameInputRef,
     canDragMove = false,
+    canCreateDir,
+    activeCreation,
+    newFileNameDraft,
+    newFileType,
+    onNewFileNameDraftChange,
+    onSelectNewFileType,
+    onChangeCreationMode,
+    onBeginCreateInSubDir,
+    onSubmitCreation,
+    onCancelCreation,
     onRenameDraftChange,
     onCommitRename,
     onCancelRename,
@@ -248,6 +309,7 @@ const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
     onDropFileToDir,
   }) => {
     const [dragOverDirKey, setDragOverDirKey] = useState<string | null>(null);
+    const { tr } = useI18n();
 
     return (
       <ul className="space-y-0.5">
@@ -255,24 +317,40 @@ const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
           const padLeft = `${Math.min(depth, 5) * 12 + 12}px`;
           if (entry.isDir) {
             const dirKey = getSubDirPersistKey(folderPersistKey, entry.relativePath);
-            const isExpanded = resolveFolderExpanded({
+            const normEntryRel = entry.relativePath.replace(/\\/g, '/');
+            const normActiveCreationRel = activeCreation?.relativeSubDir?.replace(
+              /\\/g,
+              '/'
+            );
+            const isCreatingDirectlyHere = Boolean(
+              activeCreation &&
+                activeCreation.folderId === folderId &&
+                normActiveCreationRel === normEntryRel
+            );
+            const hasCreatorInSubtree = Boolean(
+              activeCreation &&
+                activeCreation.folderId === folderId &&
+                normActiveCreationRel &&
+                (normActiveCreationRel === normEntryRel ||
+                  normActiveCreationRel.startsWith(`${normEntryRel}/`))
+            );
+            const baseExpanded = resolveFolderExpanded({
               key: dirKey,
               persistedExpanded: persistedExpandedSubDirs,
               isFiltering,
               hasFilterMatches: Boolean(entry.children && entry.children.length > 0),
               filterOverrides: filterSubDirOverrides,
             });
+            const isExpanded = baseExpanded || hasCreatorInSubtree;
+            const hasChildren = Boolean(entry.children && entry.children.length > 0);
             const shouldMountChildren =
-              Boolean(entry.children && entry.children.length > 0) &&
-              (isExpanded || Boolean(visitedSubDirs[dirKey]));
+              hasCreatorInSubtree ||
+              (hasChildren && (isExpanded || Boolean(visitedSubDirs[dirKey])));
             const isDropTarget = dragOverDirKey === entry.relativePath;
 
             return (
               <li key={entry.relativePath}>
-                <button
-                  type="button"
-                  aria-expanded={isExpanded}
-                  onClick={() => onToggleSubDir(dirKey, isExpanded)}
+                <div
                   onContextMenu={(e) => {
                     if (onContextMenuDir) {
                       onContextMenuDir(e, folderId, entry);
@@ -304,21 +382,47 @@ const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
                     }
                   }}
                   style={{ paddingLeft: padLeft }}
-                  className={`w-full pr-2 py-1 rounded-md text-left text-xs flex items-center gap-1.5 cursor-pointer transition-colors duration-100 ${
+                  className={`group w-full pr-1.5 py-1 rounded-md flex items-center justify-between gap-1 transition-colors duration-100 ${
                     isDropTarget
                       ? 'bg-accent/15 text-ink ring-1 ring-accent/40'
                       : 'text-ink-secondary hover:text-ink hover:bg-hover/70'
                   }`}
                 >
-                  <StyleIcon
-                    name={isExpanded ? 'folder-open' : 'folder'}
-                    active={isExpanded}
-                    className="w-4 h-4 shrink-0"
-                  />
-                  <span className="truncate">{entry.name}</span>
-                </button>
+                  <button
+                    type="button"
+                    aria-expanded={isExpanded}
+                    onClick={() => onToggleSubDir(dirKey, isExpanded)}
+                    className="flex-1 min-w-0 flex items-center gap-1.5 text-left text-xs cursor-pointer"
+                  >
+                    <StyleIcon
+                      name={isExpanded ? 'folder-open' : 'folder'}
+                      active={isExpanded}
+                      className="w-4 h-4 shrink-0"
+                    />
+                    <span className="truncate">{entry.name}</span>
+                  </button>
 
-                {shouldMountChildren && entry.children && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onBeginCreateInSubDir(entry);
+                    }}
+                    aria-label={tr(
+                      `在 ${entry.name} 中新增文件`,
+                      `New file in ${entry.name}`
+                    )}
+                    title={tr(
+                      `在 ${entry.name} 中快速新建文件或子目录`,
+                      `Quickly create a file or subfolder in ${entry.name}`
+                    )}
+                    className="opacity-0 md:group-hover:opacity-100 focus:opacity-100 p-0.5 rounded text-ink-muted hover:text-ink hover:bg-hover cursor-pointer shrink-0 transition-opacity"
+                  >
+                    <StyleIcon name="file-plus" className="w-3.5 h-3.5 shrink-0" />
+                  </button>
+                </div>
+
+                {shouldMountChildren && (
                   <div
                     aria-hidden={!isExpanded}
                     className={`grid transition-[grid-template-rows,opacity] duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] ${
@@ -333,29 +437,60 @@ const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
                         ? ({ inert: true } as unknown as React.HTMLAttributes<HTMLDivElement>)
                         : {})}
                     >
-                      <WorkspaceTreeList
-                        folderId={folderId}
-                        folderPersistKey={folderPersistKey}
-                        entries={entry.children}
-                        depth={depth + 1}
-                        normActiveFilePath={normActiveFilePath}
-                        persistedExpandedSubDirs={persistedExpandedSubDirs}
-                        isFiltering={isFiltering}
-                        filterSubDirOverrides={filterSubDirOverrides}
-                        visitedSubDirs={visitedSubDirs}
-                        onToggleSubDir={onToggleSubDir}
-                        renamingPathKey={renamingPathKey}
-                        renameDraft={renameDraft}
-                        renameInputRef={renameInputRef}
-                        canDragMove={canDragMove}
-                        onRenameDraftChange={onRenameDraftChange}
-                        onCommitRename={onCommitRename}
-                        onCancelRename={onCancelRename}
-                        onOpenEntry={onOpenEntry}
-                        onContextMenuEntry={onContextMenuEntry}
-                        onContextMenuDir={onContextMenuDir}
-                        onDropFileToDir={onDropFileToDir}
-                      />
+                      {isCreatingDirectlyHere && activeCreation && (
+                        <InlineWorkspaceCreator
+                          mode={activeCreation.mode}
+                          selectedType={newFileType}
+                          draft={newFileNameDraft}
+                          existingSiblingNames={collectSiblingNamesInTree(
+                            rootAllEntries,
+                            entry.relativePath
+                          )}
+                          canCreateDir={canCreateDir}
+                          indentPx={Math.min(depth + 1, 3) * 8 + 8}
+                          onDraftChange={onNewFileNameDraftChange}
+                          onSelectType={onSelectNewFileType}
+                          onModeChange={onChangeCreationMode}
+                          onSubmit={onSubmitCreation}
+                          onCancel={onCancelCreation}
+                        />
+                      )}
+                      {entry.children && entry.children.length > 0 && (
+                        <WorkspaceTreeList
+                          folderId={folderId}
+                          folderPersistKey={folderPersistKey}
+                          rootAllEntries={rootAllEntries}
+                          entries={entry.children}
+                          depth={depth + 1}
+                          normActiveFilePath={normActiveFilePath}
+                          persistedExpandedSubDirs={persistedExpandedSubDirs}
+                          isFiltering={isFiltering}
+                          filterSubDirOverrides={filterSubDirOverrides}
+                          visitedSubDirs={visitedSubDirs}
+                          onToggleSubDir={onToggleSubDir}
+                          renamingPathKey={renamingPathKey}
+                          renameDraft={renameDraft}
+                          renameInputRef={renameInputRef}
+                          canDragMove={canDragMove}
+                          canCreateDir={canCreateDir}
+                          activeCreation={activeCreation}
+                          newFileNameDraft={newFileNameDraft}
+                          newFileType={newFileType}
+                          onNewFileNameDraftChange={onNewFileNameDraftChange}
+                          onSelectNewFileType={onSelectNewFileType}
+                          onChangeCreationMode={onChangeCreationMode}
+                          onBeginCreateInSubDir={onBeginCreateInSubDir}
+                          onSubmitCreation={onSubmitCreation}
+                          onCancelCreation={onCancelCreation}
+                          onRenameDraftChange={onRenameDraftChange}
+                          onCommitRename={onCommitRename}
+                          onCancelRename={onCancelRename}
+                          onOpenEntry={onOpenEntry}
+                          onContextMenuEntry={onContextMenuEntry}
+                          onContextMenuDir={onContextMenuDir}
+                          onDropFileToDir={onDropFileToDir}
+                        />
+                      )}
                     </div>
                   </div>
                 )}
@@ -408,15 +543,27 @@ const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
               ) : (
                 <button
                   type="button"
-                  draggable={Boolean(canDragMove && entry.fullPath)}
+                  draggable
                   onDragStart={(e) => {
-                    if (!canDragMove || !entry.fullPath) return;
-                    e.dataTransfer.setData(WORKSPACE_DRAG_MIME, entry.fullPath);
-                    e.dataTransfer.effectAllowed = 'move';
+                    startSidebarOpenDrag(
+                      e,
+                      {
+                        kind: 'workspace-entry',
+                        folderId,
+                        relativePath: entry.relativePath,
+                        fullPath: entry.fullPath,
+                        name: entry.name,
+                      },
+                      canDragMove && entry.fullPath ? entry.fullPath : undefined
+                    );
                   }}
+                  onDragEnd={() => setActiveSidebarDragPayload(null)}
                   onClick={() => onOpenEntry(entry)}
                   onContextMenu={(e) => onContextMenuEntry(e, folderId, entry)}
-                  title={entry.fullPath || entry.relativePath}
+                  title={tr(
+                    `${entry.fullPath || entry.relativePath}（可拖入编辑区或右侧分栏打开）`,
+                    `${entry.fullPath || entry.relativePath} (Drag into editor or split pane to open)`
+                  )}
                   style={{ paddingLeft: filePadLeft }}
                   className={`w-full pr-2 py-1 rounded-md text-left text-xs flex items-center gap-1.5 cursor-pointer transition-colors duration-100 ${
                     isCurrent
@@ -477,6 +624,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onMoveWorkspaceFile,
   onOpenWorkspaceEntry,
   onUpdateProjectAllowedFileTypes,
+  revealFolderTarget,
 }) => {
   const [treeExpansion, setTreeExpansion] = useState<SidebarTreeExpansionState>(() =>
     parseSidebarTreeState(safeLocalStorage.getItem(SIDEBAR_TREE_STATE_STORAGE_KEY))
@@ -490,12 +638,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const [fileContext, setFileContext] = useState<FileContextState | null>(null);
   const [folderContext, setFolderContext] = useState<FolderContextState | null>(null);
   const [projectSettingsFolderId, setProjectSettingsFolderId] = useState<string | null>(null);
-  const [creatingInFolder, setCreatingInFolder] = useState<{
-    folderId: string;
-    mode: 'file' | 'dir';
-    targetDir?: string;
-    label?: string;
-  } | null>(null);
+  const [creatingInFolder, setCreatingInFolder] =
+    useState<CreatingInFolderState | null>(null);
   const [newFileNameDraft, setNewFileNameDraft] = useState('');
   const [newFileType, setNewFileType] = useState<CreatableFileTypeId>('md');
   const [renamingTarget, setRenamingTarget] = useState<RenameTargetState | null>(null);
@@ -508,7 +652,6 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const [typeFilterOpen, setTypeFilterOpen] = useState(false);
 
   const folderMenuRef = useRef<HTMLDivElement>(null);
-  const newFileInputRef = useRef<HTMLInputElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const workspaceFoldersRef = useRef(workspaceFolders);
   workspaceFoldersRef.current = workspaceFolders;
@@ -517,6 +660,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
   const isNativeDesktop = isTauriNativeClient();
   const supportsFolderPicker = supportsWorkspaceFolderPicker();
+  const { isEn, tr } = useI18n();
 
   const normActiveFilePath = useMemo(
     () => activeDocFilePath?.replace(/\\/g, '/').toLowerCase(),
@@ -555,15 +699,6 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   }, [folderContext]);
 
   useEffect(() => {
-    if (creatingInFolder) {
-      requestAnimationFrame(() => {
-        newFileInputRef.current?.focus();
-        newFileInputRef.current?.select();
-      });
-    }
-  }, [creatingInFolder]);
-
-  useEffect(() => {
     if (renamingTarget) {
       requestAnimationFrame(() => {
         renameInputRef.current?.focus();
@@ -590,6 +725,68 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     setFilterFolderOverrides({});
     setFilterSubDirOverrides({});
   }, [fileFilterQuery, selectedFilterCategories]);
+
+  // Expand project folder & subfolder chain when Ctrl+N / TopHeader + creates a file in it
+  useEffect(() => {
+    if (!revealFolderTarget) return;
+    const targetFolder = workspaceFoldersRef.current.find(
+      (f) => f.id === revealFolderTarget.folderId
+    );
+    if (!targetFolder) return;
+    const fKey = getWorkspaceFolderPersistKey(targetFolder);
+    setVisitedRootFolders((prev) =>
+      prev[fKey] ? prev : { ...prev, [fKey]: true }
+    );
+    if (isQuickFilteringRef.current) {
+      setFilterFolderOverrides((prev) => ({ ...prev, [fKey]: true }));
+    }
+    setTreeExpansion((prev) => {
+      const nextSubDirs = { ...prev.expandedSubDirs };
+      if (revealFolderTarget.relativeSubDir) {
+        const segments = revealFolderTarget.relativeSubDir
+          .replace(/\\/g, '/')
+          .split('/')
+          .filter(Boolean);
+        let acc = '';
+        for (const seg of segments) {
+          acc = acc ? `${acc}/${seg}` : seg;
+          const subKey = getSubDirPersistKey(fKey, acc);
+          nextSubDirs[subKey] = true;
+        }
+      }
+      return {
+        ...prev,
+        expandedFolders: { ...prev.expandedFolders, [fKey]: true },
+        expandedSubDirs: nextSubDirs,
+      };
+    });
+    if (revealFolderTarget.relativeSubDir) {
+      const segments = revealFolderTarget.relativeSubDir
+        .replace(/\\/g, '/')
+        .split('/')
+        .filter(Boolean);
+      const subKeys: string[] = [];
+      let acc = '';
+      for (const seg of segments) {
+        acc = acc ? `${acc}/${seg}` : seg;
+        subKeys.push(getSubDirPersistKey(fKey, acc));
+      }
+      if (subKeys.length > 0) {
+        setVisitedSubDirs((prev) => {
+          const next = { ...prev };
+          for (const k of subKeys) next[k] = true;
+          return next;
+        });
+        if (isQuickFilteringRef.current) {
+          setFilterSubDirOverrides((prev) => {
+            const next = { ...prev };
+            for (const k of subKeys) next[k] = true;
+            return next;
+          });
+        }
+      }
+    }
+  }, [revealFolderTarget]);
 
   const handleToggleRootFolder = useCallback(
     (folderPersistKey: string, currentlyExpanded: boolean) => {
@@ -748,13 +945,60 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   if (!open) return null;
 
   const pinnedDocs = documents.filter((d) => d.isPinned);
+  const draftDocs = documents.filter((d) => !d.filePath && !d.isPinned);
+
+  const expandRelativeSubDirChain = (
+    folderPersistKey: string,
+    relPath?: string
+  ) => {
+    if (!relPath) return;
+    const segments = relPath.replace(/\\/g, '/').split('/').filter(Boolean);
+    if (segments.length === 0) return;
+    const subKeys: string[] = [];
+    let acc = '';
+    for (const seg of segments) {
+      acc = acc ? `${acc}/${seg}` : seg;
+      subKeys.push(getSubDirPersistKey(folderPersistKey, acc));
+    }
+    setVisitedSubDirs((prev) => {
+      const next = { ...prev };
+      for (const k of subKeys) next[k] = true;
+      return next;
+    });
+    if (isQuickFilteringRef.current) {
+      setFilterSubDirOverrides((prev) => {
+        const next = { ...prev };
+        for (const k of subKeys) next[k] = true;
+        return next;
+      });
+    }
+    setTreeExpansion((prev) => {
+      const nextSubDirs = { ...prev.expandedSubDirs };
+      for (const k of subKeys) nextSubDirs[k] = true;
+      return {
+        ...prev,
+        expandedSubDirs: nextSubDirs,
+      };
+    });
+  };
 
   const beginCreateInFolder = (
     folderId: string,
     mode: 'file' | 'dir' = 'file',
     targetDir?: string,
-    label?: string
+    relativeSubDir?: string
   ) => {
+    if (
+      creatingInFolder &&
+      creatingInFolder.folderId === folderId &&
+      (creatingInFolder.relativeSubDir || '') === (relativeSubDir || '') &&
+      creatingInFolder.mode === mode
+    ) {
+      setCreatingInFolder(null);
+      setNewFileNameDraft('');
+      return;
+    }
+
     const targetFolder = workspaceFolders.find((f) => f.id === folderId);
     if (targetFolder) {
       const fKey = getWorkspaceFolderPersistKey(targetFolder);
@@ -762,39 +1006,67 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       if (isQuickFiltering) {
         setFilterFolderOverrides((prev) => ({ ...prev, [fKey]: true }));
       }
-      setTreeExpansion((prev) => {
-        const nextSubDirs = label
-          ? { ...prev.expandedSubDirs, [getSubDirPersistKey(fKey, label)]: true }
-          : prev.expandedSubDirs;
-        return {
-          expandedFolders: { ...prev.expandedFolders, [fKey]: true },
-          expandedSubDirs: nextSubDirs,
-        };
-      });
+      setTreeExpansion((prev) => ({
+        ...prev,
+        expandedFolders: { ...prev.expandedFolders, [fKey]: true },
+      }));
+      expandRelativeSubDirChain(fKey, relativeSubDir);
     }
-    setCreatingInFolder({ folderId, mode, targetDir, label });
+    setCreatingInFolder({ folderId, mode, targetDir, relativeSubDir });
     setNewFileNameDraft('');
-    setNewFileType('md');
+    setNewFileType(
+      resolveDefaultCreatableTypeForFolder(targetFolder?.allowedFileTypes)
+    );
   };
 
-  const submitCreateInFolder = async () => {
-    const state = creatingInFolder;
-    const rawName = newFileNameDraft.trim();
-    const chosenType = newFileType;
+  const cancelCreateInFolder = () => {
     setCreatingInFolder(null);
     setNewFileNameDraft('');
-    if (!state || !rawName) return;
-    if (state.mode === 'dir' && onCreateSubfolderInFolder) {
-      await onCreateSubfolderInFolder(state.folderId, rawName, state.targetDir);
+  };
+
+  const submitCreateInFolder = async (preview: WorkspaceCreationPreview) => {
+    const state = creatingInFolder;
+    if (!state || preview.isDuplicate) return;
+    setCreatingInFolder(null);
+    setNewFileNameDraft('');
+
+    const targetFolder = workspaceFolders.find((f) => f.id === state.folderId);
+    const fKey = targetFolder
+      ? getWorkspaceFolderPersistKey(targetFolder)
+      : null;
+
+    if (preview.effectiveMode === 'dir' && onCreateSubfolderInFolder) {
+      await onCreateSubfolderInFolder(
+        state.folderId,
+        preview.submitRawName,
+        state.targetDir
+      );
+      if (fKey) {
+        const createdRel = [state.relativeSubDir, preview.submitRawName]
+          .filter(Boolean)
+          .join('/');
+        expandRelativeSubDirChain(fKey, createdRel);
+      }
     } else {
-      await onCreateFileInFolder(state.folderId, rawName, state.targetDir, chosenType);
+      await onCreateFileInFolder(
+        state.folderId,
+        preview.submitRawName,
+        state.targetDir,
+        preview.effectiveTypeId
+      );
+      if (fKey && preview.subDir) {
+        const createdParentRel = [state.relativeSubDir, preview.subDir]
+          .filter(Boolean)
+          .join('/');
+        expandRelativeSubDirChain(fKey, createdParentRel);
+      }
     }
   };
 
   return (
     <>
       <aside
-        aria-label="侧边栏导航"
+        aria-label={tr('侧边栏导航', 'Sidebar Navigation')}
         onContextMenu={(e) => e.preventDefault()}
         style={{ '--sidebar-w': `${width}px` } as React.CSSProperties}
         className="no-print w-64 sm:w-[var(--sidebar-w)] border-r border-hairline bg-surface flex flex-col shrink-0 h-full select-none z-20 fixed sm:static inset-y-0 left-0"
@@ -805,17 +1077,18 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           {pinnedDocs.length > 0 && (
             <div className="space-y-1">
               <div className="px-2 py-0.5 text-[11px] font-medium text-ink-muted">
-                置顶
+                {tr('置顶', 'Pinned')}
               </div>
               <div className="space-y-0.5">
                 {pinnedDocs.map((doc) => {
                   const isActive = doc.id === activeDocId;
                   const isRenaming =
                     renamingTarget?.kind === 'doc' && renamingTarget.key === doc.id;
+                  const docTitle = doc.title || tr('无标题', 'Untitled');
                   return (
                     <div
                       key={doc.id}
-                      title={doc.filePath || doc.title || '无标题'}
+                      title={doc.filePath || docTitle}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
@@ -859,6 +1132,15 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                       ) : (
                         <button
                           type="button"
+                          draggable
+                          onDragStart={(e) =>
+                            startSidebarOpenDrag(e, {
+                              kind: 'open-doc',
+                              docId: doc.id,
+                              title: docTitle,
+                            })
+                          }
+                          onDragEnd={() => setActiveSidebarDragPayload(null)}
                           onClick={() => onSelectDoc(doc.id)}
                           className="flex-1 min-w-0 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-accent rounded flex items-center gap-1.5"
                         >
@@ -872,11 +1154,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                               isActive ? 'font-semibold text-ink' : 'font-normal'
                             }`}
                           >
-                            {doc.title || '无标题'}
+                            {docTitle}
                           </span>
                           {doc.isDirty && (
                             <span
-                              aria-label="未保存"
+                              aria-label={tr('未保存', 'Unsaved')}
                               className="w-1.5 h-1.5 rounded-full bg-accent shrink-0"
                             />
                           )}
@@ -887,8 +1169,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                         <button
                           type="button"
                           onClick={() => onTogglePinDoc(doc.id)}
-                          aria-label={`取消置顶 ${doc.title || '无标题'}`}
-                          title="取消置顶"
+                          aria-label={tr(
+                            `取消置顶 ${docTitle}`,
+                            `Unpin ${docTitle}`
+                          )}
+                          title={tr('取消置顶', 'Unpin')}
                           className="p-1 rounded text-accent opacity-80 hover:opacity-100 cursor-pointer shrink-0"
                         >
                           <PinOff className="w-3 h-3" aria-hidden="true" />
@@ -901,24 +1186,158 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             </div>
           )}
 
+          {/* Unbound Open Drafts (临时文稿 — shown when tabs without disk path exist) */}
+          {draftDocs.length > 0 && (
+            <div
+              className={
+                pinnedDocs.length > 0
+                  ? 'pt-2 border-t border-hairline/70 space-y-1'
+                  : 'space-y-1'
+              }
+            >
+              <div className="flex items-center justify-between px-2 py-0.5 text-[11px] text-ink-muted">
+                <span
+                  className="font-medium"
+                  title={tr(
+                    '尚未绑定本地路径的临时文稿，按 Ctrl+S 可保存到本地目录',
+                    'Temporary drafts not yet saved to disk; press Ctrl+S to save'
+                  )}
+                >
+                  {tr('临时文稿', 'Drafts')}
+                </span>
+                <span className="text-[10px] tabular-nums">{draftDocs.length}</span>
+              </div>
+              <div className="space-y-0.5">
+                {draftDocs.map((doc) => {
+                  const isActive = doc.id === activeDocId;
+                  const isRenaming =
+                    renamingTarget?.kind === 'doc' && renamingTarget.key === doc.id;
+                  const draftTitle = doc.title || tr('无标题', 'Untitled');
+                  return (
+                    <div
+                      key={doc.id}
+                      title={tr(
+                        `${draftTitle}（未落盘临时文稿 · 按 Ctrl+S 保存到本地 · 可拖入视图或分栏）`,
+                        `${draftTitle} (Unsaved draft · Press Ctrl+S to save · Drag to editor or split pane)`
+                      )}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setFolderContext(null);
+                        const pos = clampMenuPos(e.clientX, e.clientY, 325);
+                        setFileContext({ kind: 'pinned', doc, ...pos });
+                      }}
+                      className={`group flex items-center justify-between gap-1 rounded-md px-2 py-1 transition-colors ${
+                        isActive
+                          ? 'bg-subtle text-ink'
+                          : 'text-ink-secondary hover:bg-hover/70 hover:text-ink'
+                      }`}
+                    >
+                      {isRenaming ? (
+                        <div className="flex-1 min-w-0 flex items-center gap-1.5">
+                          <FileTypeIcon
+                            kind={doc.docKind}
+                            fileName={doc.title}
+                            className="w-3.5 h-3.5 shrink-0"
+                          />
+                          <input
+                            ref={renameInputRef}
+                            type="text"
+                            value={renameDraft}
+                            onChange={(e) => setRenameDraft(e.target.value)}
+                            onBlur={commitSidebarRename}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                                e.preventDefault();
+                                commitSidebarRename();
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                setRenamingTarget(null);
+                              }
+                            }}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => e.stopPropagation()}
+                            className="w-full min-w-0 bg-canvas border border-hairline rounded px-1 py-0.5 text-xs text-ink focus:outline-none"
+                          />
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          draggable
+                          onDragStart={(e) =>
+                            startSidebarOpenDrag(e, {
+                              kind: 'open-doc',
+                              docId: doc.id,
+                              title: draftTitle,
+                            })
+                          }
+                          onDragEnd={() => setActiveSidebarDragPayload(null)}
+                          onClick={() => onSelectDoc(doc.id)}
+                          className="flex-1 min-w-0 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-accent rounded flex items-center gap-1.5"
+                        >
+                          <FileTypeIcon
+                            kind={doc.docKind}
+                            fileName={doc.title}
+                            className="w-3.5 h-3.5 shrink-0"
+                          />
+                          <span
+                            className={`text-xs truncate ${
+                              isActive ? 'font-medium text-ink' : 'font-normal'
+                            }`}
+                          >
+                            {draftTitle}
+                          </span>
+                          {doc.isDirty && (
+                            <span
+                              aria-label={tr('未保存', 'Unsaved')}
+                              className="w-1.5 h-1.5 rounded-full bg-accent shrink-0"
+                            />
+                          )}
+                        </button>
+                      )}
+
+                      {!isRenaming && (
+                        <button
+                          type="button"
+                          onClick={() => onCloseDoc(doc.id)}
+                          aria-label={tr(
+                            `关闭临时文稿 ${draftTitle}`,
+                            `Close draft ${draftTitle}`
+                          )}
+                          title={tr('关闭文稿', 'Close Draft')}
+                          className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded text-ink-muted hover:text-ink hover:bg-hover cursor-pointer shrink-0 transition-opacity"
+                        >
+                          <X className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Main: Workspace Folders / Projects (项目) */}
           <div
             className={
-              pinnedDocs.length > 0
+              pinnedDocs.length > 0 || draftDocs.length > 0
                 ? 'pt-2 border-t border-hairline/70 space-y-1.5'
                 : 'space-y-1.5'
             }
           >
             <div className="flex items-center justify-between px-2 text-[11px] text-ink-muted">
-              <span className="font-medium" title="已打开的项目文件夹">
-                项目
+              <span
+                className="font-medium"
+                title={tr('已打开的项目文件夹', 'Opened Project Folders')}
+              >
+                {tr('项目', 'Projects')}
               </span>
               {supportsFolderPicker && (
                 <button
                   type="button"
                   onClick={onPickWorkspaceFolder}
-                  aria-label="添加项目文件夹"
-                  title="添加项目文件夹"
+                  aria-label={tr('添加项目文件夹', 'Add Project Folder')}
+                  title={tr('添加项目文件夹', 'Add Project Folder')}
                   className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-hover transition-colors cursor-pointer"
                 >
                   <StyleIcon name="folder-plus" className="w-4 h-4 shrink-0" />
@@ -938,15 +1357,15 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                       type="text"
                       value={fileFilterQuery}
                       onChange={(e) => setFileFilterQuery(e.target.value)}
-                      aria-label="筛选工作区文件名"
-                      placeholder="筛选文件名..."
+                      aria-label={tr('筛选工作区文件名', 'Filter workspace files')}
+                      placeholder={tr('筛选文件名...', 'Filter files...')}
                       className="w-full h-7 pl-6 pr-6 rounded-md border border-hairline bg-canvas text-[11px] text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
                     />
                     {fileFilterQuery && (
                       <button
                         type="button"
                         onClick={() => setFileFilterQuery('')}
-                        aria-label="清除文件名筛选"
+                        aria-label={tr('清除文件名筛选', 'Clear file filter')}
                         className="absolute right-1.5 text-ink-muted hover:text-ink cursor-pointer"
                       >
                         <X className="w-3 h-3" aria-hidden="true" />
@@ -956,10 +1375,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
                   <button
                     type="button"
-                    aria-label="按文件类型筛选"
+                    aria-label={tr('按文件类型筛选', 'Filter by file type')}
                     aria-expanded={typeFilterOpen}
                     onClick={() => setTypeFilterOpen((prev) => !prev)}
-                    title="展开或收起文件类型筛选面板"
+                    title={tr(
+                      '展开或收起文件类型筛选面板',
+                      'Toggle file type filter drawer'
+                    )}
                     className={`h-7 px-2 rounded-md border text-[11px] inline-flex items-center gap-1 shrink-0 whitespace-nowrap transition-colors cursor-pointer ${
                       selectedFilterCategories.length > 0
                         ? 'border-accent/45 bg-accent/15 text-accent font-medium'
@@ -971,12 +1393,22 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                     <SlidersHorizontal className="w-3 h-3 shrink-0" aria-hidden="true" />
                     <span>
                       {selectedFilterCategories.length === 0
-                        ? '类型'
+                        ? tr('类型', 'Types')
                         : selectedFilterCategories.length === 1
-                          ? SIDEBAR_FILTER_CATEGORIES.find(
-                              (c) => c.id === selectedFilterCategories[0]
-                            )?.shortLabel || '1 类'
-                          : `${selectedFilterCategories.length} 类`}
+                          ? (() => {
+                              const found = SIDEBAR_FILTER_CATEGORIES.find(
+                                (c) => c.id === selectedFilterCategories[0]
+                              );
+                              return found
+                                ? isEn
+                                  ? found.shortLabelEn
+                                  : found.shortLabel
+                                : tr('1 类', '1 type');
+                            })()
+                          : tr(
+                              `${selectedFilterCategories.length} 类`,
+                              `${selectedFilterCategories.length} types`
+                            )}
                     </span>
                   </button>
                 </div>
@@ -998,18 +1430,18 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   >
                     <div
                       role="group"
-                      aria-label="文件类型多选筛选"
+                      aria-label={tr('文件类型多选筛选', 'File type multi-select filter')}
                       className="rounded-lg border border-hairline bg-canvas/80 p-1.5 space-y-1.5"
                     >
                       <div className="flex items-center justify-between px-1 text-[10px] text-ink-muted">
-                        <span>文件类型（可多选）</span>
+                        <span>{tr('文件类型（可多选）', 'File Types (Multi-select)')}</span>
                         <button
                           type="button"
                           onClick={() => setSelectedFilterCategories([])}
                           disabled={selectedFilterCategories.length === 0}
-                          className="text-accent hover:underline disabled:text-ink-muted/50 disabled:no-underline cursor-pointer tabular-nums"
+                          className="text-accent hover:underline disabled:text-ink-muted/50 disabled:no-underline cursor-pointer tabular-nums whitespace-nowrap shrink-0"
                         >
-                          全部 ({categoryCounts.total})
+                          {tr(`全部 (${categoryCounts.total})`, `All (${categoryCounts.total})`)}
                         </button>
                       </div>
 
@@ -1017,12 +1449,14 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                         {SIDEBAR_FILTER_CATEGORIES.map((cat) => {
                           const active = selectedFilterCategories.includes(cat.id);
                           const count = categoryCounts.byCategory[cat.id] || 0;
+                          const displayFull = isEn ? cat.labelEn : cat.label;
+                          const displayShort = isEn ? cat.shortLabelEn : cat.shortLabel;
                           return (
                             <button
                               key={cat.id}
                               type="button"
                               aria-pressed={active}
-                              title={`${cat.label} (${cat.extensionsLabel})`}
+                              title={`${displayFull} (${cat.extensionsLabel})`}
                               onClick={() => toggleFilterCategory(cat.id)}
                               className={`flex items-center justify-between gap-1 px-1.5 py-1 rounded-md text-[11px] transition-colors cursor-pointer min-w-0 ${
                                 active
@@ -1037,7 +1471,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                                   fileName={cat.sampleFileName}
                                   className="w-3.5 h-3.5 shrink-0"
                                 />
-                                <span className="truncate">{cat.shortLabel}</span>
+                                <span className="truncate">{displayShort}</span>
                               </span>
                               <span className="text-[10px] tabular-nums shrink-0 opacity-80">
                                 {count}
@@ -1054,14 +1488,17 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 {isQuickFiltering && (
                   <div className="flex items-center justify-between gap-1.5 px-1 text-[11px] text-ink-muted">
                     <span className="truncate tabular-nums">
-                      匹配 {totalQuickMatchedFiles} 个文件
+                      {tr(
+                        `匹配 ${totalQuickMatchedFiles} 个文件`,
+                        `${totalQuickMatchedFiles} matching files`
+                      )}
                     </span>
                     <button
                       type="button"
                       onClick={resetQuickFilters}
                       className="text-accent hover:underline shrink-0 cursor-pointer whitespace-nowrap"
                     >
-                      重置筛选
+                      {tr('重置筛选', 'Reset')}
                     </button>
                   </div>
                 )}
@@ -1076,7 +1513,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   className="w-full px-2 py-1.5 rounded-md text-left text-xs text-ink-muted hover:text-ink hover:bg-hover/70 flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <StyleIcon name="folder-plus" className="w-4 h-4 shrink-0" />
-                  <span>打开项目文件夹...</span>
+                  <span>{tr('打开项目文件夹...', 'Open Project Folder...')}</span>
                 </button>
               )}
 
@@ -1158,11 +1595,20 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                               e.stopPropagation();
                               setProjectSettingsFolderId(folder.id);
                             }}
-                            aria-label={`${folder.folderName} 项目设置（已限制 ${folder.allowedFileTypes.length} 类文件）`}
-                            title={`已设置只展示 ${folder.allowedFileTypes.length} 类文件（点击修改项目设置）`}
+                            aria-label={tr(
+                              `${folder.folderName} 项目设置（已限制 ${folder.allowedFileTypes.length} 类文件）`,
+                              `${folder.folderName} project settings (${folder.allowedFileTypes.length} allowed types)`
+                            )}
+                            title={tr(
+                              `已设置只展示 ${folder.allowedFileTypes.length} 类文件（点击修改项目设置）`,
+                              `Showing ${folder.allowedFileTypes.length} allowed file types (click to edit)`
+                            )}
                             className="px-1 py-0.5 rounded text-[10px] text-accent bg-accent/12 hover:bg-accent/22 transition-colors cursor-pointer tabular-nums whitespace-nowrap"
                           >
-                            {folder.allowedFileTypes.length}类
+                            {tr(
+                              `${folder.allowedFileTypes.length}类`,
+                              `${folder.allowedFileTypes.length}T`
+                            )}
                           </button>
                         )}
                         {onRefreshWorkspaceFolder && (
@@ -1172,8 +1618,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                               e.stopPropagation();
                               void onRefreshWorkspaceFolder(folder.id);
                             }}
-                            aria-label={`刷新 ${folder.folderName}`}
-                            title="刷新目录树"
+                            aria-label={tr(`刷新 ${folder.folderName}`, `Refresh ${folder.folderName}`)}
+                            title={tr('刷新目录树', 'Refresh Folder')}
                             className="opacity-0 md:group-hover:opacity-100 focus:opacity-100 p-0.5 rounded text-ink-muted hover:text-ink hover:bg-hover cursor-pointer transition-opacity"
                           >
                             <RefreshCw className="w-3 h-3" aria-hidden="true" />
@@ -1185,8 +1631,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                             e.stopPropagation();
                             beginCreateInFolder(folder.id, 'file');
                           }}
-                          aria-label={`在 ${folder.folderName} 中新增文件`}
-                          title="在此文件夹中快速新增文件"
+                          aria-label={tr(
+                            `在 ${folder.folderName} 中新增文件`,
+                            `New file in ${folder.folderName}`
+                          )}
+                          title={tr('在此文件夹中快速新增文件', 'New File in Folder')}
                           className="opacity-60 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 p-0.5 rounded text-ink-muted hover:text-ink hover:bg-hover cursor-pointer shrink-0 transition-opacity"
                         >
                           <StyleIcon name="file-plus" className="w-4 h-4 shrink-0" />
@@ -1194,120 +1643,28 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                       </div>
                     </div>
 
-                    {creatingInFolder?.folderId === folder.id && (
-                      <div
-                        className="pl-3 pr-2 py-1 space-y-1.5"
-                        onBlur={(e) => {
-                          if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-                            if (newFileNameDraft.trim()) {
-                              void submitCreateInFolder();
-                            } else {
-                              setCreatingInFolder(null);
-                              setNewFileNameDraft('');
-                            }
+                    {creatingInFolder?.folderId === folder.id &&
+                      !creatingInFolder.relativeSubDir && (
+                        <InlineWorkspaceCreator
+                          mode={creatingInFolder.mode}
+                          selectedType={newFileType}
+                          draft={newFileNameDraft}
+                          existingSiblingNames={collectSiblingNamesInTree(
+                            folder.entries
+                          )}
+                          canCreateDir={Boolean(onCreateSubfolderInFolder)}
+                          indentPx={12}
+                          onDraftChange={setNewFileNameDraft}
+                          onSelectType={setNewFileType}
+                          onModeChange={(nextMode) =>
+                            setCreatingInFolder((prev) =>
+                              prev ? { ...prev, mode: nextMode } : prev
+                            )
                           }
-                        }}
-                      >
-                        {creatingInFolder.label && (
-                          <div className="text-[10px] text-ink-muted truncate px-1">
-                            位置：{creatingInFolder.label}
-                          </div>
-                        )}
-                        {creatingInFolder.mode === 'dir' ? (
-                          <input
-                            ref={newFileInputRef}
-                            type="text"
-                            value={newFileNameDraft}
-                            onChange={(e) => setNewFileNameDraft(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                                e.preventDefault();
-                                void submitCreateInFolder();
-                              } else if (e.key === 'Escape') {
-                                e.preventDefault();
-                                setCreatingInFolder(null);
-                                setNewFileNameDraft('');
-                              }
-                            }}
-                            placeholder="输入子文件夹名，回车创建..."
-                            className="w-full px-2 py-1 rounded-md border border-accent/50 bg-canvas text-xs text-ink placeholder:text-ink-muted/60 focus:outline-none"
-                          />
-                        ) : (
-                          (() => {
-                            const typeOpt = getCreatableFileTypeOption(newFileType);
-                            return (
-                              <div className="rounded-lg border border-accent/45 bg-canvas p-1.5 space-y-1.5">
-                                <div className="flex items-center gap-1.5 min-w-0">
-                                  <FileTypeIcon
-                                    kind={typeOpt.docKind}
-                                    fileName={typeOpt.sampleFileName}
-                                    className="w-3.5 h-3.5 shrink-0"
-                                  />
-                                  <input
-                                    ref={newFileInputRef}
-                                    type="text"
-                                    value={newFileNameDraft}
-                                    onChange={(e) => setNewFileNameDraft(e.target.value)}
-                                    onKeyDown={(e) => {
-                                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                                        e.preventDefault();
-                                        void submitCreateInFolder();
-                                      } else if (e.key === 'Escape') {
-                                        e.preventDefault();
-                                        setCreatingInFolder(null);
-                                        setNewFileNameDraft('');
-                                      }
-                                    }}
-                                    placeholder={`输入文件名（默认 ${typeOpt.ext}）`}
-                                    aria-label="新文件名"
-                                    className="min-w-0 flex-1 bg-transparent text-xs text-ink placeholder:text-ink-muted/60 focus:outline-none"
-                                  />
-                                </div>
-                                <div className="pt-1 border-t border-hairline/70 space-y-1.5">
-                                  <select
-                                    aria-label="选择新建文件类型"
-                                    value={newFileType}
-                                    onChange={(e) => {
-                                      setNewFileType(e.target.value as CreatableFileTypeId);
-                                      requestAnimationFrame(() =>
-                                        newFileInputRef.current?.focus()
-                                      );
-                                    }}
-                                    className="h-6 w-full px-1.5 rounded border border-hairline bg-surface text-[11px] text-ink focus:outline-none focus:border-accent cursor-pointer"
-                                  >
-                                    {CREATABLE_FILE_TYPES.map((opt) => (
-                                      <option key={opt.id} value={opt.id}>
-                                        {opt.label} ({opt.ext})
-                                      </option>
-                                    ))}
-                                  </select>
-                                  <div className="flex items-center justify-end gap-1">
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setCreatingInFolder(null);
-                                        setNewFileNameDraft('');
-                                      }}
-                                      className="h-6 px-2 rounded text-[11px] text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
-                                    >
-                                      取消
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={!newFileNameDraft.trim()}
-                                      onClick={() => void submitCreateInFolder()}
-                                      className="h-6 px-2.5 rounded bg-accent text-white text-[11px] font-medium hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer"
-                                    >
-                                      创建
-                                    </button>
-                                  </div>
-                                </div>
-                              </div>
-                            );
-                          })()
-                        )}
-                      </div>
-                    )}
+                          onSubmit={(preview) => void submitCreateInFolder(preview)}
+                          onCancel={cancelCreateInFolder}
+                        />
+                      )}
 
                     {shouldMountTree && (
                       <div
@@ -1329,13 +1686,14 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                           {visibleEntries.length === 0 ? (
                             <p className="pl-7 pr-2 py-1 text-[11px] text-ink-muted">
                               {isQuickFiltering || isTypeRestricted
-                                ? '无匹配文件'
-                                : '暂无支持文档'}
+                                ? tr('无匹配文件', 'No matching files')
+                                : tr('暂无支持文档', 'No supported files')}
                             </p>
                           ) : (
                             <WorkspaceTreeList
                               folderId={folder.id}
                               folderPersistKey={persistKey}
+                              rootAllEntries={folder.entries}
                               entries={visibleEntries}
                               normActiveFilePath={normActiveFilePath}
                               persistedExpandedSubDirs={treeExpansion.expandedSubDirs}
@@ -1353,6 +1711,33 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                               canDragMove={Boolean(
                                 isNativeDesktop && onMoveWorkspaceFile
                               )}
+                              canCreateDir={Boolean(onCreateSubfolderInFolder)}
+                              activeCreation={
+                                creatingInFolder?.folderId === folder.id
+                                  ? creatingInFolder
+                                  : null
+                              }
+                              newFileNameDraft={newFileNameDraft}
+                              newFileType={newFileType}
+                              onNewFileNameDraftChange={setNewFileNameDraft}
+                              onSelectNewFileType={setNewFileType}
+                              onChangeCreationMode={(nextMode) =>
+                                setCreatingInFolder((prev) =>
+                                  prev ? { ...prev, mode: nextMode } : prev
+                                )
+                              }
+                              onBeginCreateInSubDir={(subEntry) =>
+                                beginCreateInFolder(
+                                  folder.id,
+                                  'file',
+                                  subEntry.fullPath || subEntry.relativePath,
+                                  subEntry.relativePath
+                                )
+                              }
+                              onSubmitCreation={(preview) =>
+                                void submitCreateInFolder(preview)
+                              }
+                              onCancelCreation={cancelCreateInFolder}
                               onRenameDraftChange={setRenameDraft}
                               onCommitRename={commitSidebarRename}
                               onCancelRename={handleCancelRename}
@@ -1382,9 +1767,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               >
                 <span className="inline-flex items-center gap-1 font-medium">
                   <StyleIcon name="tag" active={tagsExpanded} className="w-3.5 h-3.5 shrink-0" />
-                  <span className="tabular-nums">标签 ({tagCounts.length})</span>
+                  <span className="tabular-nums">
+                    {tr(`标签 (${tagCounts.length})`, `Tags (${tagCounts.length})`)}
+                  </span>
                 </span>
-                <span className="text-[10px]">{tagsExpanded ? '收起' : '展开'}</span>
+                <span className="text-[10px]">
+                  {tagsExpanded ? tr('收起', 'Hide') : tr('展开', 'Show')}
+                </span>
               </button>
               {tagsExpanded && (
                 <div className="flex flex-wrap gap-1 px-2 pb-1">
@@ -1394,7 +1783,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                       type="button"
                       onClick={() => onSearchTag(`#${tag}`)}
                       className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-subtle/80 hover:bg-hover text-[11px] text-ink-secondary hover:text-ink transition-colors cursor-pointer"
-                      title={`搜索标签 #${tag}`}
+                      title={tr(`搜索标签 #${tag}`, `Search tag #${tag}`)}
                     >
                       <span>#{tag}</span>
                       <span className="text-[10px] text-ink-muted tabular-nums">
@@ -1426,7 +1815,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 active={recentExpanded}
                 className="w-4 h-4 shrink-0"
               />
-              <span className="truncate">最近使用</span>
+              <span className="truncate">{tr('最近使用', 'Recent')}</span>
               {recentFiles.length > 0 && (
                 <span className="text-[11px] font-normal text-ink-muted tabular-nums ml-0.5">
                   {recentFiles.length}
@@ -1441,11 +1830,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   e.stopPropagation();
                   onClearRecentFiles();
                 }}
-                title="清空最近记录"
-                aria-label="清空最近使用的文档记录"
+                title={tr('清空最近记录', 'Clear recent files')}
+                aria-label={tr('清空最近使用的文档记录', 'Clear recent files history')}
                 className="opacity-0 group-hover:opacity-100 focus:opacity-100 px-1.5 py-0.5 rounded text-[10px] text-ink-muted hover:text-ink hover:bg-hover cursor-pointer shrink-0 transition-opacity whitespace-nowrap"
               >
-                清空
+                {tr('清空', 'Clear')}
               </button>
             )}
           </div>
@@ -1466,7 +1855,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             >
               {recentFiles.length === 0 ? (
                 <p className="pl-6 pr-2 py-1.5 text-[11px] text-ink-muted">
-                  暂无最近打开的文档
+                  {tr('暂无最近打开的文档', 'No recent documents')}
                 </p>
               ) : (
                 <ul className="mt-0.5 max-h-48 overflow-y-auto space-y-0.5 pb-0.5">
@@ -1478,6 +1867,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                     const isRenamingThis =
                       renamingTarget?.kind === 'recent' &&
                       renamingTarget.key === normEntry;
+                    const recentTitle = entry.title || tr('无标题', 'Untitled');
                     return (
                       <li key={entry.filePath}>
                         {isRenamingThis ? (
@@ -1509,6 +1899,15 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                         ) : (
                           <button
                             type="button"
+                            draggable
+                            onDragStart={(e) =>
+                              startSidebarOpenDrag(e, {
+                                kind: 'recent-file',
+                                filePath: entry.filePath,
+                                title: recentTitle,
+                              })
+                            }
+                            onDragEnd={() => setActiveSidebarDragPayload(null)}
                             onClick={() => onOpenRecentFile(entry)}
                             onContextMenu={(e) => {
                               e.preventDefault();
@@ -1522,7 +1921,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                                 ...pos,
                               });
                             }}
-                            title={entry.filePath}
+                            title={tr(
+                              `${entry.filePath}（可拖入编辑区或右侧分栏打开）`,
+                              `${entry.filePath} (Drag into editor or split pane to open)`
+                            )}
                             className={`w-full pl-5 pr-2 py-1 rounded-md text-left text-xs flex items-center gap-1.5 cursor-pointer transition-colors duration-100 ${
                               isCurrent
                                 ? 'bg-subtle text-ink font-medium'
@@ -1533,9 +1935,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                               fileName={entry.filePath}
                               className="w-3.5 h-3.5 shrink-0"
                             />
-                            <span className="truncate">
-                              {entry.title || '无标题'}
-                            </span>
+                            <span className="truncate">{recentTitle}</span>
                           </button>
                         )}
                       </li>
@@ -1567,8 +1967,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             (fileContext.kind === 'workspace'
               ? stripDocExtension(fileContext.entry.name)
               : fileContext.kind === 'recent'
-                ? fileContext.entry.title || '无标题'
-                : '无标题');
+                ? fileContext.entry.title || tr('无标题', 'Untitled')
+                : tr('无标题', 'Untitled'));
 
           return (
             <DocContextMenu
@@ -1696,10 +2096,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             <div
               ref={folderMenuRef}
               role="menu"
-              aria-label="项目文件夹菜单"
+              aria-label={tr('项目文件夹菜单', 'Project Folder Menu')}
               onContextMenu={(e) => e.preventDefault()}
               style={{ left: folderContext.x, top: folderContext.y }}
-              className="fixed z-50 w-48 rounded-xl border border-hairline bg-surface p-1 shadow-lg text-xs text-ink select-none"
+              className="fixed z-50 min-w-[188px] w-max max-w-[240px] rounded-xl border border-hairline bg-surface p-1 shadow-lg text-xs text-ink select-none"
             >
               <button
                 type="button"
@@ -1710,37 +2110,36 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   beginCreateInFolder(
                     folder.id,
                     'file',
-                    subDirEntry?.fullPath,
-                    subDirEntry ? subDirEntry.relativePath : undefined
+                    subDirEntry?.fullPath || subDirEntry?.relativePath,
+                    subDirEntry?.relativePath
                   );
                 }}
-                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
               >
                 <StyleIcon name="file-plus" className="w-3.5 h-3.5 shrink-0" />
-                <span>新建文件...</span>
+                <span>{tr('新建文件...', 'New File...')}</span>
               </button>
 
-              {onCreateSubfolderInFolder &&
-                (isNativeDesktop || !folderContext.subDirEntry) && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      const { folder, subDirEntry } = folderContext;
-                      setFolderContext(null);
-                      beginCreateInFolder(
-                        folder.id,
-                        'dir',
-                        subDirEntry?.fullPath,
-                        subDirEntry ? subDirEntry.relativePath : undefined
-                      );
-                    }}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
-                  >
-                    <StyleIcon name="folder-plus" className="w-3.5 h-3.5 shrink-0" />
-                    <span>新建子文件夹...</span>
-                  </button>
-                )}
+              {onCreateSubfolderInFolder && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const { folder, subDirEntry } = folderContext;
+                    setFolderContext(null);
+                    beginCreateInFolder(
+                      folder.id,
+                      'dir',
+                      subDirEntry?.fullPath || subDirEntry?.relativePath,
+                      subDirEntry?.relativePath
+                    );
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <StyleIcon name="folder-plus" className="w-3.5 h-3.5 shrink-0" />
+                  <span>{tr('新建子文件夹...', 'New Subfolder...')}</span>
+                </button>
+              )}
 
               <div className="my-1 h-px bg-hairline" aria-hidden="true" />
 
@@ -1751,10 +2150,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   setFolderContext(null);
                   onRevealDoc(targetDirPath);
                 }}
-                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
               >
                 <StyleIcon name="folder-open" className="w-3.5 h-3.5 shrink-0" />
-                <span>打开文件位置</span>
+                <span>{tr('打开文件位置', 'Reveal in Explorer')}</span>
               </button>
 
               <button
@@ -1764,10 +2163,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   setFolderContext(null);
                   onCopyDocPath(targetDirPath);
                 }}
-                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
               >
-                <Copy className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                <span>复制目录路径</span>
+                <Copy className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+                <span>{tr('复制目录路径', 'Copy Folder Path')}</span>
               </button>
 
               {!folderContext.subDirEntry && onRefreshWorkspaceFolder && (
@@ -1779,13 +2178,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                     setFolderContext(null);
                     void onRefreshWorkspaceFolder(fid);
                   }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <RefreshCw
-                    className="w-3.5 h-3.5 text-ink-muted"
+                    className="w-3.5 h-3.5 text-ink-muted shrink-0"
                     aria-hidden="true"
                   />
-                  <span>刷新目录</span>
+                  <span>{tr('刷新目录', 'Refresh Folder')}</span>
                 </button>
               )}
 
@@ -1798,10 +2197,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                     setFolderContext(null);
                     setProjectSettingsFolderId(fid);
                   }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer"
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <StyleIcon name="settings" className="w-3.5 h-3.5 shrink-0" />
-                  <span>项目设置...</span>
+                  <span>{tr('项目设置...', 'Project Settings...')}</span>
                 </button>
               )}
 
@@ -1833,10 +2232,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                         );
                       }
                     }}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-rose-600 dark:text-rose-400 hover:bg-subtle transition-colors cursor-pointer"
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-rose-600 dark:text-rose-400 hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <StyleIcon name="trash" className="w-3.5 h-3.5 shrink-0" />
-                    <span>移至回收站</span>
+                    <span>{tr('移至回收站', 'Move to Trash')}</span>
                   </button>
                 )
               ) : (
@@ -1848,10 +2247,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                     setFolderContext(null);
                     onRequestRemoveWorkspaceFolder(fid);
                   }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-rose-600 dark:text-rose-400 hover:bg-subtle transition-colors cursor-pointer"
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-rose-600 dark:text-rose-400 hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <StyleIcon name="trash" className="w-3.5 h-3.5 shrink-0" />
-                  <span>移除文件夹</span>
+                  <span>{tr('移除文件夹', 'Remove from List')}</span>
                 </button>
               )}
             </div>

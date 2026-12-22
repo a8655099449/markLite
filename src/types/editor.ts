@@ -84,7 +84,10 @@ export type DiskSearchScope = 'all-drives' | 'user-home' | 'custom';
 
 export type ImagePathStyle = 'absolute' | 'relative';
 
+export type AppLanguage = 'zh-CN' | 'en-US';
+
 export interface EditorSettings {
+  language?: AppLanguage;
   proseFont: ProseFontMode;
   canvasWidth: CanvasWidthMode;
   showWordCount: boolean;

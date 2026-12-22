@@ -1090,7 +1090,7 @@
   background: transparent;
 }
 
-/* Subtle minimalist scrollbars */
+/* Hover-only minimalist scrollbars (transparent at rest, visible on container hover) */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -1098,9 +1098,49 @@
 ::-webkit-scrollbar-track {
   background: transparent;
 }
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
 ::-webkit-scrollbar-thumb {
-  background: var(--border-strong);
+  background-color: transparent;
   border-radius: 9999px;
+}
+[data-sb-visible="1"]::-webkit-scrollbar-thumb,
+.overflow-auto:hover::-webkit-scrollbar-thumb,
+.overflow-y-auto:hover::-webkit-scrollbar-thumb,
+.overflow-x-auto:hover::-webkit-scrollbar-thumb,
+.overflow-scroll:hover::-webkit-scrollbar-thumb,
+.overflow-y-scroll:hover::-webkit-scrollbar-thumb,
+.overflow-x-scroll:hover::-webkit-scrollbar-thumb,
+textarea:hover::-webkit-scrollbar-thumb,
+pre:hover::-webkit-scrollbar-thumb,
+select:hover::-webkit-scrollbar-thumb,
+[data-hover-scrollbar]:hover::-webkit-scrollbar-thumb {
+  background-color: var(--border-strong);
+}
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--text-muted);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .overflow-auto,
+  .overflow-y-auto,
+  .overflow-x-auto,
+  textarea,
+  pre,
+  [data-hover-scrollbar] {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+  .overflow-auto:hover,
+  .overflow-y-auto:hover,
+  .overflow-x-auto:hover,
+  textarea:hover,
+  pre:hover,
+  [data-hover-scrollbar]:hover {
+    scrollbar-color: var(--border-strong) transparent;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

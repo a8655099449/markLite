@@ -28,6 +28,9 @@ const OPEN_FILES_EVENT: &str = "marklite-open-files";
 const IMAGE_VIEWER_OPEN_EVENT: &str = "marklite-image-viewer-open";
 const IMAGE_VIEWER_RESET_EVENT: &str = "marklite-image-viewer-reset";
 const WARM_IMAGE_VIEWER_LABEL: &str = "img-viewer-1";
+const WARM_QUICK_LAUNCHER_LABEL: &str = "quick-launcher";
+const QUICK_LAUNCHER_SHOW_EVENT: &str = "marklite-quick-launcher-show";
+const QUICK_APPEND_TODO_EVENT: &str = "marklite-quick-append-todo";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -232,9 +235,14 @@ fn ensure_main_window(app: &tauri::AppHandle) -> (Option<tauri::WebviewWindow>, 
                     if let Some(w) = app_handle.get_webview_window("main") {
                         let _ = w.hide();
                     }
-                } else if let Some(warm) = app_handle.get_webview_window(WARM_IMAGE_VIEWER_LABEL) {
-                    if !warm.is_visible().unwrap_or(false) {
-                        let _ = warm.destroy();
+                } else {
+                    if let Some(warm) = app_handle.get_webview_window(WARM_IMAGE_VIEWER_LABEL) {
+                        if !warm.is_visible().unwrap_or(false) {
+                            let _ = warm.destroy();
+                        }
+                    }
+                    if let Some(ql) = app_handle.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
+                        let _ = ql.destroy();
                     }
                 }
             }
@@ -441,6 +449,645 @@ async fn open_in_main_editor(app: tauri::AppHandle, file_path: String) -> Result
         let _ = app.emit(OPEN_FILES_EVENT, vec![payload]);
     }
     Ok(())
+}
+
+// ============================================================================
+// Super Launcher Warm Window + Installed Apps + Port Manager + LAN IP Info
+// ============================================================================
+
+fn ensure_or_toggle_quick_launcher_window(app: &tauri::AppHandle, force_show: bool) {
+    if let Some(win) = app.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
+        let currently_visible = win.is_visible().unwrap_or(false);
+        if currently_visible && !force_show {
+            let _ = win.hide();
+            return;
+        }
+        let _ = win.center();
+        let _ = win.emit(QUICK_LAUNCHER_SHOW_EVENT, ());
+        let _ = win.show();
+        if let Ok(true) = win.is_minimized() {
+            let _ = win.unminimize();
+        }
+        let _ = win.set_focus();
+        return;
+    }
+
+    if let Ok(win) = tauri::WebviewWindowBuilder::new(
+        app,
+        WARM_QUICK_LAUNCHER_LABEL,
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .initialization_script("window.__MARKLITE_WINDOW_MODE__ = 'quick-launcher';")
+    .title("MarkLite 超级面板")
+    .inner_size(680.0, 510.0)
+    .min_inner_size(520.0, 360.0)
+    .resizable(false)
+    .decorations(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .center()
+    .build()
+    {
+        let app_handle = app.clone();
+        win.on_window_event(move |event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                let life = app_handle.state::<AppLifecycleState>();
+                if !life.is_quitting.load(Ordering::Relaxed) {
+                    api.prevent_close();
+                    if let Some(w) = app_handle.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
+                        let _ = w.hide();
+                    }
+                }
+            }
+            tauri::WindowEvent::Focused(false) => {
+                if let Some(w) = app_handle.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
+                    let _ = w.hide();
+                }
+            }
+            _ => {}
+        });
+    }
+}
+
+#[tauri::command]
+fn toggle_quick_launcher(app: tauri::AppHandle) {
+    ensure_or_toggle_quick_launcher_window(&app, false);
+}
+
+#[tauri::command]
+fn hide_quick_launcher(app: tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
+        let _ = win.hide();
+    }
+}
+
+#[tauri::command]
+async fn quick_launcher_open_file(app: tauri::AppHandle, file_path: String) -> Result<(), String> {
+    if let Some(ql) = app.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
+        let _ = ql.hide();
+    }
+    let target = PathBuf::from(file_path.trim());
+    if !target.exists() {
+        return Err("目标文件或路径不存在".to_string());
+    }
+    if is_supported_image_path(&target) {
+        let canonical = fs::canonicalize(&target).unwrap_or(target);
+        open_standalone_image_window(&app, &clean_display_path(&canonical));
+        return Ok(());
+    }
+    if is_supported_markdown_path(&target) {
+        return open_in_main_editor(app, file_path).await;
+    }
+    // Fallback to OS default launcher for external file types (.pptx, .mp4, .psd, folders, etc.)
+    launch_path_with_os(&target)
+}
+
+#[tauri::command]
+fn quick_launcher_append_todo(app: tauri::AppHandle, task_text: String) -> Result<(), String> {
+    let trimmed = task_text.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("待办内容不能为空".to_string());
+    }
+    if let Some(ql) = app.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
+        let _ = ql.hide();
+    }
+    let _ = ensure_main_window(&app);
+    let _ = app.emit(QUICK_APPEND_TODO_EVENT, trimmed);
+    Ok(())
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InstalledAppEntry {
+    name: String,
+    path: String,
+    source: String,
+}
+
+fn collect_installed_apps_in_dir(
+    dir: &Path,
+    depth: usize,
+    max_depth: usize,
+    source_label: &str,
+    seen: &mut HashMap<String, InstalledAppEntry>,
+) {
+    if depth > max_depth || seen.len() >= 450 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let file_name = entry.file_name().to_string_lossy().into_owned();
+        if file_name.starts_with('.') {
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        if path.is_dir() && file_name.to_ascii_lowercase().ends_with(".app") {
+            let stem = file_name.trim_end_matches(".app").trim_end_matches(".APP").trim();
+            if !stem.is_empty() {
+                let key = stem.to_lowercase();
+                seen.entry(key).or_insert_with(|| InstalledAppEntry {
+                    name: stem.to_string(),
+                    path: clean_display_path(&path),
+                    source: source_label.to_string(),
+                });
+            }
+            continue;
+        }
+
+        if path.is_dir() {
+            collect_installed_apps_in_dir(&path, depth + 1, max_depth, source_label, seen);
+            continue;
+        }
+
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+
+        #[cfg(windows)]
+        if ext == "lnk" || ext == "exe" {
+            let lower_name = file_name.to_lowercase();
+            if lower_name.contains("uninstall")
+                || lower_name.contains("卸载")
+                || lower_name.contains("readme")
+                || lower_name.contains("help")
+            {
+                continue;
+            }
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .trim();
+            if !stem.is_empty() {
+                let key = stem.to_lowercase();
+                seen.entry(key).or_insert_with(|| InstalledAppEntry {
+                    name: stem.to_string(),
+                    path: clean_display_path(&path),
+                    source: source_label.to_string(),
+                });
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        if ext == "desktop" {
+            if let Ok(content) = fs::read_to_string(&path) {
+                if content.contains("NoDisplay=true") || content.contains("Hidden=true") {
+                    continue;
+                }
+                let mut display_name = None;
+                for line in content.lines() {
+                    if display_name.is_none() && line.starts_with("Name=") {
+                        display_name = Some(line.trim_start_matches("Name=").trim().to_string());
+                        break;
+                    }
+                }
+                if let Some(name) = display_name {
+                    if !name.is_empty() {
+                        let key = name.to_lowercase();
+                        seen.entry(key).or_insert_with(|| InstalledAppEntry {
+                            name,
+                            path: clean_display_path(&path),
+                            source: source_label.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[tauri::command]
+fn list_installed_apps() -> Vec<InstalledAppEntry> {
+    let mut seen: HashMap<String, InstalledAppEntry> = HashMap::new();
+
+    #[cfg(windows)]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let user_start = Path::new(&appdata).join(r"Microsoft\Windows\Start Menu\Programs");
+            collect_installed_apps_in_dir(&user_start, 0, 3, "开始菜单", &mut seen);
+        }
+        if let Ok(progdata) = std::env::var("ProgramData") {
+            let common_start = Path::new(&progdata).join(r"Microsoft\Windows\Start Menu\Programs");
+            collect_installed_apps_in_dir(&common_start, 0, 3, "系统应用", &mut seen);
+        }
+        if let Ok(userprofile) = std::env::var("USERPROFILE") {
+            let desktop = Path::new(&userprofile).join("Desktop");
+            collect_installed_apps_in_dir(&desktop, 0, 1, "桌面快捷方式", &mut seen);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        collect_installed_apps_in_dir(Path::new("/Applications"), 0, 2, "Applications", &mut seen);
+        collect_installed_apps_in_dir(
+            Path::new("/System/Applications"),
+            0,
+            2,
+            "System",
+            &mut seen,
+        );
+        if let Ok(home) = std::env::var("HOME") {
+            let user_apps = Path::new(&home).join("Applications");
+            collect_installed_apps_in_dir(&user_apps, 0, 2, "~/Applications", &mut seen);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        collect_installed_apps_in_dir(
+            Path::new("/usr/share/applications"),
+            0,
+            1,
+            "Applications",
+            &mut seen,
+        );
+        if let Ok(home) = std::env::var("HOME") {
+            let local_apps = Path::new(&home).join(".local/share/applications");
+            collect_installed_apps_in_dir(&local_apps, 0, 1, "User Apps", &mut seen);
+        }
+    }
+
+    let mut out: Vec<InstalledAppEntry> = seen.into_values().collect();
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
+fn launch_path_with_os(target: &Path) -> Result<(), String> {
+    if !target.exists() {
+        return Err("应用或文件路径不存在".to_string());
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("explorer");
+        cmd.arg(target.as_os_str());
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.spawn().map_err(|e| format!("启动失败: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(target.as_os_str())
+            .spawn()
+            .map_err(|e| format!("启动失败: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let is_desktop = target
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.eq_ignore_ascii_case("desktop"))
+            .unwrap_or(false);
+        if is_desktop {
+            if let Some(file_name) = target.file_name().and_then(|s| s.to_str()) {
+                if Command::new("gtk-launch").arg(file_name).spawn().is_ok() {
+                    return Ok(());
+                }
+            }
+        }
+        Command::new("xdg-open")
+            .arg(target.as_os_str())
+            .spawn()
+            .map_err(|e| format!("启动失败: {e}"))?;
+        return Ok(());
+    }
+    #[allow(unreachable_code)]
+    Err("当前系统暂不支持直接启动".to_string())
+}
+
+#[tauri::command]
+fn launch_installed_app(app: tauri::AppHandle, app_path: String) -> Result<bool, String> {
+    let target = PathBuf::from(app_path.trim());
+    launch_path_with_os(&target)?;
+    if let Some(ql) = app.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
+        let _ = ql.hide();
+    }
+    Ok(true)
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ListeningPortEntry {
+    port: u16,
+    protocol: String,
+    local_address: String,
+    pid: u32,
+    process_name: String,
+}
+
+fn parse_host_port_pair(addr: &str) -> Option<(String, u16)> {
+    let trimmed = addr.trim();
+    let colon_idx = trimmed.rfind(':')?;
+    let port_str = &trimmed[colon_idx + 1..];
+    let port = port_str.parse::<u16>().ok()?;
+    let host = &trimmed[..colon_idx];
+    Some((host.to_string(), port))
+}
+
+#[tauri::command]
+fn query_listening_ports(port_filter: Option<u16>) -> Vec<ListeningPortEntry> {
+    let mut results: Vec<ListeningPortEntry> = Vec::new();
+    let mut seen_key: HashMap<(u16, u32), usize> = HashMap::new();
+
+    #[cfg(windows)]
+    {
+        let mut pid_names: HashMap<u32, String> = HashMap::new();
+        let mut tl_cmd = Command::new("tasklist");
+        tl_cmd.args(["/FO", "CSV", "/NH"]).creation_flags(CREATE_NO_WINDOW);
+        if let Ok(out) = tl_cmd.output() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                let cols: Vec<&str> = line.split("\",\"").collect();
+                if cols.len() >= 2 {
+                    let name = cols[0].trim_matches('"').trim().to_string();
+                    let pid_s = cols[1].trim_matches('"').trim();
+                    if let Ok(pid) = pid_s.parse::<u32>() {
+                        pid_names.insert(pid, name);
+                    }
+                }
+            }
+        }
+
+        let mut ns_cmd = Command::new("netstat");
+        ns_cmd.args(["-ano", "-p", "tcp"]).creation_flags(CREATE_NO_WINDOW);
+        if let Ok(out) = ns_cmd.output() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                if parts.len() >= 5 && parts[0].eq_ignore_ascii_case("TCP") {
+                    if !parts[3].eq_ignore_ascii_case("LISTENING") {
+                        continue;
+                    }
+                    let Some((host, port)) = parse_host_port_pair(parts[1]) else {
+                        continue;
+                    };
+                    if let Some(target_p) = port_filter {
+                        if port != target_p {
+                            continue;
+                        }
+                    }
+                    let pid = parts[4].parse::<u32>().unwrap_or(0);
+                    if seen_key.contains_key(&(port, pid)) {
+                        continue;
+                    }
+                    let proc_name = pid_names
+                        .get(&pid)
+                        .cloned()
+                        .unwrap_or_else(|| format!("PID {pid}"));
+                    seen_key.insert((port, pid), results.len());
+                    results.push(ListeningPortEntry {
+                        port,
+                        protocol: "TCP".to_string(),
+                        local_address: format!("{host}:{port}"),
+                        pid,
+                        process_name: proc_name,
+                    });
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = Command::new("lsof")
+            .args(["-iTCP", "-sTCP:LISTEN", "-P", "-n"])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines().skip(1) {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                if parts.len() < 9 {
+                    continue;
+                }
+                let proc_name = parts[0].to_string();
+                let pid = parts[1].parse::<u32>().unwrap_or(0);
+                // Address token is right before "(LISTEN)" or at parts.len() - 2
+                let addr_token = parts
+                    .iter()
+                    .rev()
+                    .find(|tok| tok.contains(':') && !tok.starts_with("0x"))
+                    .copied()
+                    .unwrap_or("");
+                let Some((host, port)) = parse_host_port_pair(addr_token) else {
+                    continue;
+                };
+                if let Some(target_p) = port_filter {
+                    if port != target_p {
+                        continue;
+                    }
+                }
+                if seen_key.contains_key(&(port, pid)) {
+                    continue;
+                }
+                seen_key.insert((port, pid), results.len());
+                results.push(ListeningPortEntry {
+                    port,
+                    protocol: "TCP".to_string(),
+                    local_address: format!("{host}:{port}"),
+                    pid,
+                    process_name: proc_name,
+                });
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(out) = Command::new("ss").args(["-tlnp"]).output() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines().skip(1) {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                if parts.len() < 4 {
+                    continue;
+                }
+                let Some((host, port)) = parse_host_port_pair(parts[3]) else {
+                    continue;
+                };
+                if let Some(target_p) = port_filter {
+                    if port != target_p {
+                        continue;
+                    }
+                }
+                let mut pid: u32 = 0;
+                let mut proc_name = String::from("process");
+                if parts.len() >= 6 {
+                    let proc_col = parts[5..].join(" ");
+                    if let Some(q1) = proc_col.find("((\"") {
+                        let rest = &proc_col[q1 + 3..];
+                        if let Some(q2) = rest.find('"') {
+                            proc_name = rest[..q2].to_string();
+                        }
+                    }
+                    if let Some(p_idx) = proc_col.find("pid=") {
+                        let rest = &proc_col[p_idx + 4..];
+                        let digits: String =
+                            rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                        pid = digits.parse::<u32>().unwrap_or(0);
+                    }
+                }
+                if seen_key.contains_key(&(port, pid)) {
+                    continue;
+                }
+                seen_key.insert((port, pid), results.len());
+                results.push(ListeningPortEntry {
+                    port,
+                    protocol: "TCP".to_string(),
+                    local_address: format!("{host}:{port}"),
+                    pid,
+                    process_name: proc_name,
+                });
+            }
+        }
+    }
+
+    results.sort_by_key(|e| e.port);
+    results
+}
+
+#[tauri::command]
+fn kill_process_by_pid(pid: u32) -> Result<bool, String> {
+    if pid <= 4 {
+        return Err("禁止操作系统核心进程".to_string());
+    }
+    if pid == std::process::id() {
+        return Err("不能结束 MarkLite 自身进程".to_string());
+    }
+
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/PID", &pid.to_string(), "/F"])
+            .creation_flags(CREATE_NO_WINDOW);
+        let out = cmd.output().map_err(|e| format!("调用 taskkill 失败: {e}"))?;
+        if out.status.success() {
+            return Ok(true);
+        }
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+
+    #[cfg(not(windows))]
+    {
+        let out = Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .output()
+            .map_err(|e| format!("调用 kill 失败: {e}"))?;
+        if out.status.success() {
+            return Ok(true);
+        }
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SystemNetworkInfo {
+    hostname: String,
+    primary_ipv4: Option<String>,
+    addresses: Vec<String>,
+    os: String,
+    arch: String,
+}
+
+#[tauri::command]
+fn get_system_network_info() -> SystemNetworkInfo {
+    let hostname = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            Command::new("hostname")
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "localhost".to_string())
+        });
+
+    let primary_ipv4 = std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|sock| {
+            sock.connect("8.8.8.8:80")?;
+            sock.local_addr()
+        })
+        .ok()
+        .map(|addr| addr.ip().to_string())
+        .filter(|ip| ip != "0.0.0.0" && ip != "127.0.0.1");
+
+    let mut addresses: Vec<String> = Vec::new();
+    if let Some(ref primary) = primary_ipv4 {
+        addresses.push(primary.clone());
+    }
+
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("ipconfig");
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        if let Ok(out) = cmd.output() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                if (line.contains("IPv4") || line.contains("IP Address")) && line.contains(':') {
+                    if let Some(val) = line.split(':').nth(1) {
+                        let ip = val.split('(').next().unwrap_or("").trim().to_string();
+                        if !ip.is_empty() && ip != "127.0.0.1" && !addresses.contains(&ip) {
+                            addresses.push(ip);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = Command::new("ifconfig").output() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                let t = line.trim();
+                if t.starts_with("inet ") {
+                    if let Some(ip) = t.split_whitespace().nth(1) {
+                        if ip != "127.0.0.1" && !addresses.contains(&ip.to_string()) {
+                            addresses.push(ip.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(out) = Command::new("ip").args(["-o", "-4", "addr", "show"]).output() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                if let Some(inet_pos) = parts.iter().position(|&p| p == "inet") {
+                    if let Some(cidr) = parts.get(inet_pos + 1) {
+                        let ip = cidr.split('/').next().unwrap_or("").trim();
+                        if !ip.is_empty() && ip != "127.0.0.1" && !addresses.contains(&ip.to_string()) {
+                            addresses.push(ip.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if addresses.is_empty() {
+        addresses.push("127.0.0.1".to_string());
+    }
+
+    SystemNetworkInfo {
+        hostname,
+        primary_ipv4,
+        addresses,
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+    }
 }
 
 fn is_supported_markdown_path(path: &Path) -> bool {
@@ -5161,16 +5808,20 @@ fn main() {
             {
                 use tauri::menu::{Menu, MenuItem};
                 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-                if let (Ok(show_item), Ok(quit_item)) = (
+                if let (Ok(quick_item), Ok(show_item), Ok(quit_item)) = (
+                    MenuItem::with_id(app, "quick_launcher", "超级面板 (Ctrl+P)", true, None::<&str>),
                     MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>),
                     MenuItem::with_id(app, "quit", "退出 MarkLite", true, None::<&str>),
                 ) {
-                    if let Ok(menu) = Menu::with_items(app, &[&show_item, &quit_item]) {
+                    if let Ok(menu) = Menu::with_items(app, &[&quick_item, &show_item, &quit_item]) {
                         let mut builder = TrayIconBuilder::with_id("marklite-tray")
                             .tooltip("MarkLite")
                             .menu(&menu)
                             .show_menu_on_left_click(false)
                             .on_menu_event(|app_handle, event| match event.id().as_ref() {
+                                "quick_launcher" => {
+                                    ensure_or_toggle_quick_launcher_window(app_handle, true);
+                                }
                                 "show" => {
                                     let _ = ensure_main_window(app_handle);
                                 }
@@ -5285,6 +5936,15 @@ fn main() {
             git_quick_sync,
             webdav_put_binary,
             webdav_get_binary,
+            toggle_quick_launcher,
+            hide_quick_launcher,
+            quick_launcher_open_file,
+            quick_launcher_append_todo,
+            list_installed_apps,
+            launch_installed_app,
+            query_listening_ports,
+            kill_process_by_pid,
+            get_system_network_info,
         ])
         .build(tauri::generate_context!())
         .expect("error while building MarkLite Lite Engine")

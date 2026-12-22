@@ -34,6 +34,7 @@ import {
   buildInitialContentForFileType,
   getCreatableFileTypeOption,
   resolveNewWorkspaceFileTarget,
+  splitSafeRelativeCreationPath,
   type CreatableFileTypeId,
 } from './newFileTemplates';
 import {
@@ -2065,16 +2066,40 @@ export async function refreshWorkspaceFolder(params: {
   return null;
 }
 
+async function resolveBrowserSubDirHandle(
+  rootDir: BrowserDirectoryHandleLike & DirEntryHandleLike,
+  relDir: string,
+  createIfMissing: boolean
+): Promise<BrowserDirectoryHandleLike & DirEntryHandleLike> {
+  const segments = relDir
+    .replace(/\\/g, '/')
+    .split('/')
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && s !== '.' && s !== '..');
+  let cur = rootDir;
+  for (const seg of segments) {
+    if (typeof cur.getDirectoryHandle !== 'function') {
+      throw new Error('当前浏览器目录句柄不支持访问子目录');
+    }
+    cur = (await cur.getDirectoryHandle(seg, {
+      create: createIfMissing,
+    })) as BrowserDirectoryHandleLike & DirEntryHandleLike;
+  }
+  return cur;
+}
+
 export async function createWorkspaceMarkdownFile(params: {
   rootPath?: string;
   targetDir?: string;
   rootDirHandle?: unknown;
   fileName: string;
   fileType?: CreatableFileTypeId;
+  existingSiblingNames?: Iterable<string>;
 }): Promise<{ opened: OpenedLocalFile; entries: WorkspaceTreeEntry[] }> {
   const resolved = resolveNewWorkspaceFileTarget(
     params.fileName,
-    params.fileType || 'md'
+    params.fileType || 'md',
+    params.existingSiblingNames
   );
   const option = getCreatableFileTypeOption(resolved.typeId);
   const finalFile = resolved.fileName;
@@ -2090,8 +2115,23 @@ export async function createWorkspaceMarkdownFile(params: {
 
   const invoke = getTauriInvoke();
   if (invoke && (params.targetDir || params.rootPath)) {
+    let targetNativeDir = (params.targetDir || params.rootPath || '').trim();
+    if (resolved.subDir) {
+      const subSegs = resolved.subDir.split('/').filter(Boolean);
+      const sep = targetNativeDir.includes('\\') ? '\\' : '/';
+      for (const seg of subSegs) {
+        try {
+          targetNativeDir = await invoke<string>('create_local_directory', {
+            dirPath: targetNativeDir,
+            folderName: seg,
+          });
+        } catch {
+          targetNativeDir = `${targetNativeDir.replace(/[\\/]+$/, '')}${sep}${seg}`;
+        }
+      }
+    }
     const created = await invoke<TauriLocalFilePayload>('create_local_markdown_file', {
-      dirPath: params.targetDir || params.rootPath,
+      dirPath: targetNativeDir,
       fileName: finalFile,
       content: binaryBytes ? '' : initialContent,
       base64Data: binaryBytes ? uint8ArrayToBase64(binaryBytes) : null,
@@ -2123,8 +2163,19 @@ export async function createWorkspaceMarkdownFile(params: {
   }
 
   if (isVirtualWorkspaceRoot(params.rootDirHandle)) {
-    const cleanSubDir = (params.targetDir || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-    const relPath = cleanSubDir ? `${cleanSubDir}/${finalFile}` : finalFile;
+    const baseSubDir = (params.targetDir || '')
+      .replace(/\\/g, '/')
+      .replace(/^\/+|\/+$/g, '');
+    const combinedDir = [baseSubDir, resolved.subDir].filter(Boolean).join('/');
+    if (combinedDir) {
+      const parts = combinedDir.split('/');
+      let acc = '';
+      for (const p of parts) {
+        acc = acc ? `${acc}/${p}` : p;
+        params.rootDirHandle.virtualDirs.add(acc);
+      }
+    }
+    const relPath = combinedDir ? `${combinedDir}/${finalFile}` : finalFile;
     if (params.rootDirHandle.filesMap.has(relPath)) {
       throw new Error(`文件「${finalFile}」已存在`);
     }
@@ -2144,7 +2195,7 @@ export async function createWorkspaceMarkdownFile(params: {
         docKind: resolved.docKind,
         binaryBytes,
         browserRootHandle: params.rootDirHandle,
-        docRelDir: cleanSubDir,
+        docRelDir: combinedDir,
       },
       entries,
     };
@@ -2158,9 +2209,17 @@ export async function createWorkspaceMarkdownFile(params: {
     if (!granted) {
       throw new Error('未获得文件夹写入权限');
     }
+    const baseSubDir = (params.targetDir || '')
+      .replace(/\\/g, '/')
+      .replace(/^\/+|\/+$/g, '');
+    const combinedDir = [baseSubDir, resolved.subDir].filter(Boolean).join('/');
+    const targetDirHandle = combinedDir
+      ? await resolveBrowserSubDirHandle(rootDir, combinedDir, true)
+      : rootDir;
+
     let alreadyExists = false;
     try {
-      await rootDir.getFileHandle(finalFile, { create: false });
+      await targetDirHandle.getFileHandle(finalFile, { create: false });
       alreadyExists = true;
     } catch {
       alreadyExists = false;
@@ -2168,7 +2227,7 @@ export async function createWorkspaceMarkdownFile(params: {
     if (alreadyExists) {
       throw new Error(`文件「${finalFile}」已存在`);
     }
-    const handle = await rootDir.getFileHandle(finalFile, { create: true });
+    const handle = await targetDirHandle.getFileHandle(finalFile, { create: true });
     const writable = await handle.createWritable();
     if (binaryBytes) {
       await writable.write(
@@ -2179,16 +2238,17 @@ export async function createWorkspaceMarkdownFile(params: {
     }
     await writable.close();
     const entries = await scanBrowserDir(rootDir, rootDir, '', 0);
+    const relPath = combinedDir ? `${combinedDir}/${finalFile}` : finalFile;
     return {
       opened: {
-        path: finalFile,
+        path: relPath,
         name: stem,
         content: initialContent,
         docKind: resolved.docKind,
         binaryBytes,
         browserHandle: handle as unknown as FileSystemFileHandle,
         browserRootHandle: rootDir,
-        docRelDir: '',
+        docRelDir: combinedDir,
       },
       entries,
     };
@@ -2298,29 +2358,53 @@ export async function createWorkspaceSubfolder(
   targetParentDir: string | undefined,
   folderName: string
 ): Promise<{ path: string; entries: WorkspaceTreeEntry[] }> {
-  const cleanName = folderName.trim().replace(/[\\/:*?"<>|]/g, '-');
-  if (!cleanName) {
+  const split = splitSafeRelativeCreationPath(folderName);
+  const allSegs = [...split.dirSegments, split.leafRaw].filter(Boolean);
+  if (allSegs.length === 0) {
     throw new Error('请输入有效的文件夹名称');
   }
   const invoke = getTauriInvoke();
   const baseDir = targetParentDir || folder.rootPath;
   if (invoke && baseDir) {
-    const createdPath = await invoke<string>('create_local_directory', {
-      dirPath: baseDir,
-      folderName: cleanName,
-    });
+    let currentDir = baseDir.trim();
+    const sep = currentDir.includes('\\') ? '\\' : '/';
+    for (let idx = 0; idx < allSegs.length; idx++) {
+      const seg = allSegs[idx];
+      const isLast = idx === allSegs.length - 1;
+      try {
+        currentDir = await invoke<string>('create_local_directory', {
+          dirPath: currentDir,
+          folderName: seg,
+        });
+      } catch (err) {
+        if (isLast) throw err;
+        currentDir = `${currentDir.replace(/[\\/]+$/, '')}${sep}${seg}`;
+      }
+    }
     const refreshed = folder.rootPath
       ? await refreshWorkspaceFolder({ rootPath: folder.rootPath })
       : null;
-    return { path: createdPath, entries: refreshed?.entries || [] };
+    return { path: currentDir, entries: refreshed?.entries || [] };
   }
 
   if (isVirtualWorkspaceRoot(folder.dirHandle)) {
-    const parentRel = (targetParentDir || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-    const nextRel = parentRel ? `${parentRel}/${cleanName}` : cleanName;
-    folder.dirHandle.virtualDirs.add(nextRel);
+    const parentRel = (targetParentDir || '')
+      .replace(/\\/g, '/')
+      .replace(/^\/+|\/+$/g, '');
+    let acc = parentRel;
+    for (const seg of allSegs) {
+      acc = acc ? `${acc}/${seg}` : seg;
+    }
+    if (folder.dirHandle.virtualDirs.has(acc)) {
+      throw new Error(`目录「${allSegs[allSegs.length - 1]}」已存在`);
+    }
+    let prefix = parentRel;
+    for (const seg of allSegs) {
+      prefix = prefix ? `${prefix}/${seg}` : seg;
+      folder.dirHandle.virtualDirs.add(prefix);
+    }
     return {
-      path: nextRel,
+      path: acc,
       entries: buildVirtualWorkspaceTree(folder.dirHandle),
     };
   }
@@ -2331,9 +2415,13 @@ export async function createWorkspaceSubfolder(
   if (rootDir && typeof rootDir.getDirectoryHandle === 'function') {
     const granted = await ensureDirectoryWritePermission(rootDir);
     if (!granted) throw new Error('未获得文件夹写入权限');
-    await rootDir.getDirectoryHandle(cleanName, { create: true });
+    const parentRel = (targetParentDir || '')
+      .replace(/\\/g, '/')
+      .replace(/^\/+|\/+$/g, '');
+    const combinedRel = [parentRel, ...allSegs].filter(Boolean).join('/');
+    await resolveBrowserSubDirHandle(rootDir, combinedRel, true);
     const entries = await scanBrowserDir(rootDir, rootDir, '', 0);
-    return { path: cleanName, entries };
+    return { path: combinedRel, entries };
   }
 
   throw new Error('当前环境暂不支持新建子文件夹');
@@ -2805,3 +2893,154 @@ export async function openDiskFileByPathNative(
     encoding: 'UTF-8',
   };
 }
+
+// ============================================================================
+// Super Launcher Native Desktop Capabilities (Apps / Ports / IP / Warm Window)
+// ============================================================================
+
+export interface InstalledAppEntry {
+  name: string;
+  path: string;
+  source: string;
+}
+
+export interface ListeningPortEntry {
+  port: number;
+  protocol: string;
+  localAddress: string;
+  pid: number;
+  processName: string;
+}
+
+export interface SystemNetworkInfo {
+  hostname: string;
+  primaryIpv4: string | null;
+  addresses: string[];
+  os: string;
+  arch: string;
+}
+
+let cachedInstalledApps: InstalledAppEntry[] | null = null;
+
+export async function listInstalledAppsNative(forceRefresh = false): Promise<InstalledAppEntry[]> {
+  if (!forceRefresh && cachedInstalledApps !== null) {
+    return cachedInstalledApps;
+  }
+  const invoke = getTauriInvoke();
+  if (!invoke) return [];
+  try {
+    const apps = await invoke<InstalledAppEntry[]>('list_installed_apps');
+    cachedInstalledApps = Array.isArray(apps) ? apps : [];
+    return cachedInstalledApps;
+  } catch {
+    return [];
+  }
+}
+
+export async function launchInstalledAppNative(appPath: string): Promise<boolean> {
+  const invoke = getTauriInvoke();
+  if (!invoke || !appPath.trim()) return false;
+  try {
+    return Boolean(await invoke<boolean>('launch_installed_app', { appPath }));
+  } catch {
+    return false;
+  }
+}
+
+export async function queryListeningPortsNative(
+  portFilter?: number | null
+): Promise<ListeningPortEntry[]> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return [];
+  try {
+    const rows = await invoke<ListeningPortEntry[]>('query_listening_ports', {
+      portFilter: typeof portFilter === 'number' ? portFilter : null,
+    });
+    return Array.isArray(rows) ? rows : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function killProcessByPidNative(
+  pid: number
+): Promise<{ ok: boolean; error?: string }> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    return { ok: false, error: '当前处于网页预览模式，原生进程控制需在桌面客户端运行' };
+  }
+  try {
+    await invoke<boolean>('kill_process_by_pid', { pid });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function getSystemNetworkInfoNative(): Promise<SystemNetworkInfo | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  try {
+    return await invoke<SystemNetworkInfo>('get_system_network_info');
+  } catch {
+    return null;
+  }
+}
+
+export async function toggleQuickLauncherWindowNative(): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return;
+  try {
+    await invoke('toggle_quick_launcher');
+  } catch {
+    // ignore
+  }
+}
+
+export async function hideQuickLauncherWindowNative(): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return;
+  try {
+    await invoke('hide_quick_launcher');
+  } catch {
+    // ignore
+  }
+}
+
+export async function quickLauncherOpenFileNative(filePath: string): Promise<boolean> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return false;
+  try {
+    await invoke('quick_launcher_open_file', { filePath });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function quickLauncherAppendTodoNative(taskText: string): Promise<boolean> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return false;
+  try {
+    await invoke('quick_launcher_append_todo', { taskText });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function listenTauriEvent<T = unknown>(
+  eventName: string,
+  handler: (payload: T) => void
+): Promise<() => void> {
+  if (typeof window === 'undefined') return () => {};
+  const win = window as unknown as { __TAURI__?: TauriInvokeGlobal };
+  const listen = win.__TAURI__?.event?.listen;
+  if (!listen) return () => {};
+  try {
+    return await listen<T>(eventName, (ev) => handler(ev.payload));
+  } catch {
+    return () => {};
+  }
+}
+

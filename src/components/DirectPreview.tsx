@@ -28,6 +28,7 @@ import {
   Strikethrough,
 } from './ThemedIcons';
 import { ImageLightbox, type LightboxImageTarget } from './ImageLightbox';
+import { useI18n } from '../i18n';
 import type {
   CalloutVariant,
   CanvasWidthMode,
@@ -1589,6 +1590,7 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
     },
     ref
   ) => {
+    const { tr } = useI18n();
     const blocks = useMemo(() => parseMarkdownBlocks(markdown), [markdown]);
     const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
     const [editingLineIndex, setEditingLineIndex] = useState<number | null>(null);
@@ -2555,7 +2557,7 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
                     <textarea
                       ref={appendTextareaRef}
                       data-md-image-paste="true"
-                      aria-label="继续输入新段落"
+                      aria-label={tr('继续输入新段落', 'Append new paragraph')}
                       autoFocus
                       rows={Math.max(2, newParagraphDraft.split('\n').length)}
                       value={newParagraphDraft}
@@ -2568,7 +2570,10 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
                       onSelect={(e) => setSlashCursor(e.currentTarget.selectionStart)}
                       onPaste={(e) => void handleTextareaImagePaste(e, 'append')}
                       onBlur={commitNewParagraph}
-                      placeholder="输入 Markdown 或 / 插入语法块..."
+                      placeholder={tr(
+                        '输入 Markdown 或 / 插入语法块...',
+                        'Type Markdown or / to insert block...'
+                      )}
                       onKeyDown={(e) => {
                         if (e.nativeEvent.isComposing) return;
                         if (activeSlashTrigger && activeSlashItems.length > 0) {
@@ -2645,7 +2650,10 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
                       className="w-full resize-none bg-transparent text-ink caret-accent font-code text-[14.5px] leading-[1.75] focus:outline-none"
                     />
                     <div className="mt-1 flex items-center justify-end text-[10px] text-ink-muted/70 select-none">
-                      / 插入 · ↑ 返回上块 · Ctrl+Enter 保存 · Esc 取消
+                      {tr(
+                        '/ 插入 · ↑ 返回上块 · Ctrl+Enter 保存 · Esc 取消',
+                        '/ Insert · ↑ Prev block · Ctrl+Enter Save · Esc Cancel'
+                      )}
                     </div>
                     {activeSlashTrigger && activeSlashItems.length > 0 && (
                       <SlashMenuPopup
@@ -2666,14 +2674,16 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
                 ) : (
                   <button
                     type="button"
-                    aria-label="继续输入新段落"
+                    aria-label={tr('继续输入新段落', 'Append new paragraph')}
                     onClick={() => {
                       skipNextBlurRef.current = false;
                       setAppendingNew(true);
                     }}
                     className="w-full min-h-[120px] text-left text-sm text-ink-muted/40 hover:text-ink-muted/70 transition-colors cursor-text focus:outline-none pt-2"
                   >
-                    {blocks.length === 0 ? '点击此处开始输入 Markdown...' : ''}
+                    {blocks.length === 0
+                      ? tr('点击此处开始输入 Markdown...', 'Click here to start typing Markdown...')
+                      : ''}
                   </button>
                 )}
               </div>

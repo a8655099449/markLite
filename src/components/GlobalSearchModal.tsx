@@ -32,6 +32,7 @@ import {
 import { searchOpenDocumentClean } from '../utils/multiFormatUtils';
 import type { WorkspaceFolderState } from './Sidebar';
 import { FileTypeIcon } from './FileTypeIcon';
+import { useI18n } from '../i18n';
 
 export interface GlobalSearchHit {
   source: 'open' | 'disk';
@@ -118,6 +119,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
   const inputRef = useRef<HTMLInputElement>(null);
   const isNative = isTauriNativeClient();
   const useFullDisk = isNative && diskSearchEnabled && scope === 'disk';
+  const { tr } = useI18n();
 
   useEffect(() => {
     if (!open) return;
@@ -247,7 +249,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     const seenFilenamePaths = new Set<string>();
 
     for (const doc of documents) {
-      const title = doc.title || '无标题';
+      const title = doc.title || tr('无标题', 'Untitled');
       const fullPath = doc.filePath || title;
       const score = scoreEverythingPathMatch(title, fullPath, trimmed);
       if (score > 0) {
@@ -263,7 +265,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
             docKind: doc.docKind,
             filePath: doc.filePath,
             docTitle: title,
-            relativePath: doc.filePath || '已打开文稿',
+            relativePath: doc.filePath || tr('已打开文稿', 'Open Tab'),
             line: 0,
             start: 0,
             end: 0,
@@ -439,6 +441,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     documents,
     query,
     regexError,
+    tr,
     useRegex,
     wholeWord,
     workspaceFolders,
@@ -488,7 +491,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="跨文稿与全盘全局搜索"
+        aria-label={tr('跨文稿与全盘全局搜索', 'Global Search Across Tabs & Disk')}
         onKeyDown={handleKeyDown}
         className="w-full max-w-2xl max-h-[78vh] rounded-2xl bg-surface border border-hairline text-ink flex flex-col overflow-hidden shadow-xl"
       >
@@ -502,10 +505,19 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
               onChange={(e) => setQuery(e.target.value)}
               placeholder={
                 useFullDisk
-                  ? '全盘检索文件名与文件内容（Everything 索引加速）...'
+                  ? tr(
+                      '全盘检索文件名与文件内容（Everything 索引加速）...',
+                      'Search file names and content across full disk...'
+                    )
                   : workspaceRootPaths.length > 0
-                    ? `检索已打开文稿及 ${workspaceRootPaths.length} 个工作区的文件名与内容...`
-                    : `检索全部 ${documents.length} 篇已打开文稿的文件名与内容...`
+                    ? tr(
+                        `检索已打开文稿及 ${workspaceRootPaths.length} 个工作区的文件名与内容...`,
+                        `Search open tabs and ${workspaceRootPaths.length} workspace folder(s)...`
+                      )
+                    : tr(
+                        `检索全部 ${documents.length} 篇已打开文稿的文件名与内容...`,
+                        `Search across all ${documents.length} open tab(s)...`
+                      )
               }
               className="flex-1 min-w-0 bg-transparent text-sm text-ink placeholder:text-ink-muted/60 focus:outline-none"
             />
@@ -513,7 +525,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
               type="button"
               onClick={() => setCaseSensitive((p) => !p)}
               aria-pressed={caseSensitive}
-              title="区分大小写"
+              title={tr('区分大小写', 'Match Case')}
               className={`p-1.5 rounded-md border text-xs transition-colors cursor-pointer ${
                 caseSensitive
                   ? 'border-accent/40 bg-subtle text-accent'
@@ -526,7 +538,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
               type="button"
               onClick={() => setWholeWord((p) => !p)}
               aria-pressed={wholeWord}
-              title="全词匹配"
+              title={tr('全词匹配', 'Match Whole Word')}
               className={`px-1.5 py-1 rounded-md border text-[11px] font-semibold transition-colors cursor-pointer ${
                 wholeWord
                   ? 'border-accent/40 bg-subtle text-accent'
@@ -539,7 +551,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
               type="button"
               onClick={() => setUseRegex((p) => !p)}
               aria-pressed={useRegex}
-              title="使用正则表达式"
+              title={tr('使用正则表达式', 'Use Regular Expression')}
               className={`px-1.5 py-1 rounded-md border text-[11px] font-code font-semibold transition-colors cursor-pointer ${
                 useRegex
                   ? 'border-accent/40 bg-subtle text-accent'
@@ -553,7 +565,10 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                 type="button"
                 onClick={() => setShowReplace((p) => !p)}
                 aria-pressed={showReplace}
-                title="跨文稿批量替换（已打开 Markdown）"
+                title={tr(
+                  '跨文稿批量替换（已打开 Markdown）',
+                  'Batch Replace Across Open Markdown Tabs'
+                )}
                 className={`p-1.5 rounded-md border text-xs transition-colors cursor-pointer ${
                   showReplace
                     ? 'border-accent/40 bg-subtle text-accent'
@@ -566,7 +581,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              aria-label="关闭全局搜索"
+              aria-label={tr('关闭全局搜索', 'Close Global Search')}
               className="p-1.5 rounded-md text-ink-muted hover:text-ink hover:bg-hover cursor-pointer"
             >
               <X className="w-4 h-4" aria-hidden="true" />
@@ -581,36 +596,42 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                   type="button"
                   disabled={!diskSearchEnabled}
                   onClick={() => setScope('disk')}
-                  className={`px-2 py-0.5 rounded-md transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                  className={`px-2 py-0.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
                     useFullDisk
                       ? 'bg-surface text-ink font-medium shadow-xs'
                       : 'text-ink-muted hover:text-ink'
                   }`}
                 >
-                  全盘索引
+                  {tr('全盘索引', 'Full Disk')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setScope('workspace')}
-                  className={`px-2 py-0.5 rounded-md transition-colors cursor-pointer ${
+                  className={`px-2 py-0.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     !useFullDisk
                       ? 'bg-surface text-ink font-medium shadow-xs'
                       : 'text-ink-muted hover:text-ink'
                   }`}
                 >
-                  仅当前工作区
+                  {tr('仅当前工作区', 'Workspace Only')}
                 </button>
               </div>
               <div className="flex items-center gap-2 text-ink-muted truncate">
                 {useFullDisk && diskIndexStatus?.state === 'ready' && (
                   <span className="tabular-nums truncate">
-                    {diskIndexStatus.indexedFiles.toLocaleString()} 文件 ·{' '}
-                    {formatMemoryBytes(diskIndexStatus.approxMemoryBytes)}
+                    {tr(
+                      `${diskIndexStatus.indexedFiles.toLocaleString()} 文件`,
+                      `${diskIndexStatus.indexedFiles.toLocaleString()} files`
+                    )}{' '}
+                    · {formatMemoryBytes(diskIndexStatus.approxMemoryBytes)}
                   </span>
                 )}
                 {useFullDisk && diskIndexStatus?.state === 'scanning' && (
                   <span className="tabular-nums">
-                    索引扫描中 ({diskIndexStatus.indexedFiles.toLocaleString()})...
+                    {tr(
+                      `索引扫描中 (${diskIndexStatus.indexedFiles.toLocaleString()})...`,
+                      `Indexing (${diskIndexStatus.indexedFiles.toLocaleString()})...`
+                    )}
                   </span>
                 )}
                 {onOpenDiskSearchSettings && (
@@ -620,10 +641,10 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                       onClose();
                       onOpenDiskSearchSettings();
                     }}
-                    className="inline-flex items-center gap-1 text-ink-secondary hover:text-accent transition-colors cursor-pointer shrink-0"
+                    className="inline-flex items-center gap-1 text-ink-secondary hover:text-accent transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
-                    <span>索引设置</span>
+                    <span>{tr('索引设置', 'Index Settings')}</span>
                   </button>
                 )}
               </div>
@@ -632,7 +653,8 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
 
           {regexError && (
             <div className="text-[11px] text-rose-600 dark:text-rose-400">
-              正则语法错误：{regexError}
+              {tr('正则语法错误：', 'Invalid regular expression: ')}
+              {regexError}
             </div>
           )}
 
@@ -642,7 +664,10 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                 type="text"
                 value={replacement}
                 onChange={(e) => setReplacement(e.target.value)}
-                placeholder="批量替换为（作用于已打开的 Markdown 文稿）..."
+                placeholder={tr(
+                  '批量替换为（作用于已打开的 Markdown 文稿）...',
+                  'Replace with (applies to open Markdown tabs)...'
+                )}
                 className="flex-1 min-w-0 h-8 rounded-lg border border-hairline bg-canvas px-2.5 text-xs text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent/60"
               />
               <button
@@ -655,9 +680,12 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                     useRegex,
                   })
                 }
-                className="h-8 px-3 rounded-lg bg-accent text-white text-xs font-medium hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed transition-opacity cursor-pointer shrink-0"
+                className="h-8 px-3 rounded-lg bg-accent text-white text-xs font-medium hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed transition-opacity cursor-pointer whitespace-nowrap shrink-0"
               >
-                替换 {openMarkdownCount} 篇已打开文稿
+                {tr(
+                  `替换 ${openMarkdownCount} 篇已打开文稿`,
+                  `Replace in ${openMarkdownCount} open tab(s)`
+                )}
               </button>
             </div>
           )}
@@ -666,13 +694,19 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
         <div className="flex-1 overflow-y-auto p-2 space-y-3 text-xs">
           {!query.trim() ? (
             <p className="py-10 text-center text-ink-muted">
-              输入关键词，同时匹配文件名与文档内容；支持全盘索引、工作区检索、区分大小写、全词与正则
+              {tr(
+                '输入关键词，同时匹配文件名与文档内容；支持全盘索引、工作区检索、区分大小写、全词与正则',
+                'Type keywords to search file names and document content; supports disk index, workspace, case, whole word, and regex'
+              )}
             </p>
           ) : flatHits.length === 0 ? (
             <p className="py-10 text-center text-ink-muted">
               {diskLoading
-                ? '正在扫描磁盘文件内容...'
-                : `未找到与 “${query}” 匹配的文件名或内容`}
+                ? tr('正在扫描磁盘文件内容...', 'Scanning disk file contents...')
+                : tr(
+                    `未找到与 “${query}” 匹配的文件名或内容`,
+                    `No file names or content matching "${query}"`
+                  )}
             </p>
           ) : (
             <>
@@ -681,9 +715,11 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                 <div className="space-y-1">
                   <div className="px-2 py-1 flex items-center justify-between text-[11px] text-ink-muted">
                     <span className="font-medium text-ink-secondary">
-                      文件名匹配
+                      {tr('文件名匹配', 'File Name Matches')}
                     </span>
-                    <span className="tabular-nums">{filenameHits.length} 个文件</span>
+                    <span className="tabular-nums">
+                      {tr(`${filenameHits.length} 个文件`, `${filenameHits.length} files`)}
+                    </span>
                   </div>
                   <div className="space-y-0.5">
                     {filenameHits.map((hit, idx) => {
@@ -718,7 +754,9 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                             )}
                           </div>
                           <span className="text-[10px] text-ink-muted shrink-0">
-                            {hit.source === 'open' ? '已打开' : '文件'}
+                            {hit.source === 'open'
+                              ? tr('已打开', 'Open')
+                              : tr('文件', 'File')}
                           </span>
                         </button>
                       );
@@ -742,12 +780,18 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                         fileName={doc.filePath || doc.title}
                         className="w-3.5 h-3.5 shrink-0"
                       />
-                      <span className="truncate">{doc.title || '无标题'}</span>
+                      <span className="truncate">
+                        {doc.title || tr('无标题', 'Untitled')}
+                      </span>
                       {doc.id === activeDocId && (
-                        <span className="text-[10px] text-accent">· 当前</span>
+                        <span className="text-[10px] text-accent">
+                          · {tr('当前', 'Active')}
+                        </span>
                       )}
                     </span>
-                    <span className="tabular-nums shrink-0">{hits.length} 处</span>
+                    <span className="tabular-nums shrink-0">
+                      {tr(`${hits.length} 处`, `${hits.length} hits`)}
+                    </span>
                   </div>
                   <div className="space-y-0.5">
                     {hits.map((hit, idx) => {
@@ -797,7 +841,9 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                   <div className="px-2 text-[10px] font-medium text-ink-muted inline-flex items-center gap-1">
                     <FolderOpen className="w-3 h-3" aria-hidden="true" />
                     <span>
-                      {useFullDisk ? '全盘索引文件内容匹配' : '磁盘工作区未打开文件'}
+                      {useFullDisk
+                        ? tr('全盘索引文件内容匹配', 'Full-Disk Content Matches')
+                        : tr('磁盘工作区未打开文件', 'Unopened Workspace Files')}
                     </span>
                   </div>
                   {diskGroups.map((grp) => (
@@ -814,7 +860,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                           </span>
                         </span>
                         <span className="tabular-nums shrink-0">
-                          {grp.hits.length} 处
+                          {tr(`${grp.hits.length} 处`, `${grp.hits.length} hits`)}
                         </span>
                       </div>
                       <div className="space-y-0.5">
@@ -864,11 +910,13 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
         {query.trim() && (flatHits.length > 0 || diskLoading) && (
           <div className="px-4 py-2 border-t border-hairline flex items-center justify-between text-[11px] text-ink-muted select-none">
             <span className="tabular-nums">
-              共匹配 {totalCount} 处（{filenameHits.length} 个文件名 ·{' '}
-              {openGroups.length + diskGroups.length} 个内容文件）
-              {diskLoading ? ' · 扫描磁盘中...' : ''}
+              {tr(
+                `共匹配 ${totalCount} 处（${filenameHits.length} 个文件名 · ${openGroups.length + diskGroups.length} 个内容文件）`,
+                `${totalCount} matches (${filenameHits.length} file names · ${openGroups.length + diskGroups.length} content files)`
+              )}
+              {diskLoading ? tr(' · 扫描磁盘中...', ' · Scanning disk...') : ''}
             </span>
-            <span>↑↓ 选择 · Enter 跳转 · Esc 关闭</span>
+            <span>{tr('↑↓ 选择 · Enter 跳转 · Esc 关闭', '↑↓ Select · Enter Jump · Esc Close')}</span>
           </div>
         )}
       </div>

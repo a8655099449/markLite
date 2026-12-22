@@ -859,7 +859,12 @@ export function searchOpenDocumentClean(
     let totalMatches = 0;
     try {
       const parsed = JSON.parse(doc.content || '{}') as {
-        boardTitle?: string;
+        version?: number;
+        items?: Array<{
+          kind?: string;
+          text?: string;
+          note?: string;
+        }>;
         columns?: Array<{ id?: string; title?: string }>;
         cards?: Array<{
           title?: string;
@@ -867,8 +872,52 @@ export function searchOpenDocumentClean(
           columnId?: string;
           tags?: string[];
           subtasks?: Array<{ text?: string }>;
+          checklist?: Array<{ text?: string }>;
         }>;
       };
+
+      if (Array.isArray(parsed.items)) {
+        let currentSection = '';
+        parsed.items.forEach((item, idx) => {
+          if (item?.kind === 'section' && item.text?.trim()) {
+            currentSection = item.text.trim();
+          }
+          const prefix = currentSection ? `${currentSection} · #${idx + 1}` : `#${idx + 1}`;
+          const fields: Array<{ label: string; text: string }> = [
+            { label: prefix, text: String(item?.text || '') },
+          ];
+          if (item?.note) {
+            fields.push({ label: `${prefix} · 备注`, text: String(item.note) });
+          }
+          for (const field of fields) {
+            if (!field.text.trim()) continue;
+            const matches = findTextMatches(field.text, query, options);
+            if (matches.length === 0) continue;
+            totalMatches += matches.length;
+            for (const m of matches) {
+              if (hits.length >= maxHits) break;
+              const lineStart = field.text.lastIndexOf('\n', Math.max(0, m.start - 1)) + 1;
+              const nextNl = field.text.indexOf('\n', m.start);
+              const lineEnd = nextNl === -1 ? field.text.length : nextNl;
+              hits.push({
+                docId: doc.id,
+                docKind: kind,
+                filePath: doc.filePath,
+                docTitle: title,
+                line: idx + 1,
+                start: m.start,
+                end: m.end,
+                lineText: field.text.slice(lineStart, lineEnd),
+                colStart: m.start - lineStart,
+                colEnd: Math.min(lineEnd - lineStart, m.end - lineStart),
+                locationLabel: field.label,
+              });
+            }
+          }
+        });
+        return { totalMatches, hits };
+      }
+
       const colNames = new Map<string, string>();
       if (Array.isArray(parsed.columns)) {
         for (const col of parsed.columns) {
@@ -886,13 +935,16 @@ export function searchOpenDocumentClean(
         if (Array.isArray(card.tags) && card.tags.length > 0) {
           fields.push({ label: `${colLabel} · 标签`, text: card.tags.join(' ') });
         }
-        if (Array.isArray(card.subtasks)) {
-          card.subtasks.forEach((st) => {
-            if (st?.text) {
-              fields.push({ label: `${colLabel} · 子任务`, text: String(st.text) });
-            }
-          });
-        }
+        const subList = Array.isArray(card.checklist)
+          ? card.checklist
+          : Array.isArray(card.subtasks)
+            ? card.subtasks
+            : [];
+        subList.forEach((st) => {
+          if (st?.text) {
+            fields.push({ label: `${colLabel} · 子任务`, text: String(st.text) });
+          }
+        });
         for (const field of fields) {
           if (!field.text.trim()) continue;
           const matches = findTextMatches(field.text, query, options);

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Link2, ListTree, X } from './ThemedIcons';
+import { useI18n } from '../i18n';
 import type { BacklinkReference } from '../utils/knowledgeBundle';
 
 export interface OutlineNodeItem {
@@ -24,40 +25,43 @@ interface OutlinePanelProps {
   onClose: () => void;
 }
 
-const BACKLINK_KIND_LABEL: Record<BacklinkReference['kind'], string> = {
-  wikilink: '双链',
-  'markdown-link': '链接',
-  mention: '提及',
-};
-
 export const OutlinePanel: React.FC<OutlinePanelProps> = React.memo(({
   open,
   items,
   activeId,
-  emptyHint = '当前文档暂无标题大纲',
+  emptyHint,
   showBacklinksTab = false,
   backlinks = [],
   onSelect,
   onSelectBacklink,
   onClose,
 }) => {
+  const { tr } = useI18n();
   const [activeTab, setActiveTab] = useState<'outline' | 'backlinks'>('outline');
 
   if (!open) return null;
 
+  const resolvedEmptyHint =
+    emptyHint || tr('当前文档暂无标题大纲', 'No headings in current document');
   const effectiveTab = showBacklinksTab ? activeTab : 'outline';
   const minLevel = items.reduce((min, item) => Math.min(min, item.level), 6);
 
+  const getBacklinkKindLabel = (kind: BacklinkReference['kind']) => {
+    if (kind === 'wikilink') return tr('双链', 'WikiLink');
+    if (kind === 'markdown-link') return tr('链接', 'Link');
+    return tr('提及', 'Mention');
+  };
+
   return (
     <aside
-      aria-label="文档大纲与反向链接"
+      aria-label={tr('文档大纲与反向链接', 'Document outline and backlinks')}
       className="no-print w-60 xl:w-64 shrink-0 h-full border-l border-hairline bg-surface/95 flex flex-col select-none z-10"
     >
       <div className="h-9 px-2.5 border-b border-hairline/80 flex items-center justify-between gap-1.5 shrink-0">
         {showBacklinksTab ? (
           <div
             role="tablist"
-            aria-label="大纲与反向链接切换"
+            aria-label={tr('大纲与反向链接切换', 'Outline and backlinks tabs')}
             className="flex items-center gap-0.5 p-0.5 rounded-md bg-subtle border border-hairline/70"
           >
             <button
@@ -72,7 +76,7 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = React.memo(({
               }`}
             >
               <ListTree className="w-3 h-3" aria-hidden="true" />
-              <span>大纲</span>
+              <span>{tr('大纲', 'Outline')}</span>
               {items.length > 0 && (
                 <span className="text-[10px] text-ink-muted tabular-nums">
                   {items.length}
@@ -91,7 +95,7 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = React.memo(({
               }`}
             >
               <Link2 className="w-3 h-3" aria-hidden="true" />
-              <span>反向链接</span>
+              <span>{tr('反向链接', 'Backlinks')}</span>
               {backlinks.length > 0 && (
                 <span className="text-[10px] text-ink-muted tabular-nums">
                   {backlinks.length}
@@ -102,7 +106,7 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = React.memo(({
         ) : (
           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink">
             <ListTree className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-            <span>目录</span>
+            <span>{tr('目录', 'Outline')}</span>
             {items.length > 0 && (
               <span className="text-[10px] text-ink-muted font-normal tabular-nums">
                 ({items.length})
@@ -114,8 +118,8 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = React.memo(({
         <button
           type="button"
           onClick={onClose}
-          title="收起面板"
-          aria-label="收起大纲面板"
+          title={tr('收起面板', 'Collapse panel')}
+          aria-label={tr('收起大纲面板', 'Collapse outline panel')}
           className="w-5 h-5 rounded flex items-center justify-center text-ink-muted hover:text-ink hover:bg-subtle transition-colors shrink-0 cursor-pointer"
         >
           <X className="w-3.5 h-3.5" aria-hidden="true" />
@@ -126,10 +130,10 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = React.memo(({
         {effectiveTab === 'outline' ? (
           items.length === 0 ? (
             <div className="px-2 py-8 text-center text-[11px] text-ink-muted leading-relaxed">
-              {emptyHint}
+              {resolvedEmptyHint}
             </div>
           ) : (
-            <nav aria-label="章节目录" className="space-y-0.5">
+            <nav aria-label={tr('章节目录', 'Table of contents')} className="space-y-0.5">
               {items.map((item) => {
                 const indentDepth = Math.max(0, Math.min(4, item.level - minLevel));
                 const isActive = Boolean(activeId && activeId === item.id);
@@ -159,13 +163,16 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = React.memo(({
           )
         ) : backlinks.length === 0 ? (
           <div className="px-2.5 py-8 text-center text-[11px] text-ink-muted leading-relaxed space-y-1.5">
-            <p>暂无引用当前文档的反向链接</p>
+            <p>{tr('暂无引用当前文档的反向链接', 'No backlinks referencing this document')}</p>
             <p className="text-[10px] opacity-80">
-              在其他文稿中使用 [[当前标题]] 或相对路径链接即可自动关联
+              {tr(
+                '在其他文稿中使用 [[当前标题]] 或相对路径链接即可自动关联',
+                'Link with [[Document Title]] or a relative path in other notes'
+              )}
             </p>
           </div>
         ) : (
-          <nav aria-label="反向链接列表" className="space-y-1">
+          <nav aria-label={tr('反向链接列表', 'Backlinks list')} className="space-y-1">
             {backlinks.map((ref, idx) => (
               <button
                 key={`${ref.sourceDocId || ref.sourceFilePath || ref.sourceTitle}-${ref.line}-${idx}`}
@@ -178,7 +185,7 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = React.memo(({
                     {ref.sourceTitle}
                   </span>
                   <span className="text-[10px] text-ink-muted whitespace-nowrap shrink-0 tabular-nums">
-                    {BACKLINK_KIND_LABEL[ref.kind]} · 第 {ref.line} 行
+                    {getBacklinkKindLabel(ref.kind)} · {tr(`第 ${ref.line} 行`, `L${ref.line}`)}
                   </span>
                 </div>
                 <p className="text-[11px] text-ink-muted line-clamp-2 leading-snug break-all">

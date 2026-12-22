@@ -26,6 +26,7 @@ export type SidebarFilterCategoryId =
 export interface ProjectFileTypeOption {
   id: ProjectFileTypeId;
   label: string;
+  labelEn: string;
   extensionsLabel: string;
   sampleFileName: string;
   quickCategory: SidebarFilterCategoryId;
@@ -34,7 +35,9 @@ export interface ProjectFileTypeOption {
 export interface SidebarFilterCategoryOption {
   id: SidebarFilterCategoryId;
   label: string;
+  labelEn: string;
   shortLabel: string;
+  shortLabelEn: string;
   extensionsLabel: string;
   sampleFileName: string;
 }
@@ -43,6 +46,7 @@ export const PROJECT_FILE_TYPES: readonly ProjectFileTypeOption[] = [
   {
     id: 'markdown',
     label: 'Markdown 笔记',
+    labelEn: 'Markdown Notes',
     extensionsLabel: '.md · .markdown',
     sampleFileName: 'note.md',
     quickCategory: 'markdown',
@@ -50,6 +54,7 @@ export const PROJECT_FILE_TYPES: readonly ProjectFileTypeOption[] = [
   {
     id: 'txt',
     label: '纯文本文档',
+    labelEn: 'Plain Text',
     extensionsLabel: '.txt',
     sampleFileName: 'readme.txt',
     quickCategory: 'markdown',
@@ -57,6 +62,7 @@ export const PROJECT_FILE_TYPES: readonly ProjectFileTypeOption[] = [
   {
     id: 'docx',
     label: 'Word 文档',
+    labelEn: 'Word Documents',
     extensionsLabel: '.docx',
     sampleFileName: 'report.docx',
     quickCategory: 'docx',
@@ -64,6 +70,7 @@ export const PROJECT_FILE_TYPES: readonly ProjectFileTypeOption[] = [
   {
     id: 'sheet',
     label: '表格数据',
+    labelEn: 'Spreadsheets',
     extensionsLabel: '.xlsx · .csv · .tsv',
     sampleFileName: 'budget.xlsx',
     quickCategory: 'sheet',
@@ -71,6 +78,7 @@ export const PROJECT_FILE_TYPES: readonly ProjectFileTypeOption[] = [
   {
     id: 'pdf',
     label: 'PDF 文档',
+    labelEn: 'PDF Documents',
     extensionsLabel: '.pdf',
     sampleFileName: 'paper.pdf',
     quickCategory: 'books',
@@ -78,6 +86,7 @@ export const PROJECT_FILE_TYPES: readonly ProjectFileTypeOption[] = [
   {
     id: 'epub',
     label: 'EPUB 电子书',
+    labelEn: 'EPUB eBooks',
     extensionsLabel: '.epub',
     sampleFileName: 'book.epub',
     quickCategory: 'books',
@@ -85,6 +94,7 @@ export const PROJECT_FILE_TYPES: readonly ProjectFileTypeOption[] = [
   {
     id: 'config',
     label: '配置与结构化数据',
+    labelEn: 'Config & Data',
     extensionsLabel: '.json · .yaml · .toml · .ini',
     sampleFileName: 'config.json',
     quickCategory: 'config',
@@ -92,6 +102,7 @@ export const PROJECT_FILE_TYPES: readonly ProjectFileTypeOption[] = [
   {
     id: 'log',
     label: '日志文件',
+    labelEn: 'Log Files',
     extensionsLabel: '.log',
     sampleFileName: 'runtime.log',
     quickCategory: 'config',
@@ -99,6 +110,7 @@ export const PROJECT_FILE_TYPES: readonly ProjectFileTypeOption[] = [
   {
     id: 'todo',
     label: '待办看板',
+    labelEn: 'Todo Boards',
     extensionsLabel: '.todo',
     sampleFileName: 'roadmap.todo',
     quickCategory: 'todo',
@@ -106,6 +118,7 @@ export const PROJECT_FILE_TYPES: readonly ProjectFileTypeOption[] = [
   {
     id: 'dxf',
     label: 'CAD 工程图纸',
+    labelEn: 'CAD Drawings (DXF)',
     extensionsLabel: '.dxf',
     sampleFileName: 'flange.dxf',
     quickCategory: 'cad',
@@ -113,6 +126,7 @@ export const PROJECT_FILE_TYPES: readonly ProjectFileTypeOption[] = [
   {
     id: 'image',
     label: '图片素材',
+    labelEn: 'Images',
     extensionsLabel: '.png · .jpg · .webp · .svg · .gif',
     sampleFileName: 'diagram.png',
     quickCategory: 'image',
@@ -120,6 +134,7 @@ export const PROJECT_FILE_TYPES: readonly ProjectFileTypeOption[] = [
   {
     id: 'app',
     label: '应用安装包',
+    labelEn: 'App Packages',
     extensionsLabel: '.apk · .ipa',
     sampleFileName: 'release.apk',
     quickCategory: 'app',
@@ -134,6 +149,7 @@ const VALID_PROJECT_TYPE_SET = new Set<string>(ALL_PROJECT_FILE_TYPE_IDS);
 export interface ProjectTypePreset {
   id: string;
   label: string;
+  labelEn: string;
   types: readonly ProjectFileTypeId[];
 }
 
@@ -141,26 +157,31 @@ export const PROJECT_TYPE_PRESETS: readonly ProjectTypePreset[] = [
   {
     id: 'all',
     label: '全部类型',
+    labelEn: 'All Types',
     types: ALL_PROJECT_FILE_TYPE_IDS,
   },
   {
     id: 'markdown-only',
     label: '仅 Markdown',
+    labelEn: 'Markdown Only',
     types: ['markdown'],
   },
   {
     id: 'writing',
     label: '写作与阅读',
+    labelEn: 'Writing & Reading',
     types: ['markdown', 'txt', 'docx', 'pdf', 'epub', 'todo'],
   },
   {
     id: 'office',
     label: '办公与表格',
+    labelEn: 'Office & Sheets',
     types: ['markdown', 'docx', 'sheet', 'pdf'],
   },
   {
     id: 'dev',
     label: '开发与工程',
+    labelEn: 'Dev & Engineering',
     types: ['markdown', 'txt', 'config', 'log', 'dxf', 'app'],
   },
 ] as const;
@@ -169,63 +190,81 @@ export const SIDEBAR_FILTER_CATEGORIES: readonly SidebarFilterCategoryOption[] =
   {
     id: 'markdown',
     label: 'Markdown / 文本',
+    labelEn: 'Markdown / Text',
     shortLabel: 'Markdown',
+    shortLabelEn: 'Markdown',
     extensionsLabel: '.md · .txt',
     sampleFileName: 'note.md',
   },
   {
     id: 'docx',
     label: 'Word 文档',
+    labelEn: 'Word Docs',
     shortLabel: 'Word',
+    shortLabelEn: 'Word',
     extensionsLabel: '.docx',
     sampleFileName: 'report.docx',
   },
   {
     id: 'sheet',
     label: '表格数据',
+    labelEn: 'Spreadsheets',
     shortLabel: '表格',
+    shortLabelEn: 'Sheets',
     extensionsLabel: '.xlsx · .csv',
     sampleFileName: 'budget.xlsx',
   },
   {
     id: 'books',
     label: 'PDF / 电子书',
+    labelEn: 'PDF / eBooks',
     shortLabel: 'PDF/书籍',
+    shortLabelEn: 'PDF/Books',
     extensionsLabel: '.pdf · .epub',
     sampleFileName: 'paper.pdf',
   },
   {
     id: 'config',
     label: '配置 / 日志',
+    labelEn: 'Config / Logs',
     shortLabel: '配置/日志',
+    shortLabelEn: 'Config',
     extensionsLabel: '.json · .yaml · .log',
     sampleFileName: 'config.json',
   },
   {
     id: 'todo',
     label: '待办看板',
+    labelEn: 'Todo Boards',
     shortLabel: '待办',
+    shortLabelEn: 'Todo',
     extensionsLabel: '.todo',
     sampleFileName: 'roadmap.todo',
   },
   {
     id: 'cad',
     label: 'CAD 图纸',
+    labelEn: 'CAD Drawings',
     shortLabel: 'CAD',
+    shortLabelEn: 'CAD',
     extensionsLabel: '.dxf',
     sampleFileName: 'flange.dxf',
   },
   {
     id: 'image',
     label: '图片素材',
+    labelEn: 'Images',
     shortLabel: '图片',
+    shortLabelEn: 'Images',
     extensionsLabel: '.png · .jpg · .svg',
     sampleFileName: 'diagram.png',
   },
   {
     id: 'app',
     label: '应用安装包',
+    labelEn: 'App Packages',
     shortLabel: '安装包',
+    shortLabelEn: 'Packages',
     extensionsLabel: '.apk · .ipa',
     sampleFileName: 'release.apk',
   },

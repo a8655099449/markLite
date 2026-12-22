@@ -8,6 +8,7 @@ import React, {
   useState,
 } from 'react';
 import type { CanvasWidthMode, FormatActionType } from '../types/editor';
+import { useI18n } from '../i18n';
 import {
   applyFormatAction,
   handleSmartEnter,
@@ -208,6 +209,7 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
     },
     ref
   ) => {
+    const { tr } = useI18n();
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const mirrorRef = useRef<HTMLDivElement>(null);
     const gutterInnerRef = useRef<HTMLDivElement>(null);
@@ -1729,7 +1731,10 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
               }
             }}
             spellCheck={false}
-            placeholder="开始输入 Markdown，输入 / 唤起快捷菜单，Alt+点击 添加多光标..."
+            placeholder={tr(
+              '开始输入 Markdown，输入 / 唤起快捷菜单，Alt+点击 添加多光标...',
+              'Start typing Markdown, press / for slash commands, Alt+Click for multi-cursor...'
+            )}
             className={`relative z-10 w-full h-full resize-none bg-transparent ${
               isComposingState ? 'text-ink' : 'text-transparent'
             } selection:bg-[var(--selection-bg)] ${editorPadClass} pt-10 md:pt-12 pb-[38vh] font-code text-[15px] leading-[1.85] whitespace-pre-wrap break-words focus:outline-none overflow-y-auto ${
@@ -1740,7 +1745,10 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
           {/* Multi-Cursor Status Pill */}
           {isMulti && (
             <div className="no-print absolute bottom-3 left-6 sm:left-10 md:left-12 z-20 px-2.5 py-1 rounded-lg bg-surface/95 border border-hairline text-[11px] text-ink-secondary shadow-sm select-none pointer-events-none">
-              {selections.length} 个光标 · Esc 退出
+              {tr(
+                `${selections.length} 个光标 · Esc 退出`,
+                `${selections.length} cursors · Esc to exit`
+              )}
             </div>
           )}
         </div>

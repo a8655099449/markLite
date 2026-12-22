@@ -6,6 +6,7 @@ import {
   Search,
   X,
 } from './ThemedIcons';
+import { useI18n } from '../i18n';
 import {
   getStructuredLanguageLabel,
   isJsonFileName,
@@ -38,6 +39,7 @@ export const StructuredFileBar: React.FC<StructuredFileBarProps> = ({
   onJumpToLine,
   onNotify,
 }) => {
+  const { tr } = useI18n();
   const langLabel = getStructuredLanguageLabel(fileNameOrPath);
   const isJson = isJsonFileName(fileNameOrPath);
   const isLog = isLogFileName(fileNameOrPath);
@@ -70,7 +72,9 @@ export const StructuredFileBar: React.FC<StructuredFileBarProps> = ({
       onOpenConvertedYaml?.(yaml, `${baseName}.yaml`);
     } catch (err) {
       onNotify?.(
-        err instanceof Error ? `JSON 转 YAML 失败：${err.message}` : 'JSON 语法无效，无法转换'
+        err instanceof Error
+          ? tr(`JSON 转 YAML 失败：${err.message}`, `JSON to YAML failed: ${err.message}`)
+          : tr('JSON 语法无效，无法转换', 'Invalid JSON syntax')
       );
     }
   };
@@ -82,15 +86,15 @@ export const StructuredFileBar: React.FC<StructuredFileBarProps> = ({
           {langLabel && (
             <span className="inline-flex items-center gap-1 font-medium text-ink shrink-0">
               <FileCode className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
-              <span>{langLabel} 结构化文件</span>
+              <span>{tr(`${langLabel} 结构化文件`, `${langLabel} Structured File`)}</span>
             </span>
           )}
 
           {isJson && jsonValidation && (
             jsonValidation.valid ? (
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-medium">
+              <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium">
                 <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
-                <span>语法有效</span>
+                <span>{tr('语法有效', 'Valid JSON')}</span>
               </span>
             ) : (
               <button
@@ -105,9 +109,12 @@ export const StructuredFileBar: React.FC<StructuredFileBarProps> = ({
               >
                 <AlertCircle className="w-3 h-3" aria-hidden="true" />
                 <span>
-                  语法错误
+                  {tr('语法错误', 'Syntax Error')}
                   {jsonValidation.line
-                    ? `（第 ${jsonValidation.line} 行${jsonValidation.column ? `:${jsonValidation.column}` : ''}）`
+                    ? tr(
+                        `（第 ${jsonValidation.line} 行${jsonValidation.column ? `:${jsonValidation.column}` : ''}）`,
+                        ` (L${jsonValidation.line}${jsonValidation.column ? `:${jsonValidation.column}` : ''})`
+                      )
                     : ''}
                 </span>
               </button>
@@ -115,10 +122,14 @@ export const StructuredFileBar: React.FC<StructuredFileBarProps> = ({
           )}
 
           {isLog && logCounts && (
-            <div className="flex items-center gap-1 flex-wrap" role="group" aria-label="日志级别筛选">
+            <div
+              className="flex items-center gap-1 flex-wrap"
+              role="group"
+              aria-label={tr('日志级别筛选', 'Log level filter')}
+            >
               {(
                 [
-                  { id: 'ALL', label: '全部', count: logCounts.total, tone: 'text-ink' },
+                  { id: 'ALL', label: tr('全部', 'ALL'), count: logCounts.total, tone: 'text-ink' },
                   { id: 'ERROR', label: 'ERROR', count: logCounts.ERROR, tone: 'text-rose-600 dark:text-rose-400' },
                   { id: 'WARN', label: 'WARN', count: logCounts.WARN, tone: 'text-amber-600 dark:text-amber-400' },
                   { id: 'INFO', label: 'INFO', count: logCounts.INFO, tone: 'text-sky-600 dark:text-sky-400' },
@@ -131,7 +142,7 @@ export const StructuredFileBar: React.FC<StructuredFileBarProps> = ({
                     type="button"
                     aria-pressed={active}
                     onClick={() => setLogLevelFilter(chip.id)}
-                    className={`px-1.5 py-0.5 rounded border text-[10px] tabular-nums transition-colors cursor-pointer ${
+                    className={`px-1.5 py-0.5 rounded border text-[10px] tabular-nums transition-colors cursor-pointer whitespace-nowrap ${
                       active
                         ? 'border-accent/50 bg-accent/12 text-accent font-semibold'
                         : `border-hairline bg-canvas hover:bg-subtle ${chip.tone}`
@@ -146,7 +157,10 @@ export const StructuredFileBar: React.FC<StructuredFileBarProps> = ({
 
           {truncatedBytes && (
             <span className="text-amber-700 dark:text-amber-400 truncate tabular-nums">
-              大文件保护：已截取前 1.5 MB（原 {(truncatedBytes / (1024 * 1024)).toFixed(2)} MB）
+              {tr(
+                `大文件保护：已截取前 1.5 MB（原 ${(truncatedBytes / (1024 * 1024)).toFixed(2)} MB）`,
+                `Large file guard: truncated to first 1.5 MB (original ${(truncatedBytes / (1024 * 1024)).toFixed(2)} MB)`
+              )}
             </span>
           )}
         </div>
@@ -162,15 +176,15 @@ export const StructuredFileBar: React.FC<StructuredFileBarProps> = ({
                 type="text"
                 value={logKeyword}
                 onChange={(e) => setLogKeyword(e.target.value)}
-                aria-label="筛选日志关键词"
-                placeholder="过滤日志关键词..."
+                aria-label={tr('筛选日志关键词', 'Filter log keywords')}
+                placeholder={tr('过滤日志关键词...', 'Filter logs...')}
                 className="h-6 w-36 pl-6 pr-5 rounded border border-hairline bg-canvas text-[11px] text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
               />
               {logKeyword && (
                 <button
                   type="button"
                   onClick={() => setLogKeyword('')}
-                  aria-label="清除日志过滤"
+                  aria-label={tr('清除日志过滤', 'Clear log filter')}
                   className="absolute right-1 text-ink-muted hover:text-ink cursor-pointer"
                 >
                   <X className="w-3 h-3" aria-hidden="true" />
@@ -186,14 +200,14 @@ export const StructuredFileBar: React.FC<StructuredFileBarProps> = ({
                 onClick={() => onFormatJson(false)}
                 className="px-2 py-0.5 rounded-md border border-hairline bg-canvas hover:bg-subtle text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                格式化 JSON
+                {tr('格式化 JSON', 'Format JSON')}
               </button>
               <button
                 type="button"
                 onClick={() => onFormatJson(true)}
                 className="px-2 py-0.5 rounded-md border border-hairline bg-canvas hover:bg-subtle text-ink-secondary hover:text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                压缩 JSON
+                {tr('压缩 JSON', 'Minify JSON')}
               </button>
               {onOpenConvertedYaml && (
                 <button
@@ -201,7 +215,7 @@ export const StructuredFileBar: React.FC<StructuredFileBarProps> = ({
                   onClick={handleConvertJsonToYaml}
                   className="px-2 py-0.5 rounded-md border border-hairline bg-canvas hover:bg-subtle text-ink-secondary hover:text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  转为 YAML
+                  {tr('转为 YAML', 'Convert to YAML')}
                 </button>
               )}
             </>
@@ -209,12 +223,15 @@ export const StructuredFileBar: React.FC<StructuredFileBarProps> = ({
         </div>
       </div>
 
-      {/* Collapsible Log Filter Results Drawer (click any line to jump in editor) */}
+      {/* Collapsible Log Filter Results Drawer */}
       {isLog && filteredLogLines && (
         <div className="border-t border-hairline bg-canvas/95 max-h-40 overflow-y-auto px-3 py-1.5 space-y-0.5 font-code text-[11px]">
           <div className="flex items-center justify-between text-[10px] text-ink-muted pb-1">
             <span>
-              筛选命中 {filteredLogLines.length} 行（点击任意行定位原文）
+              {tr(
+                `筛选命中 ${filteredLogLines.length} 行（点击任意行定位原文）`,
+                `${filteredLogLines.length} matched lines (click any line to jump)`
+              )}
             </span>
             <button
               type="button"
@@ -224,11 +241,13 @@ export const StructuredFileBar: React.FC<StructuredFileBarProps> = ({
               }}
               className="text-accent hover:underline cursor-pointer"
             >
-              重置过滤
+              {tr('重置过滤', 'Reset Filter')}
             </button>
           </div>
           {filteredLogLines.length === 0 ? (
-            <div className="py-2 text-center text-ink-muted">无匹配日志行</div>
+            <div className="py-2 text-center text-ink-muted">
+              {tr('无匹配日志行', 'No matching log lines')}
+            </div>
           ) : (
             filteredLogLines.map((item) => (
               <button

@@ -1,3 +1,4 @@
+import { trText } from '../i18n';
 import type { DiskSearchScope, EditorSettings } from '../types/editor';
 
 export interface DiskIndexStatus {
@@ -244,7 +245,7 @@ export function extractMatchedSnippetWindow(
 }
 
 export function getDiskScopeLabel(scope: DiskSearchScope): string {
-  if (scope === 'user-home') return '用户主目录';
-  if (scope === 'custom') return '自定义目录';
-  return '全磁盘';
+  if (scope === 'user-home') return trText('用户主目录', 'Home Directory');
+  if (scope === 'custom') return trText('自定义目录', 'Custom Folders');
+  return trText('全磁盘', 'All Drives');
 }

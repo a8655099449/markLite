@@ -1,0 +1,223 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { WorkspaceTreeEntry } from './localFileBridge';
+import {
+  WORKSPACE_OPEN_MIME,
+  collectSiblingNamesInTree,
+  extractSidebarDragPayload,
+  findWorkspaceEntryInFolders,
+  hasSidebarOpenDrag,
+  parseSidebarDragPayload,
+  resolveSmartNewFileTarget,
+  resolveViewportDropZone,
+  serializeSidebarDragPayload,
+  setActiveSidebarDragPayload,
+  type WorkspaceFolderTargetSource,
+} from './workspaceDragDrop';
+
+const SAMPLE_TREE: WorkspaceTreeEntry[] = [
+  {
+    name: '111.md',
+    relativePath: '111.md',
+    fullPath: 'D:/projects/问题记录/111.md',
+    isDir: false,
+  },
+  {
+    name: '新文稿.md',
+    relativePath: '新文稿.md',
+    fullPath: 'D:/projects/问题记录/新文稿.md',
+    isDir: false,
+  },
+  {
+    name: '巡检记录',
+    relativePath: '巡检记录',
+    fullPath: 'D:/projects/问题记录/巡检记录',
+    isDir: true,
+    children: [
+      {
+        name: '巡检任务记录修复.md',
+        relativePath: '巡检记录/巡检任务记录修复.md',
+        fullPath: 'D:/projects/问题记录/巡检记录/巡检任务记录修复.md',
+        isDir: false,
+      },
+      {
+        name: '年度盘点.md',
+        relativePath: '巡检记录/年度盘点.md',
+        fullPath: 'D:/projects/问题记录/巡检记录/年度盘点.md',
+        isDir: false,
+      },
+    ],
+  },
+];
+
+const SAMPLE_FOLDERS: WorkspaceFolderTargetSource[] = [
+  {
+    id: 'f-1',
+    folderName: '问题记录',
+    rootPath: 'D:\\projects\\问题记录',
+    entries: SAMPLE_TREE,
+  },
+  {
+    id: 'f-2',
+    folderName: 'Word与项目文档',
+    entries: [
+      {
+        name: '1.docx',
+        relativePath: '1.docx',
+        isDir: false,
+      },
+    ],
+    allowedFileTypes: ['docx'],
+  },
+];
+
+test('serialize and parse sidebar drag payloads across workspace, open-doc, and recent-file', () => {
+  const wsRaw = serializeSidebarDragPayload({
+    kind: 'workspace-entry',
+    folderId: 'f-1',
+    relativePath: '巡检记录/年度盘点.md',
+    fullPath: 'D:/projects/问题记录/巡检记录/年度盘点.md',
+    name: '年度盘点.md',
+  });
+  const wsParsed = parseSidebarDragPayload(wsRaw);
+  assert.deepEqual(wsParsed, {
+    kind: 'workspace-entry',
+    folderId: 'f-1',
+    relativePath: '巡检记录/年度盘点.md',
+    fullPath: 'D:/projects/问题记录/巡检记录/年度盘点.md',
+    name: '年度盘点.md',
+  });
+
+  const docParsed = parseSidebarDragPayload(
+    serializeSidebarDragPayload({
+      kind: 'open-doc',
+      docId: 'doc-42',
+      title: '极简写作',
+    })
+  );
+  assert.deepEqual(docParsed, {
+    kind: 'open-doc',
+    docId: 'doc-42',
+    title: '极简写作',
+  });
+
+  assert.equal(parseSidebarDragPayload('invalid-json'), null);
+  assert.equal(parseSidebarDragPayload('{"kind":"unknown"}'), null);
+});
+
+test('hasSidebarOpenDrag and extractSidebarDragPayload support both DataTransfer MIME and active drag fallback', () => {
+  setActiveSidebarDragPayload(null);
+  assert.equal(hasSidebarOpenDrag({ types: ['text/plain'] }), false);
+  assert.equal(hasSidebarOpenDrag({ types: [WORKSPACE_OPEN_MIME] }), true);
+
+  const fallbackPayload = {
+    kind: 'workspace-entry' as const,
+    folderId: 'f-2',
+    relativePath: '1.docx',
+    name: '1.docx',
+  };
+  setActiveSidebarDragPayload(fallbackPayload);
+  assert.equal(hasSidebarOpenDrag({ types: [] }), true);
+  assert.deepEqual(
+    extractSidebarDragPayload({ getData: () => '' }),
+    fallbackPayload
+  );
+  setActiveSidebarDragPayload(null);
+});
+
+test('resolveViewportDropZone splits single-pane viewport into primary and right secondary zones', () => {
+  const rect = { left: 240, width: 1000 };
+  // Center / left 72% -> primary view
+  assert.equal(resolveViewportDropZone(rect, 240 + 350, false), 'primary');
+  assert.equal(resolveViewportDropZone(rect, 240 + 719, false), 'primary');
+  // Rightmost 28% -> secondary comparison split view
+  assert.equal(resolveViewportDropZone(rect, 240 + 720, false), 'secondary');
+  assert.equal(resolveViewportDropZone(rect, 240 + 960, false), 'secondary');
+  // When SecondarySplitPane is already mounted, <main> always resolves to primary
+  assert.equal(resolveViewportDropZone(rect, 240 + 960, true), 'primary');
+});
+
+test('findWorkspaceEntryInFolders locates nested entry with live handle reference', () => {
+  const hit = findWorkspaceEntryInFolders(SAMPLE_FOLDERS, {
+    kind: 'workspace-entry',
+    folderId: 'f-1',
+    relativePath: '巡检记录\\年度盘点.md',
+    name: '年度盘点.md',
+  });
+  assert.ok(hit);
+  assert.equal(hit.name, '年度盘点.md');
+  assert.equal(hit.fullPath, 'D:/projects/问题记录/巡检记录/年度盘点.md');
+});
+
+test('collectSiblingNamesInTree lists root or nested directory sibling names', () => {
+  assert.deepEqual(collectSiblingNamesInTree(SAMPLE_TREE), [
+    '111.md',
+    '新文稿.md',
+    '巡检记录',
+  ]);
+  assert.deepEqual(collectSiblingNamesInTree(SAMPLE_TREE, '巡检记录'), [
+    '巡检任务记录修复.md',
+    '年度盘点.md',
+  ]);
+});
+
+test('resolveSmartNewFileTarget targets active file parent folder/subfolder when inside workspace', () => {
+  const nestedTarget = resolveSmartNewFileTarget({
+    activeDocFilePath: 'D:\\projects\\问题记录\\巡检记录\\巡检任务记录修复.md',
+    workspaceFolders: SAMPLE_FOLDERS,
+  });
+  assert.equal(nestedTarget.kind, 'workspace-folder');
+  if (nestedTarget.kind === 'workspace-folder') {
+    assert.equal(nestedTarget.folderId, 'f-1');
+    assert.equal(nestedTarget.relativeSubDir, '巡检记录');
+    assert.equal(nestedTarget.targetDir, 'D:\\projects\\问题记录\\巡检记录');
+    assert.equal(nestedTarget.locationLabel, '问题记录/巡检记录');
+    assert.deepEqual(nestedTarget.siblingNames, [
+      '巡检任务记录修复.md',
+      '年度盘点.md',
+    ]);
+  }
+
+  // Virtual workspace relative filePath match
+  const virtualTarget = resolveSmartNewFileTarget({
+    activeDocFilePath: '1.docx',
+    workspaceFolders: SAMPLE_FOLDERS,
+  });
+  assert.equal(virtualTarget.kind, 'workspace-folder');
+  if (virtualTarget.kind === 'workspace-folder') {
+    assert.equal(virtualTarget.folderId, 'f-2');
+    assert.equal(virtualTarget.relativeSubDir, undefined);
+    assert.deepEqual(virtualTarget.allowedFileTypes, ['docx']);
+  }
+});
+
+test('resolveSmartNewFileTarget falls back to first mounted folder, defaultDocDir, or draft', () => {
+  // Active doc is an unbound welcome tab, but user has mounted project folder `问题记录`
+  const firstMounted = resolveSmartNewFileTarget({
+    activeDocFilePath: undefined,
+    workspaceFolders: SAMPLE_FOLDERS,
+  });
+  assert.equal(firstMounted.kind, 'workspace-folder');
+  if (firstMounted.kind === 'workspace-folder') {
+    assert.equal(firstMounted.folderId, 'f-1');
+    assert.equal(firstMounted.locationLabel, '问题记录');
+  }
+
+  // No workspace folders mounted, native defaultDocDir configured
+  const defaultDirTarget = resolveSmartNewFileTarget({
+    workspaceFolders: [],
+    defaultDocDir: 'C:\\Users\\Demo\\Documents\\Notes',
+    canWriteDefaultDocDir: true,
+  });
+  assert.deepEqual(defaultDirTarget, {
+    kind: 'default-doc-dir',
+    dirPath: 'C:\\Users\\Demo\\Documents\\Notes',
+    locationLabel: 'Notes',
+  });
+
+  // Pure web scratchpad with no project folder
+  const draftTarget = resolveSmartNewFileTarget({
+    workspaceFolders: [],
+  });
+  assert.deepEqual(draftTarget, { kind: 'draft' });
+});

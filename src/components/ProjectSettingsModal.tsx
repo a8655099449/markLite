@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, X } from './ThemedIcons';
+import { useI18n } from '../i18n';
 import { FileTypeIcon } from './FileTypeIcon';
 import { StyleIcon } from './StyleIcon';
 import {
@@ -34,6 +35,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
   onClose,
   onSaveAllowedFileTypes,
 }) => {
+  const { isEn, tr } = useI18n();
   const [selectedSet, setSelectedSet] = useState<Set<ProjectFileTypeId>>(() => {
     const init = folder?.allowedFileTypes?.length
       ? folder.allowedFileTypes
@@ -132,7 +134,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                 id="project-settings-modal-title"
                 className="text-sm font-semibold text-ink truncate"
               >
-                项目设置 · {folder.folderName}
+                {tr(`项目设置 · ${folder.folderName}`, `Project Settings · ${folder.folderName}`)}
               </h2>
               <p
                 title={folder.rootPath || folder.folderName}
@@ -146,7 +148,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭项目设置"
+            aria-label={tr('关闭项目设置', 'Close project settings')}
             className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" aria-hidden="true" />
@@ -156,16 +158,24 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
         {/* Body */}
         <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-3.5">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <div className="text-xs font-medium text-ink">只展示的文件类型</div>
+            <div className="text-xs font-medium text-ink">
+              {tr('只展示的文件类型', 'Visible File Types')}
+            </div>
             <div className="text-xs text-ink-muted tabular-nums">
               <span>
-                已选 {selectedSet.size} / {ALL_PROJECT_FILE_TYPE_IDS.length} 类
+                {tr(
+                  `已选 ${selectedSet.size} / ${ALL_PROJECT_FILE_TYPE_IDS.length} 类`,
+                  `${selectedSet.size} / ${ALL_PROJECT_FILE_TYPE_IDS.length} types`
+                )}
               </span>
               <span aria-hidden="true" className="mx-1.5">
                 ·
               </span>
               <span>
-                展示 {visibleFileCount} / {typeCounts.total} 个文件
+                {tr(
+                  `展示 ${visibleFileCount} / ${typeCounts.total} 个文件`,
+                  `${visibleFileCount} / ${typeCounts.total} files shown`
+                )}
               </span>
             </div>
           </div>
@@ -173,7 +183,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
           {/* Presets Bar */}
           <div
             role="group"
-            aria-label="文件类型快捷预设"
+            aria-label={tr('文件类型快捷预设', 'File type presets')}
             className="flex items-center justify-between gap-1.5 flex-wrap"
           >
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -191,7 +201,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                         : 'bg-subtle text-ink-secondary hover:text-ink hover:bg-hover'
                     }`}
                   >
-                    {preset.label}
+                    {isEn ? preset.labelEn : preset.label}
                   </button>
                 );
               })}
@@ -201,15 +211,16 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
               onClick={() => setSelectedSet(new Set())}
               className="px-2 py-1 rounded-lg text-[11px] text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
             >
-              清空重选
+              {tr('清空重选', 'Clear All')}
             </button>
           </div>
 
-          {/* 11 Fine-Grained File Types Grid */}
+          {/* 12 Fine-Grained File Types Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
             {PROJECT_FILE_TYPES.map((opt) => {
               const checked = selectedSet.has(opt.id);
               const count = typeCounts.byType[opt.id] || 0;
+              const optLabel = isEn ? opt.labelEn : opt.label;
               return (
                 <label
                   key={opt.id}
@@ -224,7 +235,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                       type="checkbox"
                       checked={checked}
                       onChange={() => toggleType(opt.id)}
-                      aria-label={opt.label}
+                      aria-label={optLabel}
                       className="sr-only"
                     />
                     <span
@@ -242,7 +253,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                       className="w-4 h-4 shrink-0"
                     />
                     <div className="min-w-0">
-                      <div className="text-xs font-medium truncate">{opt.label}</div>
+                      <div className="text-xs font-medium truncate">{optLabel}</div>
                       <div className="text-[11px] text-ink-muted truncate">
                         {opt.extensionsLabel}
                       </div>
@@ -263,7 +274,10 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
 
           {isEmptySelection && (
             <p role="alert" className="text-xs text-amber-600 dark:text-amber-400">
-              请至少勾选一种要在该项目目录树中展示的文件类型。
+              {tr(
+                '请至少勾选一种要在该项目目录树中展示的文件类型。',
+                'Select at least one file type to display in this project tree.'
+              )}
             </p>
           )}
         </div>
@@ -280,7 +294,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                 }}
                 className="px-2.5 py-1.5 rounded-lg text-xs text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
               >
-                恢复展示全部
+                {tr('恢复展示全部', 'Reset to All Types')}
               </button>
             )}
           </div>
@@ -291,7 +305,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
               onClick={onClose}
               className="px-3.5 py-1.5 rounded-lg border border-hairline text-xs text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
             >
-              取消
+              {tr('取消', 'Cancel')}
             </button>
             <button
               type="button"
@@ -299,7 +313,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
               onClick={handleSave}
               className="px-4 py-1.5 rounded-lg bg-accent text-accent-fg text-xs font-medium hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer whitespace-nowrap"
             >
-              保存设置
+              {tr('保存设置', 'Save Settings')}
             </button>
           </div>
         </div>
