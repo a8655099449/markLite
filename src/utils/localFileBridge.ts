@@ -3376,3 +3376,129 @@ export async function listenTauriEvent<T = unknown>(
   }
 }
 
+export interface NativeClipboardEntry {
+  id: string;
+  kind: 'text' | 'image';
+  text: string;
+  preview: string;
+  imagePath?: string;
+  thumbnailDataUrl?: string;
+  width?: number;
+  height?: number;
+  byteSize?: number;
+  charCount: number;
+  category: 'json' | 'url' | 'color' | 'timestamp' | 'code' | 'image' | 'text';
+  pinned: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export async function listNativeClipboardHistoryNative(): Promise<NativeClipboardEntry[]> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return [];
+  try {
+    const res = await invoke<NativeClipboardEntry[]>('list_native_clipboard_history');
+    return Array.isArray(res) ? res : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function recordNativeClipboardTextNative(text: string): Promise<NativeClipboardEntry[]> {
+  const invoke = getTauriInvoke();
+  if (!invoke || !text.trim()) return [];
+  try {
+    const res = await invoke<NativeClipboardEntry[]>('record_native_clipboard_text', { text });
+    return Array.isArray(res) ? res : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function writeNativeClipboardItemNative(
+  id: string
+): Promise<{ ok: boolean; error?: string }> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return { ok: false, error: 'Not running in desktop app' };
+  try {
+    const written = await invoke<boolean>('write_native_clipboard_item', { id });
+    return { ok: Boolean(written) };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export async function togglePinNativeClipboardItemNative(
+  id: string
+): Promise<NativeClipboardEntry[]> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return [];
+  try {
+    const res = await invoke<NativeClipboardEntry[]>('toggle_pin_native_clipboard_item', { id });
+    return Array.isArray(res) ? res : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteNativeClipboardItemNative(
+  id: string
+): Promise<NativeClipboardEntry[]> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return [];
+  try {
+    const res = await invoke<NativeClipboardEntry[]>('delete_native_clipboard_item', { id });
+    return Array.isArray(res) ? res : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function clearUnpinnedNativeClipboardItemsNative(): Promise<NativeClipboardEntry[]> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return [];
+  try {
+    const res = await invoke<NativeClipboardEntry[]>('clear_unpinned_native_clipboard_items');
+    return Array.isArray(res) ? res : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function readNativeClipboardImageDataUrlNative(id: string): Promise<string | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  try {
+    const res = await invoke<string>('read_native_clipboard_image_data_url', { id });
+    return typeof res === 'string' && res.startsWith('data:image/') ? res : null;
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeNativeClipboardChanged(onChange: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const win = window as unknown as { __TAURI__?: TauriInvokeGlobal };
+  const listen = win.__TAURI__?.event?.listen;
+  if (!listen) return () => {};
+
+  let disposed = false;
+  let unlistenFn: (() => void) | null = null;
+  listen<unknown>('marklite-clipboard-changed', () => {
+    if (!disposed) onChange();
+  })
+    .then((fn) => {
+      if (disposed) fn();
+      else unlistenFn = fn;
+    })
+    .catch(() => {});
+
+  return () => {
+    disposed = true;
+    if (unlistenFn) unlistenFn();
+  };
+}
+

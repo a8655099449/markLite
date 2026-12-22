@@ -351,6 +351,7 @@ const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
             return (
               <li key={entry.relativePath}>
                 <div
+                  onClick={() => onToggleSubDir(dirKey, isExpanded)}
                   onContextMenu={(e) => {
                     if (onContextMenuDir) {
                       onContextMenuDir(e, folderId, entry);
@@ -382,7 +383,7 @@ const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
                     }
                   }}
                   style={{ paddingLeft: padLeft }}
-                  className={`group w-full pr-1.5 py-1 rounded-md flex items-center justify-between gap-1 transition-colors duration-100 ${
+                  className={`group w-full pr-1.5 py-1 rounded-md flex items-center justify-between gap-1 cursor-pointer transition-colors duration-100 ${
                     isDropTarget
                       ? 'bg-accent/15 text-ink ring-1 ring-accent/40'
                       : 'text-ink-secondary hover:text-ink hover:bg-hover/70'
@@ -391,7 +392,10 @@ const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
                   <button
                     type="button"
                     aria-expanded={isExpanded}
-                    onClick={() => onToggleSubDir(dirKey, isExpanded)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleSubDir(dirKey, isExpanded);
+                    }}
                     className="flex-1 min-w-0 flex items-center gap-1.5 text-left text-xs cursor-pointer"
                   >
                     <StyleIcon
@@ -1089,6 +1093,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                     <div
                       key={doc.id}
                       title={doc.filePath || docTitle}
+                      onClick={isRenaming ? undefined : () => onSelectDoc(doc.id)}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
@@ -1097,6 +1102,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                         setFileContext({ kind: 'pinned', doc, ...pos });
                       }}
                       className={`group flex items-center justify-between gap-1 rounded-md px-2 py-1.5 transition-colors ${
+                        isRenaming ? '' : 'cursor-pointer'
+                      } ${
                         isActive
                           ? 'bg-subtle text-ink'
                           : 'text-ink-secondary hover:bg-hover/70 hover:text-ink'
@@ -1141,7 +1148,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                             })
                           }
                           onDragEnd={() => setActiveSidebarDragPayload(null)}
-                          onClick={() => onSelectDoc(doc.id)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectDoc(doc.id);
+                          }}
                           className="flex-1 min-w-0 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-accent rounded flex items-center gap-1.5"
                         >
                           <FileTypeIcon
@@ -1168,7 +1178,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                       {!isRenaming && (
                         <button
                           type="button"
-                          onClick={() => onTogglePinDoc(doc.id)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onTogglePinDoc(doc.id);
+                          }}
                           aria-label={tr(
                             `取消置顶 ${docTitle}`,
                             `Unpin ${docTitle}`
@@ -1220,6 +1233,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                         `${draftTitle}（未落盘临时文稿 · 按 Ctrl+S 保存到本地 · 可拖入视图或分栏）`,
                         `${draftTitle} (Unsaved draft · Press Ctrl+S to save · Drag to editor or split pane)`
                       )}
+                      onClick={isRenaming ? undefined : () => onSelectDoc(doc.id)}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
@@ -1228,6 +1242,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                         setFileContext({ kind: 'pinned', doc, ...pos });
                       }}
                       className={`group flex items-center justify-between gap-1 rounded-md px-2 py-1 transition-colors ${
+                        isRenaming ? '' : 'cursor-pointer'
+                      } ${
                         isActive
                           ? 'bg-subtle text-ink'
                           : 'text-ink-secondary hover:bg-hover/70 hover:text-ink'
@@ -1272,7 +1288,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                             })
                           }
                           onDragEnd={() => setActiveSidebarDragPayload(null)}
-                          onClick={() => onSelectDoc(doc.id)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectDoc(doc.id);
+                          }}
                           className="flex-1 min-w-0 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-accent rounded flex items-center gap-1.5"
                         >
                           <FileTypeIcon
@@ -1299,7 +1318,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                       {!isRenaming && (
                         <button
                           type="button"
-                          onClick={() => onCloseDoc(doc.id)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onCloseDoc(doc.id);
+                          }}
                           aria-label={tr(
                             `关闭临时文稿 ${draftTitle}`,
                             `Close draft ${draftTitle}`
@@ -1505,7 +1527,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               </div>
             )}
 
-            <div className="space-y-1">
+            <div className="space-y-0.5">
               {workspaceFolders.length === 0 && supportsFolderPicker && (
                 <button
                   type="button"
@@ -1533,6 +1555,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 return (
                   <div key={folder.id} className="space-y-0.5">
                     <div
+                      onClick={() => handleToggleRootFolder(persistKey, isExpanded)}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
@@ -1567,7 +1590,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                           void onMoveWorkspaceFile(folder.id, srcPath, folder.rootPath);
                         }
                       }}
-                      className={`group flex items-center justify-between gap-1 px-1.5 py-1 rounded-md transition-colors duration-100 ${
+                      className={`group flex items-center justify-between gap-1 px-1.5 py-1.5 rounded-md cursor-pointer transition-colors duration-100 ${
                         isRootDropTarget
                           ? 'bg-accent/15 ring-1 ring-accent/40'
                           : 'hover:bg-hover/60'
@@ -1576,8 +1599,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                       <button
                         type="button"
                         aria-expanded={isExpanded}
-                        onClick={() => handleToggleRootFolder(persistKey, isExpanded)}
-                        className="flex-1 min-w-0 flex items-center gap-1.5 text-left text-xs font-medium text-ink-secondary hover:text-ink cursor-pointer"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleToggleRootFolder(persistKey, isExpanded);
+                        }}
+                        className="flex-1 min-w-0 flex items-center gap-1.5 text-left text-xs font-medium text-ink-secondary group-hover:text-ink cursor-pointer"
                       >
                         <StyleIcon
                           name={isExpanded ? 'folder-open' : 'folder'}
@@ -1799,15 +1825,21 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
         {/* Bottom Docked Section: 最近使用 (Single Two-State Time Icon) */}
         <div className="shrink-0 border-t border-hairline bg-surface px-2 py-1.5">
-          <div className="group flex items-center justify-between gap-1 px-1.5 py-1 rounded-md hover:bg-hover/60 transition-colors">
+          <div
+            onClick={() => setRecentExpanded((prev) => !prev)}
+            className="group flex items-center justify-between gap-1 px-1.5 py-1 rounded-md hover:bg-hover/60 cursor-pointer transition-colors"
+          >
             <button
               type="button"
               aria-expanded={recentExpanded}
-              onClick={() => setRecentExpanded((prev) => !prev)}
+              onClick={(e) => {
+                e.stopPropagation();
+                setRecentExpanded((prev) => !prev);
+              }}
               className={`flex-1 min-w-0 flex items-center gap-1.5 text-left text-xs transition-colors cursor-pointer ${
                 recentExpanded
                   ? 'font-semibold text-ink'
-                  : 'font-medium text-ink-secondary hover:text-ink'
+                  : 'font-medium text-ink-secondary group-hover:text-ink'
               }`}
             >
               <StyleIcon

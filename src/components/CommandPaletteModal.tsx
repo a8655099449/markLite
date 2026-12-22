@@ -14,6 +14,7 @@ import {
   FolderOpen,
   Globe,
   History,
+  Image as ImageIcon,
   Lock,
   Paintbrush,
   Pin,
@@ -26,9 +27,12 @@ import {
   Terminal,
   Trash2,
   X,
+  ZoomIn,
 } from './ThemedIcons';
 import type { MarkdownDocument } from '../types/editor';
 import {
+  clearUnpinnedNativeClipboardItemsNative,
+  deleteNativeClipboardItemNative,
   getAppIconsBatchNative,
   getCachedAppIcon,
   getSystemNetworkInfoNative,
@@ -36,11 +40,18 @@ import {
   killProcessByPidNative,
   launchInstalledAppNative,
   listInstalledAppsNative,
+  listNativeClipboardHistoryNative,
   queryListeningPortsNative,
+  readNativeClipboardImageDataUrlNative,
+  recordNativeClipboardTextNative,
   searchDiskIndexContentNative,
   searchDiskIndexFilesNative,
+  subscribeNativeClipboardChanged,
+  togglePinNativeClipboardItemNative,
+  writeNativeClipboardItemNative,
   type InstalledAppEntry,
   type ListeningPortEntry,
+  type NativeClipboardEntry,
   type SystemNetworkInfo,
   type WorkspaceTreeEntry,
 } from '../utils/localFileBridge';
@@ -274,12 +285,37 @@ function renderCategoryIcon(category: SuperCardCategory) {
   }
 }
 
+function mapNativeClipboardEntries(rows: NativeClipboardEntry[]): ClipboardHistoryEntry[] {
+  return rows.map((row) => ({
+    id: row.id,
+    kind: row.kind === 'image' ? 'image' : 'text',
+    text: row.text,
+    preview: row.preview,
+    imagePath: row.imagePath,
+    thumbnailDataUrl: row.thumbnailDataUrl,
+    imageDataUrl: row.thumbnailDataUrl,
+    width: row.width,
+    height: row.height,
+    byteSize: row.byteSize,
+    isNative: true,
+    charCount: row.charCount,
+    category: row.category,
+    pinned: row.pinned,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  }));
+}
+
 async function copyTextToClipboardSafe(text: string): Promise<boolean> {
   if (!text) return false;
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text);
-      recordClipboardText(text);
+      if (isTauriNativeClient()) {
+        void recordNativeClipboardTextNative(text);
+      } else {
+        recordClipboardText(text);
+      }
       return true;
     }
   } catch {
@@ -294,7 +330,11 @@ async function copyTextToClipboardSafe(text: string): Promise<boolean> {
     ta.select();
     document.execCommand('copy');
     document.body.removeChild(ta);
-    recordClipboardText(text);
+    if (isTauriNativeClient()) {
+      void recordNativeClipboardTextNative(text);
+    } else {
+      recordClipboardText(text);
+    }
     return true;
   } catch {
     return false;
@@ -348,6 +388,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const [clipHistory, setClipHistory] = useState<ClipboardHistoryEntry[]>(() =>
     loadClipboardHistory()
   );
+  const [clipKindFilter, setClipKindFilter] = useState<'all' | 'text' | 'image'>('all');
+  const [previewImageEntry, setPreviewImageEntry] = useState<ClipboardHistoryEntry | null>(null);
+  const [previewImageDataUrl, setPreviewImageDataUrl] = useState<string | null>(null);
+  const [previewImageLoading, setPreviewImageLoading] = useState(false);
   const [detectedClipboardText, setDetectedClipboardText] = useState('');
 
   const inputRef = useRef<HTMLInputElement>(null);
@@ -372,8 +416,33 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     return () => window.clearTimeout(t);
   }, [inlineToast]);
 
+  const refreshNativeClipboardHistory = useCallback(async () => {
+    if (!isNative) return;
+    const rows = await listNativeClipboardHistoryNative();
+    const mapped = mapNativeClipboardEntries(rows);
+    setClipHistory(mapped);
+    const latestTextItem = mapped.find((x) => x.kind === 'text');
+    if (latestTextItem?.text) {
+      setDetectedClipboardText(latestTextItem.text);
+    }
+  }, [isNative]);
+
   // Subscribe to clipboard history & app usage frecency stores
   useEffect(() => {
+    if (isNative) {
+      void refreshNativeClipboardHistory();
+      const unsubNativeClip = subscribeNativeClipboardChanged(() => {
+        void refreshNativeClipboardHistory();
+      });
+      setAppUsageMap(loadAppUsageMap());
+      const unsubUsage = subscribeAppUsage(() => {
+        setAppUsageMap(loadAppUsageMap());
+      });
+      return () => {
+        unsubNativeClip();
+        unsubUsage();
+      };
+    }
     setClipHistory(loadClipboardHistory());
     const unsubClip = subscribeClipboardHistory(() => {
       setClipHistory(loadClipboardHistory());
@@ -386,7 +455,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       unsubClip();
       unsubUsage();
     };
-  }, []);
+  }, [isNative, refreshNativeClipboardHistory]);
 
   // Initialize state when opened
   useEffect(() => {
@@ -408,30 +477,38 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       setRawInput('');
     }
     setActiveIdx(0);
+    setClipKindFilter('all');
+    setPreviewImageEntry(null);
+    setPreviewImageDataUrl(null);
+    setPreviewImageLoading(false);
     setDiskFileHits([]);
     setDiskContentHits([]);
     setCopiedRowId(null);
     setAppUsageMap(loadAppUsageMap());
 
-    // Seed auto-clipboard smart detection from tracked clipboard history (and non-intrusive browser read if granted)
-    const latestHist = loadClipboardHistory();
-    const latestTextItem = latestHist.find((x) => x.kind === 'text');
-    setDetectedClipboardText(latestTextItem?.text || '');
+    if (isNative) {
+      void refreshNativeClipboardHistory();
+    } else {
+      // Seed auto-clipboard smart detection from tracked clipboard history (and non-intrusive browser read if granted)
+      const latestHist = loadClipboardHistory();
+      const latestTextItem = latestHist.find((x) => x.kind === 'text');
+      setDetectedClipboardText(latestTextItem?.text || '');
 
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
-      // Attempt quiet read if document has focus & permission is already granted
-      void navigator.clipboard
-        .readText()
-        .then((txt) => {
-          const clean = (txt || '').trim();
-          if (clean && clean.length <= 16000) {
-            setDetectedClipboardText(clean);
-            recordClipboardText(clean);
-          }
-        })
-        .catch(() => {
-          // Silently ignore when clipboard read requires explicit click gesture
-        });
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+        // Attempt quiet read if document has focus & permission is already granted
+        void navigator.clipboard
+          .readText()
+          .then((txt) => {
+            const clean = (txt || '').trim();
+            if (clean && clean.length <= 16000) {
+              setDetectedClipboardText(clean);
+              recordClipboardText(clean);
+            }
+          })
+          .catch(() => {
+            // Silently ignore when clipboard read requires explicit click gesture
+          });
+      }
     }
 
     if (isNative) {
@@ -445,7 +522,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       const len = el.value.length;
       el.setSelectionRange(len, len);
     });
-  }, [initialMode, isNative, open]);
+  }, [initialMode, isNative, open, refreshNativeClipboardHistory]);
 
   const isCommandPrefix = rawInput.trimStart().startsWith('>');
   const effectiveTab: SuperPanelTab = isCommandPrefix ? 'commands' : panelTab;
@@ -634,7 +711,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
     // 2. Clipboard History tab
     if (effectiveTab === 'clipboard') {
-      return filterClipboardEntryList(clipHistory, query).map((entry) => ({
+      return filterClipboardEntryList(clipHistory, query, clipKindFilter).map((entry) => ({
         kind: 'clipboard-item' as const,
         key: `clip:${entry.id}`,
         entry,
@@ -991,6 +1068,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     appUsageMap,
     autoClipboardCards,
     clipHistory,
+    clipKindFilter,
     commands,
     diskContentHits,
     diskFileHits,
@@ -1174,19 +1252,71 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     }
 
     if (item.kind === 'clipboard-item') {
-      if (shiftKey && onInsertIntoActiveDoc && item.entry.kind === 'text') {
-        onInsertIntoActiveDoc(item.entry.text);
-        onClose();
+      const clip = item.entry;
+      if (shiftKey && onInsertIntoActiveDoc) {
+        if (clip.kind === 'text') {
+          onInsertIntoActiveDoc(clip.text);
+          onClose();
+          return;
+        }
+        if (clip.kind === 'image') {
+          void (async () => {
+            const fullUrl = clip.isNative
+              ? (await readNativeClipboardImageDataUrlNative(clip.id)) ||
+                clip.thumbnailDataUrl ||
+                clip.imageDataUrl
+              : clip.imageDataUrl || clip.thumbnailDataUrl;
+            if (fullUrl) {
+              onInsertIntoActiveDoc(`![${clip.preview}](${fullUrl})`);
+              onClose();
+            } else {
+              notify(tr('读取剪贴板原图失败', 'Failed to read clipboard image'));
+            }
+          })();
+          return;
+        }
+      }
+
+      if (clip.isNative) {
+        void writeNativeClipboardItemNative(clip.id).then((res) => {
+          if (res.ok) {
+            setCopiedRowId(item.key);
+            window.setTimeout(() => {
+              setCopiedRowId((cur) => (cur === item.key ? null : cur));
+            }, 1200);
+            notify(
+              clip.kind === 'image'
+                ? tr(
+                    '已复制图片到系统剪贴板，可直接 Ctrl+V 粘贴',
+                    'Image copied to system clipboard — press Ctrl+V to paste'
+                  )
+                : tr(
+                    `已复制：${clip.text.replace(/\s+/g, ' ').slice(0, 36)}`,
+                    `Copied: ${clip.text.replace(/\s+/g, ' ').slice(0, 36)}`
+                  )
+            );
+            if (standaloneWindow) {
+              window.setTimeout(() => onClose(), 80);
+            }
+          } else if (clip.kind === 'text') {
+            void handleCopyAction(clip.text, item.key);
+          } else {
+            notify(res.error || tr('写入系统剪贴板图片失败', 'Failed to copy image to clipboard'));
+          }
+        });
         return;
       }
-      if (item.entry.kind === 'image' && item.entry.imageDataUrl) {
+
+      if (clip.kind === 'image' && (clip.imageDataUrl || clip.thumbnailDataUrl)) {
         if (onInsertIntoActiveDoc) {
-          onInsertIntoActiveDoc(`![${item.entry.preview}](${item.entry.imageDataUrl})`);
+          onInsertIntoActiveDoc(`![${clip.preview}](${clip.imageDataUrl || clip.thumbnailDataUrl})`);
           onClose();
+        } else {
+          notify(tr('网页模式下请使用桌面端复制剪贴板图片', 'Desktop app required for OS image clipboard'));
         }
         return;
       }
-      void handleCopyAction(item.entry.text, item.key);
+      void handleCopyAction(clip.text, item.key);
       return;
     }
 
@@ -1294,8 +1424,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       onClick={(e) => e.stopPropagation()}
       className={
         standaloneWindow
-          ? 'w-screen h-screen bg-surface text-ink flex flex-col overflow-hidden border border-hairline rounded-2xl'
-          : 'w-full max-w-2xl rounded-2xl border border-hairline bg-surface shadow-2xl overflow-hidden flex flex-col max-h-[78vh]'
+          ? 'relative w-screen h-screen bg-surface text-ink flex flex-col overflow-hidden border border-hairline rounded-2xl'
+          : 'relative w-full max-w-2xl rounded-2xl border border-hairline bg-surface shadow-2xl overflow-hidden flex flex-col max-h-[78vh]'
       }
     >
       {/* Top Super Input Row */}
@@ -1319,7 +1449,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           onPaste={(e) => {
             const pasted = e.clipboardData?.getData('text/plain');
             if (pasted && pasted.trim()) {
-              recordClipboardText(pasted);
+              if (isNative) {
+                void recordNativeClipboardTextNative(pasted);
+              } else {
+                recordClipboardText(pasted);
+              }
               setDetectedClipboardText(pasted);
             }
           }}
@@ -1327,6 +1461,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             if (e.nativeEvent.isComposing) return;
             if (e.key === 'Escape') {
               e.preventDefault();
+              if (previewImageEntry) {
+                setPreviewImageEntry(null);
+                setPreviewImageDataUrl(null);
+                return;
+              }
               onClose();
               return;
             }
@@ -1549,7 +1688,13 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             <button
               type="button"
               onClick={() => {
-                clearUnpinnedClipboardItems();
+                if (isNative) {
+                  void clearUnpinnedNativeClipboardItemsNative().then((rows) => {
+                    setClipHistory(mapNativeClipboardEntries(rows));
+                  });
+                } else {
+                  clearUnpinnedClipboardItems();
+                }
                 notify(tr('已清空未置顶的剪贴板记录', 'Cleared unpinned clipboard items'));
               }}
               className="px-2 py-0.5 rounded-md text-ink-muted hover:text-red-500 hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
@@ -1581,6 +1726,61 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           )}
         </div>
       </div>
+
+      {/* Clipboard Kind Filter Bar (All / Text / Images) */}
+      {effectiveTab === 'clipboard' && (
+        <div className="px-3.5 py-1.5 border-b border-hairline/70 bg-canvas/35 flex items-center justify-between gap-2 text-[11px]">
+          <div className="inline-flex items-center gap-1">
+            {(
+              [
+                { id: 'all', label: tr('全部', 'All'), count: clipHistory.length },
+                {
+                  id: 'text',
+                  label: tr('文本', 'Text'),
+                  count: clipHistory.filter((c) => c.kind === 'text').length,
+                },
+                {
+                  id: 'image',
+                  label: tr('图片', 'Images'),
+                  count: clipHistory.filter((c) => c.kind === 'image').length,
+                },
+              ] as const
+            ).map((pill) => {
+              const active = clipKindFilter === pill.id;
+              return (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => {
+                    setClipKindFilter(pill.id);
+                    setActiveIdx(0);
+                    inputRef.current?.focus();
+                  }}
+                  className={`px-2 py-0.5 rounded-md transition-colors cursor-pointer tabular-nums inline-flex items-center gap-1 ${
+                    active
+                      ? 'bg-accent/14 text-accent font-medium'
+                      : 'text-ink-muted hover:text-ink hover:bg-subtle/70'
+                  }`}
+                >
+                  {pill.id === 'image' && (
+                    <ImageIcon className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>{pill.label}</span>
+                  <span className="opacity-70">{pill.count}</span>
+                </button>
+              );
+            })}
+          </div>
+          {isNative && (
+            <span className="text-[10px] text-ink-muted truncate hidden sm:inline">
+              {tr(
+                '后台自动收录系统文字与截图 · 回车写回剪贴板直接 Ctrl+V',
+                'Auto-captures OS text & screenshots · Enter copies back for Ctrl+V'
+              )}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Special Banner for Web Mode Port Query (Honest, Zero Fake Processes!) */}
       {activePortCard && !isNative && (
@@ -1650,10 +1850,15 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                         `Ready (${installedApps.length} apps indexed) · Type app name, Pinyin, or initials to launch`
                       )
                 : effectiveTab === 'clipboard'
-                  ? tr(
-                      '暂无剪贴板记录。在编辑器中复制内容或点击右上角「粘贴识别」即可自动收录。',
-                      'No clipboard history yet. Copy text or click Paste to capture.'
-                    )
+                  ? clipKindFilter === 'image'
+                    ? tr(
+                        '暂无图片剪贴板记录。截图（Win+Shift+S / 微信截图）或在浏览器复制图片后会自动收录到这里。',
+                        'No clipboard images yet. Take a screenshot or copy an image anywhere to capture it automatically.'
+                      )
+                    : tr(
+                        '暂无剪贴板记录。复制文字或截图后会自动收录，也可点击右上角「粘贴识别」。',
+                        'No clipboard history yet. Copy text or screenshots anywhere to capture automatically.'
+                      )
                   : activePortCard && isNative
                     ? portsLoading
                       ? tr('正在扫描本机监听端口…', 'Scanning listening TCP ports…')
@@ -2087,6 +2292,18 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                   hour: '2-digit',
                   minute: '2-digit',
                 });
+                const thumbSrc = entry.entry.thumbnailDataUrl || entry.entry.imageDataUrl;
+                const openImageLightbox = () => {
+                  setPreviewImageEntry(entry.entry);
+                  setPreviewImageDataUrl(thumbSrc || null);
+                  if (entry.entry.isNative) {
+                    setPreviewImageLoading(true);
+                    void readNativeClipboardImageDataUrlNative(entry.entry.id).then((fullUrl) => {
+                      setPreviewImageLoading(false);
+                      if (fullUrl) setPreviewImageDataUrl(fullUrl);
+                    });
+                  }
+                };
                 return (
                   <div
                     key={entry.key}
@@ -2103,6 +2320,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                     <div className="min-w-0 flex items-center gap-2.5 flex-1">
                       {entry.entry.pinned ? (
                         <Pin className="w-3.5 h-3.5 text-amber-500 shrink-0" aria-hidden="true" />
+                      ) : entry.entry.kind === 'image' ? (
+                        <ImageIcon className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
                       ) : (
                         <ClipboardPaste
                           className="w-3.5 h-3.5 text-ink-muted shrink-0"
@@ -2110,13 +2329,23 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                         />
                       )}
 
-                      {entry.entry.kind === 'image' && entry.entry.imageDataUrl && (
-                        <img
-                          src={entry.entry.imageDataUrl}
-                          alt={entry.entry.preview}
-                          referrerPolicy="no-referrer"
-                          className="w-8 h-8 rounded object-cover border border-hairline shrink-0"
-                        />
+                      {entry.entry.kind === 'image' && thumbSrc && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openImageLightbox();
+                          }}
+                          title={tr('点击放大预览原图', 'Click to preview full image')}
+                          className="w-14 h-10 rounded-md overflow-hidden border border-hairline bg-canvas shrink-0 cursor-zoom-in hover:ring-2 hover:ring-accent/60 transition-all"
+                        >
+                          <img
+                            src={thumbSrc}
+                            alt={entry.entry.preview}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        </button>
                       )}
 
                       <div className="min-w-0 flex-1">
@@ -2128,7 +2357,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                           <span aria-hidden="true">·</span>
                           <span>
                             {entry.entry.kind === 'image'
-                              ? tr('图片', 'Image')
+                              ? entry.entry.width && entry.entry.height
+                                ? `${entry.entry.width}×${entry.entry.height}${entry.entry.byteSize ? ` · ${formatMemoryBytes(entry.entry.byteSize)}` : ''}`
+                                : tr('图片', 'Image')
                               : tr(`${entry.entry.charCount} 字符`, `${entry.entry.charCount} chars`)}
                           </span>
                           <span aria-hidden="true">·</span>
@@ -2138,6 +2369,19 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
+                      {entry.entry.kind === 'image' && thumbSrc && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openImageLightbox();
+                          }}
+                          title={tr('放大查看原图', 'Zoom preview')}
+                          className="opacity-0 group-hover:opacity-100 w-6 h-6 rounded flex items-center justify-center text-ink-muted hover:text-accent hover:bg-surface cursor-pointer"
+                        >
+                          <ZoomIn className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      )}
                       {entry.entry.kind === 'text' && (
                         <button
                           type="button"
@@ -2160,7 +2404,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                             e.stopPropagation();
                             activateItem(entry, true);
                           }}
-                          title={tr('插入当前文稿', 'Insert into active document')}
+                          title={tr('插入当前文稿 (Shift+Enter)', 'Insert into active document (Shift+Enter)')}
                           className="opacity-0 group-hover:opacity-100 px-1.5 py-0.5 rounded text-[10px] border border-hairline bg-surface text-ink-secondary hover:text-ink cursor-pointer whitespace-nowrap"
                         >
                           {tr('插入', 'Insert')}
@@ -2170,7 +2414,13 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          togglePinClipboardItem(entry.entry.id);
+                          if (entry.entry.isNative) {
+                            void togglePinNativeClipboardItemNative(entry.entry.id).then((rows) => {
+                              setClipHistory(mapNativeClipboardEntries(rows));
+                            });
+                          } else {
+                            togglePinClipboardItem(entry.entry.id);
+                          }
                         }}
                         aria-label={
                           entry.entry.pinned
@@ -2194,7 +2444,13 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          deleteClipboardItem(entry.entry.id);
+                          if (entry.entry.isNative) {
+                            void deleteNativeClipboardItemNative(entry.entry.id).then((rows) => {
+                              setClipHistory(mapNativeClipboardEntries(rows));
+                            });
+                          } else {
+                            deleteClipboardItem(entry.entry.id);
+                          }
                         }}
                         aria-label={tr('删除记录', 'Delete item')}
                         title={tr('删除记录', 'Delete')}
@@ -2203,7 +2459,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                         <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
                       <span className="text-[10px] text-ink-muted ml-1 whitespace-nowrap">
-                        {isCopied ? tr('已复制', 'Copied') : tr('复制', 'Copy')}
+                        {isCopied
+                          ? tr('已复制', 'Copied')
+                          : entry.entry.kind === 'image'
+                            ? tr('复制图片', 'Copy Img')
+                            : tr('复制', 'Copy')}
                       </span>
                     </div>
                   </div>
@@ -2553,6 +2813,95 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           </div>
         )}
       </div>
+
+      {/* Clipboard Image Full-Resolution Lightbox Overlay */}
+      {previewImageEntry && (
+        <div
+          onClick={() => {
+            setPreviewImageEntry(null);
+            setPreviewImageDataUrl(null);
+          }}
+          className="absolute inset-0 z-30 bg-black/75 backdrop-blur-[2px] flex flex-col items-center justify-center p-4 gap-3"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-full max-h-[82%] flex flex-col items-center gap-2.5 bg-surface border border-hairline rounded-xl p-3 shadow-2xl"
+          >
+            <div className="w-full flex items-center justify-between gap-3 text-xs">
+              <span className="font-medium text-ink truncate">
+                {previewImageEntry.preview}
+                {previewImageEntry.byteSize
+                  ? ` · ${formatMemoryBytes(previewImageEntry.byteSize)}`
+                  : ''}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setPreviewImageEntry(null);
+                  setPreviewImageDataUrl(null);
+                }}
+                aria-label={tr('关闭图片预览', 'Close image preview')}
+                className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-subtle cursor-pointer"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="relative flex-1 min-h-0 flex items-center justify-center overflow-hidden rounded-lg bg-canvas border border-hairline/70">
+              {previewImageDataUrl ? (
+                <img
+                  src={previewImageDataUrl}
+                  alt={previewImageEntry.preview}
+                  referrerPolicy="no-referrer"
+                  className="max-w-[78vw] max-h-[54vh] object-contain"
+                />
+              ) : (
+                <div className="px-10 py-12 text-xs text-ink-muted">
+                  {tr('正在加载原图…', 'Loading full image…')}
+                </div>
+              )}
+              {previewImageLoading && (
+                <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/65 text-white text-[10px]">
+                  {tr('加载原图中…', 'Loading HD…')}
+                </span>
+              )}
+            </div>
+            <div className="w-full flex items-center justify-end gap-2">
+              {onInsertIntoActiveDoc && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const entry = previewImageEntry;
+                    setPreviewImageEntry(null);
+                    setPreviewImageDataUrl(null);
+                    activateItem(
+                      { kind: 'clipboard-item', key: `clip:${entry.id}`, entry },
+                      true
+                    );
+                  }}
+                  className="px-2.5 py-1 rounded-lg border border-hairline bg-canvas text-xs text-ink-secondary hover:text-ink cursor-pointer"
+                >
+                  {tr('插入当前文稿', 'Insert into Document')}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  const entry = previewImageEntry;
+                  setPreviewImageEntry(null);
+                  setPreviewImageDataUrl(null);
+                  activateItem(
+                    { kind: 'clipboard-item', key: `clip:${entry.id}`, entry },
+                    false
+                  );
+                }}
+                className="px-3 py-1 rounded-lg bg-accent text-white text-xs font-medium hover:opacity-90 cursor-pointer"
+              >
+                {tr('复制到系统剪贴板', 'Copy to Clipboard')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Footer */}
       <div className="px-3.5 py-2 border-t border-hairline bg-canvas/50 flex items-center justify-between gap-3 text-[11px] text-ink-muted">

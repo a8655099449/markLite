@@ -1,7 +1,7 @@
 // Prevents an additional console window on Windows in release builds
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -15,6 +15,8 @@ use std::path::{Component, Path, PathBuf};
 #[cfg(windows)]
 use std::process::Child;
 use std::process::{Command, Stdio};
+#[cfg(windows)]
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -33,6 +35,7 @@ const QUICK_LAUNCHER_SHOW_EVENT: &str = "marklite-quick-launcher-show";
 const QUICK_APPEND_TODO_EVENT: &str = "marklite-quick-append-todo";
 const NATIVE_DRAG_DROP_EVENT: &str = "marklite-native-drag-drop";
 const OPEN_SETTINGS_EVENT: &str = "marklite-open-settings";
+const CLIPBOARD_CHANGED_EVENT: &str = "marklite-clipboard-changed";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1167,6 +1170,219 @@ fn collect_installed_apps_in_dir(
 struct AppIconCache(Mutex<HashMap<String, Option<String>>>);
 
 #[cfg(windows)]
+mod raw_png_codec {
+    fn crc32_ieee(data: &[u8]) -> u32 {
+        let mut crc: u32 = 0xFFFF_FFFF;
+        for &b in data {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                if (crc & 1) != 0 {
+                    crc = (crc >> 1) ^ 0xEDB8_8320;
+                } else {
+                    crc >>= 1;
+                }
+            }
+        }
+        !crc
+    }
+
+    fn adler32(data: &[u8]) -> u32 {
+        const MOD_ADLER: u32 = 65521;
+        let mut a: u32 = 1;
+        let mut b: u32 = 0;
+        for &byte in data {
+            a = (a + byte as u32) % MOD_ADLER;
+            b = (b + a) % MOD_ADLER;
+        }
+        (b << 16) | a
+    }
+
+    fn push_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], payload: &[u8]) {
+        out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        let crc_start = out.len();
+        out.extend_from_slice(chunk_type);
+        out.extend_from_slice(payload);
+        let crc = crc32_ieee(&out[crc_start..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+    }
+
+    pub fn encode_rgba_to_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+        let row_bytes = (width as usize) * 4;
+        let mut raw = Vec::with_capacity((row_bytes + 1) * (height as usize));
+        for y in 0..(height as usize) {
+            raw.push(0u8); // Filter type 0 (None)
+            let start = y * row_bytes;
+            raw.extend_from_slice(&rgba[start..start + row_bytes]);
+        }
+
+        // Uncompressed zlib stored blocks (fast & zero-dependency)
+        let mut zlib = Vec::with_capacity(raw.len() + 32);
+        zlib.push(0x78);
+        zlib.push(0x01);
+        let mut offset = 0usize;
+        while offset < raw.len() {
+            let chunk_len = (raw.len() - offset).min(65535);
+            let is_final = offset + chunk_len >= raw.len();
+            zlib.push(if is_final { 0x01 } else { 0x00 });
+            let len_u16 = chunk_len as u16;
+            zlib.extend_from_slice(&len_u16.to_le_bytes());
+            zlib.extend_from_slice(&(!len_u16).to_le_bytes());
+            zlib.extend_from_slice(&raw[offset..offset + chunk_len]);
+            offset += chunk_len;
+        }
+        zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+        let mut png = Vec::with_capacity(zlib.len() + 64);
+        png.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+
+        let mut ihdr = [0u8; 13];
+        ihdr[0..4].copy_from_slice(&width.to_be_bytes());
+        ihdr[4..8].copy_from_slice(&height.to_be_bytes());
+        ihdr[8] = 8; // bit depth
+        ihdr[9] = 6; // RGBA
+        push_png_chunk(&mut png, b"IHDR", &ihdr);
+        push_png_chunk(&mut png, b"IDAT", &zlib);
+        push_png_chunk(&mut png, b"IEND", &[]);
+        png
+    }
+
+    pub fn decode_stored_png_to_rgba(png: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+        if png.len() < 33 || png[0..8] != [137, 80, 78, 71, 13, 10, 26, 10] {
+            return None;
+        }
+        let mut pos = 8usize;
+        let mut width: u32 = 0;
+        let mut height: u32 = 0;
+        let mut zlib = Vec::new();
+        while pos + 12 <= png.len() {
+            let len = u32::from_be_bytes([png[pos], png[pos + 1], png[pos + 2], png[pos + 3]]) as usize;
+            let ctype = &png[pos + 4..pos + 8];
+            let data_start = pos + 8;
+            let data_end = data_start.checked_add(len)?;
+            if data_end + 4 > png.len() {
+                return None;
+            }
+            let payload = &png[data_start..data_end];
+            if ctype == b"IHDR" {
+                if payload.len() != 13 {
+                    return None;
+                }
+                width = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                height = u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]);
+                if payload[8] != 8 || payload[9] != 6 || width == 0 || height == 0 || width > 8192 || height > 8192 {
+                    return None;
+                }
+            } else if ctype == b"IDAT" {
+                zlib.extend_from_slice(payload);
+            } else if ctype == b"IEND" {
+                break;
+            }
+            pos = data_end + 4;
+        }
+        if width == 0 || height == 0 || zlib.len() < 7 {
+            return None;
+        }
+        let row_bytes = (width as usize).checked_mul(4)?;
+        let expected_raw = (row_bytes + 1).checked_mul(height as usize)?;
+        let mut raw = Vec::with_capacity(expected_raw);
+        let mut zpos = 2usize; // skip zlib header
+        loop {
+            if zpos + 5 > zlib.len() {
+                return None;
+            }
+            let hdr = zlib[zpos];
+            zpos += 1;
+            let bfinal = (hdr & 1) != 0;
+            let btype = (hdr >> 1) & 0x03;
+            if btype != 0 {
+                return None;
+            }
+            let blen = u16::from_le_bytes([zlib[zpos], zlib[zpos + 1]]) as usize;
+            let bnlen = u16::from_le_bytes([zlib[zpos + 2], zlib[zpos + 3]]);
+            zpos += 4;
+            if (blen as u16) != !bnlen || zpos + blen > zlib.len() {
+                return None;
+            }
+            raw.extend_from_slice(&zlib[zpos..zpos + blen]);
+            zpos += blen;
+            if bfinal {
+                break;
+            }
+        }
+        if raw.len() != expected_raw {
+            return None;
+        }
+        let mut rgba = Vec::with_capacity(row_bytes * (height as usize));
+        for y in 0..(height as usize) {
+            let row_start = y * (row_bytes + 1);
+            if raw[row_start] != 0 {
+                return None;
+            }
+            rgba.extend_from_slice(&raw[row_start + 1..row_start + 1 + row_bytes]);
+        }
+        Some((width, height, rgba))
+    }
+
+    pub fn downscale_rgba_thumbnail(width: u32, height: u32, rgba: &[u8], max_dim: u32) -> (u32, u32, Vec<u8>) {
+        if width <= max_dim && height <= max_dim {
+            return (width, height, rgba.to_vec());
+        }
+        let (tw, th) = if width >= height {
+            let tw = max_dim.max(1);
+            let th = (((height as u64) * (tw as u64) + (width as u64 / 2)) / (width as u64)).max(1) as u32;
+            (tw, th)
+        } else {
+            let th = max_dim.max(1);
+            let tw = (((width as u64) * (th as u64) + (height as u64 / 2)) / (height as u64)).max(1) as u32;
+            (tw, th)
+        };
+        let mut out = vec![0u8; (tw as usize) * (th as usize) * 4];
+        let w = width as usize;
+        let h = height as usize;
+        let tw_u = tw as usize;
+        let th_u = th as usize;
+        for ty in 0..th_u {
+            let sy0 = (ty * h) / th_u;
+            let sy1 = (((ty + 1) * h) / th_u).max(sy0 + 1).min(h);
+            let sy_step = ((sy1 - sy0) / 4).max(1);
+            for tx in 0..tw_u {
+                let sx0 = (tx * w) / tw_u;
+                let sx1 = (((tx + 1) * w) / tw_u).max(sx0 + 1).min(w);
+                let sx_step = ((sx1 - sx0) / 4).max(1);
+                let mut r_sum: u32 = 0;
+                let mut g_sum: u32 = 0;
+                let mut b_sum: u32 = 0;
+                let mut a_sum: u32 = 0;
+                let mut count: u32 = 0;
+                let mut sy = sy0;
+                while sy < sy1 {
+                    let row_off = sy * w * 4;
+                    let mut sx = sx0;
+                    while sx < sx1 {
+                        let idx = row_off + sx * 4;
+                        r_sum += rgba[idx] as u32;
+                        g_sum += rgba[idx + 1] as u32;
+                        b_sum += rgba[idx + 2] as u32;
+                        a_sum += rgba[idx + 3] as u32;
+                        count += 1;
+                        sx += sx_step;
+                    }
+                    sy += sy_step;
+                }
+                let dst = (ty * tw_u + tx) * 4;
+                if count > 0 {
+                    out[dst] = (r_sum / count) as u8;
+                    out[dst + 1] = (g_sum / count) as u8;
+                    out[dst + 2] = (b_sum / count) as u8;
+                    out[dst + 3] = (a_sum / count) as u8;
+                }
+            }
+        }
+        (tw, th, out)
+    }
+}
+
+#[cfg(windows)]
 mod win_app_icon {
     use super::encode_base64;
     use std::ffi::OsStr;
@@ -1278,81 +1494,6 @@ mod win_app_icon {
             usage: u32,
         ) -> i32;
         fn DeleteObject(ho: isize) -> i32;
-    }
-
-    fn crc32_ieee(data: &[u8]) -> u32 {
-        let mut crc: u32 = 0xFFFF_FFFF;
-        for &b in data {
-            crc ^= b as u32;
-            for _ in 0..8 {
-                if (crc & 1) != 0 {
-                    crc = (crc >> 1) ^ 0xEDB8_8320;
-                } else {
-                    crc >>= 1;
-                }
-            }
-        }
-        !crc
-    }
-
-    fn adler32(data: &[u8]) -> u32 {
-        const MOD_ADLER: u32 = 65521;
-        let mut a: u32 = 1;
-        let mut b: u32 = 0;
-        for &byte in data {
-            a = (a + byte as u32) % MOD_ADLER;
-            b = (b + a) % MOD_ADLER;
-        }
-        (b << 16) | a
-    }
-
-    fn push_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], payload: &[u8]) {
-        out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-        let crc_start = out.len();
-        out.extend_from_slice(chunk_type);
-        out.extend_from_slice(payload);
-        let crc = crc32_ieee(&out[crc_start..]);
-        out.extend_from_slice(&crc.to_be_bytes());
-    }
-
-    fn encode_rgba_to_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
-        let row_bytes = (width as usize) * 4;
-        let mut raw = Vec::with_capacity((row_bytes + 1) * (height as usize));
-        for y in 0..(height as usize) {
-            raw.push(0u8); // Filter type 0 (None)
-            let start = y * row_bytes;
-            raw.extend_from_slice(&rgba[start..start + row_bytes]);
-        }
-
-        // Uncompressed zlib stored blocks (fast & zero-dependency)
-        let mut zlib = Vec::with_capacity(raw.len() + 32);
-        zlib.push(0x78);
-        zlib.push(0x01);
-        let mut offset = 0usize;
-        while offset < raw.len() {
-            let chunk_len = (raw.len() - offset).min(65535);
-            let is_final = offset + chunk_len >= raw.len();
-            zlib.push(if is_final { 0x01 } else { 0x00 });
-            let len_u16 = chunk_len as u16;
-            zlib.extend_from_slice(&len_u16.to_le_bytes());
-            zlib.extend_from_slice(&(!len_u16).to_le_bytes());
-            zlib.extend_from_slice(&raw[offset..offset + chunk_len]);
-            offset += chunk_len;
-        }
-        zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
-
-        let mut png = Vec::with_capacity(zlib.len() + 64);
-        png.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
-
-        let mut ihdr = [0u8; 13];
-        ihdr[0..4].copy_from_slice(&width.to_be_bytes());
-        ihdr[4..8].copy_from_slice(&height.to_be_bytes());
-        ihdr[8] = 8; // bit depth
-        ihdr[9] = 6; // RGBA
-        push_png_chunk(&mut png, b"IHDR", &ihdr);
-        push_png_chunk(&mut png, b"IDAT", &zlib);
-        push_png_chunk(&mut png, b"IEND", &[]);
-        png
     }
 
     pub fn extract_icon_data_url(path: &str) -> Option<String> {
@@ -1507,7 +1648,7 @@ mod win_app_icon {
                     for px in bgra.chunks_exact_mut(4) {
                         px.swap(0, 2);
                     }
-                    let png = encode_rgba_to_png(w as u32, h as u32, &bgra);
+                    let png = super::raw_png_codec::encode_rgba_to_png(w as u32, h as u32, &bgra);
                     Some(format!("data:image/png;base64,{}", encode_base64(&png)))
                 })();
 
@@ -1526,6 +1667,1020 @@ mod win_app_icon {
             }
             result
         }
+    }
+}
+
+// ============================================================================
+// System-Level Clipboard History (Text + Full-HD Images, Background Watcher)
+// ============================================================================
+
+const MAX_NATIVE_CLIPBOARD_ENTRIES: usize = 80;
+const MAX_NATIVE_UNPINNED_IMAGES: usize = 20;
+const MAX_NATIVE_TEXT_CHARS: usize = 16_000;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeClipboardEntry {
+    id: String,
+    kind: String, // "text" | "image"
+    text: String,
+    preview: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thumbnail_data_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    height: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    byte_size: Option<u64>,
+    char_count: usize,
+    category: String,
+    pinned: bool,
+    created_at: u64,
+    updated_at: u64,
+    #[serde(default)]
+    content_hash: String,
+}
+
+fn now_millis_u64() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn fnv1a_64_hex(prefix: &[u8], parts: &[&[u8]]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in prefix {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    for part in parts {
+        for &b in *part {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    format!("{:016x}", hash)
+}
+
+fn detect_native_clipboard_category(text: &str, kind: &str) -> String {
+    if kind == "image" {
+        return "image".to_string();
+    }
+    let s = text.trim();
+    if (s.starts_with("http://") || s.starts_with("https://"))
+        && !s.chars().any(char::is_whitespace)
+    {
+        return "url".to_string();
+    }
+    if s.starts_with('#') {
+        let hex = &s[1..];
+        if (hex.len() == 3 || hex.len() == 6 || hex.len() == 8)
+            && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return "color".to_string();
+        }
+    }
+    let lower = s.to_ascii_lowercase();
+    if lower.starts_with("rgb(")
+        || lower.starts_with("rgba(")
+        || lower.starts_with("hsl(")
+        || lower.starts_with("hsla(")
+    {
+        return "color".to_string();
+    }
+    if (s.len() == 10 || s.len() == 13) && s.bytes().all(|b| b.is_ascii_digit()) {
+        return "timestamp".to_string();
+    }
+    if (s.starts_with('{') && s.ends_with('}')) || (s.starts_with('[') && s.ends_with(']')) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(s) {
+            if val.is_object() || val.is_array() {
+                return "json".to_string();
+            }
+        }
+    }
+    let has_code_punct =
+        s.contains('{') || s.contains('}') || s.contains(';') || s.contains("=>");
+    let has_code_kw = s.contains("const ")
+        || s.contains("let ")
+        || s.contains("var ")
+        || s.contains("function ")
+        || s.contains("import ")
+        || s.contains("export ")
+        || s.contains("return ")
+        || s.contains("class ")
+        || s.contains("interface ")
+        || s.contains("SELECT ")
+        || s.contains("INSERT ")
+        || s.contains("def ")
+        || s.contains("fn ")
+        || s.contains("pub ");
+    if has_code_punct && (has_code_kw || s.contains('\n')) {
+        return "code".to_string();
+    }
+    "text".to_string()
+}
+
+fn build_native_text_preview(text: &str) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed.chars().take(140).collect()
+}
+
+#[cfg(windows)]
+mod win_clipboard {
+    const CF_DIB: u32 = 8;
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+    const BI_RGB: u32 = 0;
+    const BI_BITFIELDS: u32 = 3;
+    const MAX_DIM: u32 = 8192;
+    const MAX_PIXELS: u64 = 25_000_000;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetClipboardSequenceNumber() -> u32;
+        fn IsClipboardFormatAvailable(format: u32) -> i32;
+        fn OpenClipboard(hwnd_new_owner: isize) -> i32;
+        fn CloseClipboard() -> i32;
+        fn EmptyClipboard() -> i32;
+        fn GetClipboardData(u_format: u32) -> isize;
+        fn SetClipboardData(u_format: u32, h_mem: isize) -> isize;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> isize;
+        fn GlobalFree(h_mem: isize) -> isize;
+        fn GlobalLock(h_mem: isize) -> *mut u8;
+        fn GlobalUnlock(h_mem: isize) -> i32;
+        fn GlobalSize(h_mem: isize) -> usize;
+    }
+
+    pub enum CapturedClipboard {
+        Text(String),
+        Image {
+            width: u32,
+            height: u32,
+            rgba: Vec<u8>,
+        },
+    }
+
+    pub fn current_sequence_number() -> u32 {
+        unsafe { GetClipboardSequenceNumber() }
+    }
+
+    fn open_clipboard_with_retry() -> bool {
+        for attempt in 0..5 {
+            if unsafe { OpenClipboard(0) } != 0 {
+                return true;
+            }
+            if attempt < 4 {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+        false
+    }
+
+    fn extract_masked_channel(pixel: u32, mask: u32) -> u8 {
+        if mask == 0 {
+            return 0;
+        }
+        let shift = mask.trailing_zeros();
+        let max_val = mask >> shift;
+        if max_val == 0 {
+            return 0;
+        }
+        let v = (pixel & mask) >> shift;
+        ((v.saturating_mul(255) + max_val / 2) / max_val) as u8
+    }
+
+    fn parse_dib_to_rgba(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+        if dib.len() < 40 {
+            return None;
+        }
+        let bi_size = u32::from_le_bytes([dib[0], dib[1], dib[2], dib[3]]) as usize;
+        if bi_size < 40 || bi_size > dib.len() {
+            return None;
+        }
+        let bi_width = i32::from_le_bytes([dib[4], dib[5], dib[6], dib[7]]);
+        let bi_height = i32::from_le_bytes([dib[8], dib[9], dib[10], dib[11]]);
+        let bi_bit_count = u16::from_le_bytes([dib[14], dib[15]]);
+        let bi_compression = u32::from_le_bytes([dib[16], dib[17], dib[18], dib[19]]);
+        let bi_clr_used = u32::from_le_bytes([dib[32], dib[33], dib[34], dib[35]]) as usize;
+
+        if bi_width <= 0 || bi_height == 0 {
+            return None;
+        }
+        let width = bi_width as u32;
+        let top_down = bi_height < 0;
+        let height = bi_height.unsigned_abs();
+        if width > MAX_DIM || height > MAX_DIM || (width as u64) * (height as u64) > MAX_PIXELS {
+            return None;
+        }
+        if (bi_bit_count != 32 && bi_bit_count != 24)
+            || (bi_compression != BI_RGB && bi_compression != BI_BITFIELDS)
+        {
+            return None;
+        }
+
+        let mut data_offset = bi_size;
+        let mut masks: Option<(u32, u32, u32, u32)> = None;
+        if bi_compression == BI_BITFIELDS {
+            if bi_size == 40 {
+                if dib.len() < 52 {
+                    return None;
+                }
+                let rm = u32::from_le_bytes([dib[40], dib[41], dib[42], dib[43]]);
+                let gm = u32::from_le_bytes([dib[44], dib[45], dib[46], dib[47]]);
+                let bm = u32::from_le_bytes([dib[48], dib[49], dib[50], dib[51]]);
+                masks = Some((rm, gm, bm, 0));
+                data_offset = 52;
+            } else if bi_size >= 56 {
+                let rm = u32::from_le_bytes([dib[40], dib[41], dib[42], dib[43]]);
+                let gm = u32::from_le_bytes([dib[44], dib[45], dib[46], dib[47]]);
+                let bm = u32::from_le_bytes([dib[48], dib[49], dib[50], dib[51]]);
+                let am = u32::from_le_bytes([dib[52], dib[53], dib[54], dib[55]]);
+                masks = Some((rm, gm, bm, am));
+            }
+        } else if bi_clr_used > 0 {
+            data_offset = data_offset.checked_add(bi_clr_used.checked_mul(4)?)?;
+        }
+
+        let row_stride = (((width as usize) * (bi_bit_count as usize) + 31) / 32) * 4;
+        let pixel_bytes = row_stride.checked_mul(height as usize)?;
+        if data_offset.checked_add(pixel_bytes)? > dib.len() {
+            return None;
+        }
+
+        let w = width as usize;
+        let h = height as usize;
+        let mut rgba = vec![0u8; w * h * 4];
+        let mut any_nonzero_alpha = false;
+
+        if bi_bit_count == 32 {
+            let standard_bgra = match masks {
+                None => true,
+                Some((r, g, b, _)) => r == 0x00FF_0000 && g == 0x0000_FF00 && b == 0x0000_00FF,
+            };
+            for y in 0..h {
+                let src_y = if top_down { y } else { h - 1 - y };
+                let src_row = &dib[data_offset + src_y * row_stride..data_offset + src_y * row_stride + w * 4];
+                let dst_row = &mut rgba[y * w * 4..(y + 1) * w * 4];
+                if standard_bgra {
+                    for x in 0..w {
+                        let si = x * 4;
+                        let a = src_row[si + 3];
+                        if a != 0 {
+                            any_nonzero_alpha = true;
+                        }
+                        dst_row[si] = src_row[si + 2]; // R
+                        dst_row[si + 1] = src_row[si + 1]; // G
+                        dst_row[si + 2] = src_row[si]; // B
+                        dst_row[si + 3] = a; // A
+                    }
+                } else if let Some((rm, gm, bm, am)) = masks {
+                    for x in 0..w {
+                        let si = x * 4;
+                        let px = u32::from_le_bytes([
+                            src_row[si],
+                            src_row[si + 1],
+                            src_row[si + 2],
+                            src_row[si + 3],
+                        ]);
+                        let a = if am != 0 {
+                            extract_masked_channel(px, am)
+                        } else {
+                            255
+                        };
+                        if a != 0 {
+                            any_nonzero_alpha = true;
+                        }
+                        dst_row[si] = extract_masked_channel(px, rm);
+                        dst_row[si + 1] = extract_masked_channel(px, gm);
+                        dst_row[si + 2] = extract_masked_channel(px, bm);
+                        dst_row[si + 3] = a;
+                    }
+                }
+            }
+            if !any_nonzero_alpha {
+                for px in rgba.chunks_exact_mut(4) {
+                    px[3] = 255;
+                }
+            }
+        } else {
+            // 24-bit BI_RGB (BGR)
+            for y in 0..h {
+                let src_y = if top_down { y } else { h - 1 - y };
+                let src_row = &dib[data_offset + src_y * row_stride..data_offset + src_y * row_stride + w * 3];
+                let dst_row = &mut rgba[y * w * 4..(y + 1) * w * 4];
+                for x in 0..w {
+                    let si = x * 3;
+                    let di = x * 4;
+                    dst_row[di] = src_row[si + 2];
+                    dst_row[di + 1] = src_row[si + 1];
+                    dst_row[di + 2] = src_row[si];
+                    dst_row[di + 3] = 255;
+                }
+            }
+        }
+
+        Some((width, height, rgba))
+    }
+
+    pub fn capture_os_clipboard() -> Option<CapturedClipboard> {
+        let has_text = unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) } != 0;
+        let has_dib = unsafe { IsClipboardFormatAvailable(CF_DIB) } != 0;
+        if !has_text && !has_dib {
+            return None;
+        }
+        if !open_clipboard_with_retry() {
+            return None;
+        }
+
+        let mut captured_text: Option<String> = None;
+        let mut raw_dib: Option<Vec<u8>> = None;
+
+        unsafe {
+            if has_text {
+                let hmem = GetClipboardData(CF_UNICODETEXT);
+                if hmem != 0 {
+                    let byte_size = GlobalSize(hmem);
+                    let ptr = GlobalLock(hmem) as *const u16;
+                    if !ptr.is_null() && byte_size >= 2 {
+                        let max_units = (byte_size / 2).min(256 * 1024);
+                        let slice = std::slice::from_raw_parts(ptr, max_units);
+                        let nul_pos = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+                        let s = String::from_utf16_lossy(&slice[..nul_pos]);
+                        if !s.trim().is_empty() {
+                            captured_text = Some(s);
+                        }
+                    }
+                    if !ptr.is_null() {
+                        GlobalUnlock(hmem);
+                    }
+                }
+            }
+
+            if captured_text.is_none() && has_dib {
+                let hmem = GetClipboardData(CF_DIB);
+                if hmem != 0 {
+                    let byte_size = GlobalSize(hmem);
+                    // Cap raw DIB copy at 110 MB to protect memory
+                    if byte_size >= 40 && byte_size <= 110 * 1024 * 1024 {
+                        let ptr = GlobalLock(hmem);
+                        if !ptr.is_null() {
+                            let slice = std::slice::from_raw_parts(ptr, byte_size);
+                            raw_dib = Some(slice.to_vec());
+                            GlobalUnlock(hmem);
+                        }
+                    }
+                }
+            }
+
+            CloseClipboard();
+        }
+
+        if let Some(txt) = captured_text {
+            return Some(CapturedClipboard::Text(txt));
+        }
+        if let Some(dib_bytes) = raw_dib {
+            if let Some((width, height, rgba)) = parse_dib_to_rgba(&dib_bytes) {
+                return Some(CapturedClipboard::Image {
+                    width,
+                    height,
+                    rgba,
+                });
+            }
+        }
+        None
+    }
+
+    pub fn write_text_to_os_clipboard(text: &str) -> Result<u32, String> {
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let byte_len = wide.len().checked_mul(2).ok_or("文本过长")?;
+        unsafe {
+            let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
+            if hmem == 0 {
+                return Err("分配系统剪贴板内存失败".to_string());
+            }
+            let ptr = GlobalLock(hmem) as *mut u16;
+            if ptr.is_null() {
+                GlobalFree(hmem);
+                return Err("锁定系统剪贴板内存失败".to_string());
+            }
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+            GlobalUnlock(hmem);
+
+            if !open_clipboard_with_retry() {
+                GlobalFree(hmem);
+                return Err("系统剪贴板正被其他程序占用，请稍后重试".to_string());
+            }
+            EmptyClipboard();
+            let res = SetClipboardData(CF_UNICODETEXT, hmem);
+            CloseClipboard();
+            if res == 0 {
+                GlobalFree(hmem);
+                return Err("写入系统剪贴板文本失败".to_string());
+            }
+            Ok(GetClipboardSequenceNumber())
+        }
+    }
+
+    pub fn write_rgba_to_os_clipboard(width: u32, height: u32, rgba: &[u8]) -> Result<u32, String> {
+        let w = width as usize;
+        let h = height as usize;
+        let pixel_bytes = w.checked_mul(h).and_then(|v| v.checked_mul(4)).ok_or("图片尺寸溢出")?;
+        if rgba.len() != pixel_bytes {
+            return Err("图片像素数据长度不匹配".to_string());
+        }
+        let total_len = 40usize.checked_add(pixel_bytes).ok_or("图片体积过大")?;
+        unsafe {
+            let hmem = GlobalAlloc(GMEM_MOVEABLE, total_len);
+            if hmem == 0 {
+                return Err("分配系统剪贴板图片内存失败".to_string());
+            }
+            let ptr = GlobalLock(hmem);
+            if ptr.is_null() {
+                GlobalFree(hmem);
+                return Err("锁定系统剪贴板图片内存失败".to_string());
+            }
+            let dst = std::slice::from_raw_parts_mut(ptr, total_len);
+            dst[0..40].fill(0);
+            dst[0..4].copy_from_slice(&40u32.to_le_bytes()); // biSize
+            dst[4..8].copy_from_slice(&(width as i32).to_le_bytes()); // biWidth
+            dst[8..12].copy_from_slice(&(height as i32).to_le_bytes()); // biHeight (bottom-up)
+            dst[12..14].copy_from_slice(&1u16.to_le_bytes()); // biPlanes
+            dst[14..16].copy_from_slice(&32u16.to_le_bytes()); // biBitCount
+            dst[16..20].copy_from_slice(&BI_RGB.to_le_bytes()); // biCompression
+            dst[20..24].copy_from_slice(&(pixel_bytes as u32).to_le_bytes()); // biSizeImage
+
+            let row_bytes = w * 4;
+            for dst_y in 0..h {
+                let src_y = h - 1 - dst_y;
+                let src_row = &rgba[src_y * row_bytes..(src_y + 1) * row_bytes];
+                let dst_row = &mut dst[40 + dst_y * row_bytes..40 + (dst_y + 1) * row_bytes];
+                for x in 0..w {
+                    let i = x * 4;
+                    dst_row[i] = src_row[i + 2]; // B
+                    dst_row[i + 1] = src_row[i + 1]; // G
+                    dst_row[i + 2] = src_row[i]; // R
+                    dst_row[i + 3] = src_row[i + 3]; // A
+                }
+            }
+            GlobalUnlock(hmem);
+
+            if !open_clipboard_with_retry() {
+                GlobalFree(hmem);
+                return Err("系统剪贴板正被其他程序占用，请稍后重试".to_string());
+            }
+            EmptyClipboard();
+            let res = SetClipboardData(CF_DIB, hmem);
+            CloseClipboard();
+            if res == 0 {
+                GlobalFree(hmem);
+                return Err("写入系统剪贴板图片失败".to_string());
+            }
+            Ok(GetClipboardSequenceNumber())
+        }
+    }
+}
+
+struct SystemClipboardState {
+    data_dir: PathBuf,
+    entries: Mutex<Vec<NativeClipboardEntry>>,
+    #[cfg(windows)]
+    last_written_seq: AtomicU32,
+    #[cfg(windows)]
+    is_writing_self: AtomicBool,
+}
+
+impl SystemClipboardState {
+    fn new(app_data_dir: PathBuf) -> Arc<Self> {
+        let data_dir = app_data_dir.join("clipboard-history");
+        let _ = fs::create_dir_all(&data_dir);
+        let index_path = data_dir.join("index.json");
+        let mut loaded: Vec<NativeClipboardEntry> = fs::read_to_string(&index_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+
+        // Filter out image entries whose cached PNG file was manually deleted
+        loaded.retain(|e| {
+            if e.kind == "image" {
+                e.image_path
+                    .as_deref()
+                    .map(|p| Path::new(p).exists())
+                    .unwrap_or(false)
+            } else {
+                !e.text.trim().is_empty()
+            }
+        });
+        Self::sort_entries(&mut loaded);
+
+        // Clean up any orphan clip-*.png files not referenced by index.json
+        if let Ok(read_dir) = fs::read_dir(&data_dir) {
+            let referenced: std::collections::HashSet<String> = loaded
+                .iter()
+                .filter_map(|e| e.image_path.clone())
+                .map(|p| p.to_lowercase())
+                .collect();
+            for item in read_dir.flatten() {
+                let p = item.path();
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    if name.starts_with("clip-") && name.ends_with(".png") {
+                        let key = p.to_string_lossy().to_lowercase();
+                        if !referenced.contains(&key) {
+                            let _ = fs::remove_file(&p);
+                        }
+                    }
+                }
+            }
+        }
+
+        Arc::new(Self {
+            data_dir,
+            entries: Mutex::new(loaded),
+            #[cfg(windows)]
+            last_written_seq: AtomicU32::new(0),
+            #[cfg(windows)]
+            is_writing_self: AtomicBool::new(false),
+        })
+    }
+
+    fn sort_entries(entries: &mut Vec<NativeClipboardEntry>) {
+        entries.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+        });
+    }
+
+    fn enforce_limits_and_collect_evicted(entries: &mut Vec<NativeClipboardEntry>) -> Vec<String> {
+        Self::sort_entries(entries);
+        let mut pinned = Vec::new();
+        let mut unpinned = Vec::new();
+        for item in entries.drain(..) {
+            if item.pinned {
+                pinned.push(item);
+            } else {
+                unpinned.push(item);
+            }
+        }
+
+        let max_unpinned_total = MAX_NATIVE_CLIPBOARD_ENTRIES.saturating_sub(pinned.len()).max(8);
+        let mut kept_unpinned = Vec::new();
+        let mut evicted_paths = Vec::new();
+        let mut unpinned_images = 0usize;
+
+        for item in unpinned {
+            let keep = if kept_unpinned.len() >= max_unpinned_total {
+                false
+            } else if item.kind == "image" {
+                if unpinned_images < MAX_NATIVE_UNPINNED_IMAGES {
+                    unpinned_images += 1;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                true
+            };
+
+            if keep {
+                kept_unpinned.push(item);
+            } else if let Some(path) = item.image_path {
+                evicted_paths.push(path);
+            }
+        }
+
+        entries.extend(pinned);
+        entries.extend(kept_unpinned);
+
+        let still_referenced: std::collections::HashSet<String> = entries
+            .iter()
+            .filter_map(|e| e.image_path.clone())
+            .collect();
+        evicted_paths
+            .into_iter()
+            .filter(|p| !still_referenced.contains(p))
+            .collect()
+    }
+
+    fn persist_entries(&self, snapshot: &[NativeClipboardEntry]) {
+        let _ = fs::create_dir_all(&self.data_dir);
+        let index_path = self.data_dir.join("index.json");
+        if let Ok(json) = serde_json::to_string(snapshot) {
+            let tmp_path = self.data_dir.join("index.json.tmp");
+            if fs::write(&tmp_path, &json).is_ok() {
+                if fs::rename(&tmp_path, &index_path).is_err() {
+                    let _ = fs::write(&index_path, &json);
+                    let _ = fs::remove_file(&tmp_path);
+                }
+            } else {
+                let _ = fs::write(&index_path, &json);
+            }
+        }
+    }
+
+    fn list(&self) -> Vec<NativeClipboardEntry> {
+        self.entries
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    fn upsert_text(&self, raw_text: String) -> Option<Vec<NativeClipboardEntry>> {
+        if raw_text.trim().is_empty() {
+            return None;
+        }
+        let char_count = raw_text.chars().count();
+        let capped: String = if char_count > MAX_NATIVE_TEXT_CHARS {
+            raw_text.chars().take(MAX_NATIVE_TEXT_CHARS).collect()
+        } else {
+            raw_text
+        };
+        let hash = fnv1a_64_hex(b"t:", &[capped.as_bytes()]);
+        let now = now_millis_u64();
+
+        let (snapshot, evicted) = {
+            let mut guard = self.entries.lock().ok()?;
+            if let Some(existing) = guard
+                .iter_mut()
+                .find(|e| e.kind == "text" && (e.content_hash == hash || e.text == capped))
+            {
+                existing.updated_at = now;
+                existing.content_hash = hash;
+            } else {
+                let category = detect_native_clipboard_category(&capped, "text");
+                let preview = build_native_text_preview(&capped);
+                guard.insert(
+                    0,
+                    NativeClipboardEntry {
+                        id: format!("nclip-{}-{}", now, &hash[..6]),
+                        kind: "text".to_string(),
+                        text: capped,
+                        preview,
+                        image_path: None,
+                        thumbnail_data_url: None,
+                        width: None,
+                        height: None,
+                        byte_size: None,
+                        char_count,
+                        category,
+                        pinned: false,
+                        created_at: now,
+                        updated_at: now,
+                        content_hash: hash,
+                    },
+                );
+            }
+            let evicted = Self::enforce_limits_and_collect_evicted(&mut guard);
+            (guard.clone(), evicted)
+        };
+
+        for p in evicted {
+            let _ = fs::remove_file(p);
+        }
+        self.persist_entries(&snapshot);
+        Some(snapshot)
+    }
+
+    #[cfg(windows)]
+    fn upsert_image(&self, width: u32, height: u32, rgba: Vec<u8>) -> Option<Vec<NativeClipboardEntry>> {
+        let w_bytes = width.to_le_bytes();
+        let h_bytes = height.to_le_bytes();
+        let hash = fnv1a_64_hex(b"i:", &[&w_bytes, &h_bytes, &rgba]);
+        let now = now_millis_u64();
+
+        // Fast-path dedup check before encoding PNG
+        let already_exists = self
+            .entries
+            .lock()
+            .ok()
+            .map(|g| {
+                g.iter().any(|e| {
+                    e.kind == "image"
+                        && e.content_hash == hash
+                        && e.image_path
+                            .as_deref()
+                            .map(|p| Path::new(p).exists())
+                            .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false);
+
+        if already_exists {
+            let snapshot = {
+                let mut guard = self.entries.lock().ok()?;
+                if let Some(existing) = guard
+                    .iter_mut()
+                    .find(|e| e.kind == "image" && e.content_hash == hash)
+                {
+                    existing.updated_at = now;
+                }
+                Self::sort_entries(&mut guard);
+                guard.clone()
+            };
+            self.persist_entries(&snapshot);
+            return Some(snapshot);
+        }
+
+        let _ = fs::create_dir_all(&self.data_dir);
+        let img_path = self.data_dir.join(format!("clip-{}.png", hash));
+        let full_png = raw_png_codec::encode_rgba_to_png(width, height, &rgba);
+        let byte_size = full_png.len() as u64;
+        if fs::write(&img_path, &full_png).is_err() {
+            return None;
+        }
+        let (tw, th, thumb_rgba) = raw_png_codec::downscale_rgba_thumbnail(width, height, &rgba, 180);
+        let thumb_png = raw_png_codec::encode_rgba_to_png(tw, th, &thumb_rgba);
+        let thumbnail_data_url = format!("data:image/png;base64,{}", encode_base64(&thumb_png));
+        let img_path_str = clean_display_path(&img_path);
+        let label = format!("图片 {}×{}", width, height);
+
+        let (snapshot, evicted) = {
+            let mut guard = self.entries.lock().ok()?;
+            guard.insert(
+                0,
+                NativeClipboardEntry {
+                    id: format!("nclip-{}-{}", now, &hash[..6]),
+                    kind: "image".to_string(),
+                    text: label.clone(),
+                    preview: label,
+                    image_path: Some(img_path_str),
+                    thumbnail_data_url: Some(thumbnail_data_url),
+                    width: Some(width),
+                    height: Some(height),
+                    byte_size: Some(byte_size),
+                    char_count: 0,
+                    category: "image".to_string(),
+                    pinned: false,
+                    created_at: now,
+                    updated_at: now,
+                    content_hash: hash,
+                },
+            );
+            let evicted = Self::enforce_limits_and_collect_evicted(&mut guard);
+            (guard.clone(), evicted)
+        };
+
+        for p in evicted {
+            let _ = fs::remove_file(p);
+        }
+        self.persist_entries(&snapshot);
+        Some(snapshot)
+    }
+
+    fn toggle_pin(&self, id: &str) -> Vec<NativeClipboardEntry> {
+        let snapshot = {
+            let mut guard = match self.entries.lock() {
+                Ok(g) => g,
+                Err(_) => return Vec::new(),
+            };
+            if let Some(item) = guard.iter_mut().find(|e| e.id == id) {
+                item.pinned = !item.pinned;
+            }
+            Self::sort_entries(&mut guard);
+            guard.clone()
+        };
+        self.persist_entries(&snapshot);
+        snapshot
+    }
+
+    fn delete_item(&self, id: &str) -> Vec<NativeClipboardEntry> {
+        let (snapshot, remove_path) = {
+            let mut guard = match self.entries.lock() {
+                Ok(g) => g,
+                Err(_) => return Vec::new(),
+            };
+            let mut removed_path: Option<String> = None;
+            if let Some(idx) = guard.iter().position(|e| e.id == id) {
+                removed_path = guard.remove(idx).image_path;
+            }
+            let still_used = removed_path
+                .as_deref()
+                .map(|p| guard.iter().any(|e| e.image_path.as_deref() == Some(p)))
+                .unwrap_or(false);
+            (
+                guard.clone(),
+                if still_used { None } else { removed_path },
+            )
+        };
+        if let Some(path) = remove_path {
+            let _ = fs::remove_file(path);
+        }
+        self.persist_entries(&snapshot);
+        snapshot
+    }
+
+    fn clear_unpinned(&self) -> Vec<NativeClipboardEntry> {
+        let (snapshot, remove_paths) = {
+            let mut guard = match self.entries.lock() {
+                Ok(g) => g,
+                Err(_) => return Vec::new(),
+            };
+            let mut removed = Vec::new();
+            guard.retain(|e| {
+                if e.pinned {
+                    true
+                } else {
+                    if let Some(p) = &e.image_path {
+                        removed.push(p.clone());
+                    }
+                    false
+                }
+            });
+            let kept_paths: std::collections::HashSet<String> = guard
+                .iter()
+                .filter_map(|e| e.image_path.clone())
+                .collect();
+            let to_delete: Vec<String> = removed
+                .into_iter()
+                .filter(|p| !kept_paths.contains(p))
+                .collect();
+            (guard.clone(), to_delete)
+        };
+        for p in remove_paths {
+            let _ = fs::remove_file(p);
+        }
+        self.persist_entries(&snapshot);
+        snapshot
+    }
+
+    fn start_background_watcher(self: &Arc<Self>, app_handle: tauri::AppHandle) {
+        #[cfg(windows)]
+        {
+            let state = Arc::clone(self);
+            let _ = std::thread::Builder::new()
+                .name("marklite-clipboard-watcher".to_string())
+                .spawn(move || {
+                    let mut last_seq: u32 = 0;
+                    loop {
+                        if !state.is_writing_self.load(Ordering::Acquire) {
+                            let seq = win_clipboard::current_sequence_number();
+                            if seq != 0 && seq != last_seq {
+                                last_seq = seq;
+                                if seq != state.last_written_seq.load(Ordering::Acquire) {
+                                    if let Some(captured) = win_clipboard::capture_os_clipboard() {
+                                        let updated = match captured {
+                                            win_clipboard::CapturedClipboard::Text(txt) => {
+                                                state.upsert_text(txt)
+                                            }
+                                            win_clipboard::CapturedClipboard::Image {
+                                                width,
+                                                height,
+                                                rgba,
+                                            } => state.upsert_image(width, height, rgba),
+                                        };
+                                        if updated.is_some() {
+                                            let _ = app_handle.emit(CLIPBOARD_CHANGED_EVENT, ());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(350));
+                    }
+                });
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = app_handle;
+        }
+    }
+}
+
+#[tauri::command]
+fn list_native_clipboard_history(
+    state: tauri::State<'_, Arc<SystemClipboardState>>,
+) -> Vec<NativeClipboardEntry> {
+    state.list()
+}
+
+#[tauri::command]
+fn record_native_clipboard_text(
+    text: String,
+    state: tauri::State<'_, Arc<SystemClipboardState>>,
+    app: tauri::AppHandle,
+) -> Vec<NativeClipboardEntry> {
+    if let Some(snapshot) = state.upsert_text(text) {
+        let _ = app.emit(CLIPBOARD_CHANGED_EVENT, ());
+        snapshot
+    } else {
+        state.list()
+    }
+}
+
+#[tauri::command]
+fn toggle_pin_native_clipboard_item(
+    id: String,
+    state: tauri::State<'_, Arc<SystemClipboardState>>,
+    app: tauri::AppHandle,
+) -> Vec<NativeClipboardEntry> {
+    let snapshot = state.toggle_pin(&id);
+    let _ = app.emit(CLIPBOARD_CHANGED_EVENT, ());
+    snapshot
+}
+
+#[tauri::command]
+fn delete_native_clipboard_item(
+    id: String,
+    state: tauri::State<'_, Arc<SystemClipboardState>>,
+    app: tauri::AppHandle,
+) -> Vec<NativeClipboardEntry> {
+    let snapshot = state.delete_item(&id);
+    let _ = app.emit(CLIPBOARD_CHANGED_EVENT, ());
+    snapshot
+}
+
+#[tauri::command]
+fn clear_unpinned_native_clipboard_items(
+    state: tauri::State<'_, Arc<SystemClipboardState>>,
+    app: tauri::AppHandle,
+) -> Vec<NativeClipboardEntry> {
+    let snapshot = state.clear_unpinned();
+    let _ = app.emit(CLIPBOARD_CHANGED_EVENT, ());
+    snapshot
+}
+
+#[tauri::command]
+async fn read_native_clipboard_image_data_url(
+    id: String,
+    state: tauri::State<'_, Arc<SystemClipboardState>>,
+) -> Result<String, String> {
+    let img_path = state
+        .entries
+        .lock()
+        .map_err(|_| "剪贴板状态锁异常".to_string())?
+        .iter()
+        .find(|e| e.id == id && e.kind == "image")
+        .and_then(|e| e.image_path.clone())
+        .ok_or_else(|| "未找到对应的剪贴板图片记录".to_string())?;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = fs::read(&img_path).map_err(|e| format!("读取剪贴板原图失败: {}", e))?;
+        Ok(format!("data:image/png;base64,{}", encode_base64(&bytes)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn write_native_clipboard_item(
+    id: String,
+    state: tauri::State<'_, Arc<SystemClipboardState>>,
+) -> Result<bool, String> {
+    let target = state
+        .entries
+        .lock()
+        .map_err(|_| "剪贴板状态锁异常".to_string())?
+        .iter()
+        .find(|e| e.id == id)
+        .cloned()
+        .ok_or_else(|| "未找到该剪贴板条目".to_string())?;
+
+    #[cfg(windows)]
+    {
+        let state_arc = Arc::clone(&state);
+        tauri::async_runtime::spawn_blocking(move || {
+            state_arc.is_writing_self.store(true, Ordering::Release);
+            let write_res: Result<u32, String> = (|| {
+                if target.kind == "image" {
+                    let img_path = target
+                        .image_path
+                        .as_deref()
+                        .ok_or_else(|| "剪贴板图片路径缺失".to_string())?;
+                    let bytes =
+                        fs::read(img_path).map_err(|e| format!("读取剪贴板图片失败: {}", e))?;
+                    let (w, h, rgba) = raw_png_codec::decode_stored_png_to_rgba(&bytes)
+                        .ok_or_else(|| "解码剪贴板图片失败".to_string())?;
+                    win_clipboard::write_rgba_to_os_clipboard(w, h, &rgba)
+                } else {
+                    win_clipboard::write_text_to_os_clipboard(&target.text)
+                }
+            })();
+            match write_res {
+                Ok(new_seq) => {
+                    state_arc.last_written_seq.store(new_seq, Ordering::Release);
+                    state_arc.is_writing_self.store(false, Ordering::Release);
+                    Ok(true)
+                }
+                Err(err) => {
+                    state_arc.is_writing_self.store(false, Ordering::Release);
+                    Err(err)
+                }
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = target;
+        Ok(false)
     }
 }
 
@@ -6916,7 +8071,10 @@ fn main() {
                 .path()
                 .app_local_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("MarkLite"));
-            app.manage(DesktopUpdaterState::new(data_dir));
+            app.manage(DesktopUpdaterState::new(data_dir.clone()));
+            let sys_clipboard = SystemClipboardState::new(data_dir);
+            sys_clipboard.start_background_watcher(app.handle().clone());
+            app.manage(sys_clipboard);
             app.manage(AppLifecycleState::default());
             app.manage(Mutex::new(StandaloneImageWindows::default()));
             app.manage(Arc::new(DiskFileIndexState::new()));
@@ -7095,6 +8253,13 @@ fn main() {
             query_listening_ports,
             kill_process_by_pid,
             get_system_network_info,
+            list_native_clipboard_history,
+            record_native_clipboard_text,
+            write_native_clipboard_item,
+            toggle_pin_native_clipboard_item,
+            delete_native_clipboard_item,
+            clear_unpinned_native_clipboard_items,
+            read_native_clipboard_image_data_url,
         ])
         .build(tauri::generate_context!())
         .expect("error while building MarkLite Lite Engine")

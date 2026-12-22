@@ -21,6 +21,12 @@ export interface ClipboardHistoryEntry {
   text: string;
   preview: string;
   imageDataUrl?: string;
+  imagePath?: string;
+  thumbnailDataUrl?: string;
+  width?: number;
+  height?: number;
+  byteSize?: number;
+  isNative?: boolean;
   charCount: number;
   category: ClipboardItemCategory;
   pinned: boolean;
@@ -175,13 +181,17 @@ export function clearUnpinnedClipboardEntryList(
 
 export function filterClipboardEntryList(
   existing: ReadonlyArray<ClipboardHistoryEntry>,
-  query: string
+  query: string,
+  kindFilter: 'all' | 'text' | 'image' = 'all'
 ): ClipboardHistoryEntry[] {
+  const byKind =
+    kindFilter === 'all' ? existing : existing.filter((item) => item.kind === kindFilter);
   const q = query.trim().toLowerCase();
-  if (!q) return [...existing];
+  if (!q) return [...byKind];
   const tokens = q.split(/\s+/).filter(Boolean);
-  return existing.filter((item) => {
-    const hay = `${item.text} ${item.preview} ${item.category}`.toLowerCase();
+  return byKind.filter((item) => {
+    const dimHint = item.width && item.height ? `${item.width}x${item.height} ${item.width}×${item.height}` : '';
+    const hay = `${item.text} ${item.preview} ${item.category} ${dimHint} ${item.kind === 'image' ? '图片 截图 image img png' : '文本 text'}`.toLowerCase();
     return tokens.every((tk) => hay.includes(tk));
   });
 }
