@@ -2,6 +2,12 @@
 
 记录 MarkLite 桌面端与网页版各版本的重点功能迭代与问题修复。
 
+## v0.6.4 (2026-12-22)
+
+### 新增与优化
+- ci(workflow): switch macOS runner to intel for arm64 cross-build (7724337)
+- fix: 修复外链与检查更新，待办图片改本地目录存储并支持看板拖拽、自动换行与一键复制 Markdown (bf946a6)
+
 ## v0.6.3 (2026-12-22)
 
 ### 新增与优化
