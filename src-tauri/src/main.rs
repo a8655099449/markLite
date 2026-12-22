@@ -602,14 +602,16 @@ fn collect_installed_apps_in_dir(
             continue;
         }
 
-        let ext = path
-            .extension()
-            .and_then(|s| s.to_str())
-            .map(|s| s.to_ascii_lowercase())
-            .unwrap_or_default();
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
 
-        #[cfg(windows)]
-        if ext == "lnk" || ext == "exe" {
+            #[cfg(windows)]
+            if ext == "lnk" || ext == "exe" {
             let lower_name = file_name.to_lowercase();
             if lower_name.contains("uninstall")
                 || lower_name.contains("卸载")
@@ -657,6 +659,7 @@ fn collect_installed_apps_in_dir(
                     }
                 }
             }
+        }
         }
     }
 }

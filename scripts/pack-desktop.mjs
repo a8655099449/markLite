@@ -51,6 +51,7 @@ function parseArgs(argv) {
   const opts = {
     engine: 'dual', // 'lite' | 'compat' | 'dual' | 'portable'
     repo: normalizeRepoSlug(process.env.VITE_GITHUB_REPO || ''),
+    target: '',
     doctor: false,
     skipWebBuild: false,
   };
@@ -60,6 +61,8 @@ function parseArgs(argv) {
       opts.doctor = true;
     } else if (arg === '--skip-web') {
       opts.skipWebBuild = true;
+    } else if (arg.startsWith('--target=')) {
+      opts.target = (arg.split('=')[1] || '').trim();
     } else if (arg.startsWith('--engine=')) {
       const val = arg.split('=')[1]?.trim().toLowerCase();
       if (
@@ -343,11 +346,21 @@ function findDmgBuildBin() {
   return '';
 }
 
-function buildStyledMacDmg(version, appBundle) {
+function resolveTargetReleaseDir(targetTriple = '') {
+  const cleanTarget = (targetTriple || '').trim();
+  return cleanTarget
+    ? path.join(ROOT_DIR, 'src-tauri', 'target', cleanTarget, 'release')
+    : path.join(ROOT_DIR, 'src-tauri', 'target', 'release');
+}
+
+function buildStyledMacDmg(version, appBundle, targetTriple = '') {
   if (process.platform !== 'darwin' || !fs.existsSync(appBundle)) return;
 
-  const archLabel = os.arch() === 'arm64' ? 'aarch64' : 'x64';
-  const dmgDir = path.join(ROOT_DIR, 'src-tauri', 'target', 'release', 'bundle', 'dmg');
+  const isArm64 = targetTriple
+    ? targetTriple.startsWith('aarch64-')
+    : os.arch() === 'arm64';
+  const archLabel = isArm64 ? 'aarch64' : 'x64';
+  const dmgDir = path.join(resolveTargetReleaseDir(targetTriple), 'bundle', 'dmg');
   fs.mkdirSync(dmgDir, { recursive: true });
   const dmgDest = path.join(dmgDir, `MarkLite_${version}_${archLabel}_lite.dmg`);
   const rwDmg = path.join(dmgDir, `MarkLite_${version}_${archLabel}_rw.dmg`);
@@ -530,14 +543,9 @@ function buildStyledMacDmg(version, appBundle) {
   }
 }
 
-function collectLiteArtifacts(version) {
-  const bundleRoot = path.join(
-    ROOT_DIR,
-    'src-tauri',
-    'target',
-    'release',
-    'bundle'
-  );
+function collectLiteArtifacts(version, targetTriple = '') {
+  const releaseRoot = resolveTargetReleaseDir(targetTriple);
+  const bundleRoot = path.join(releaseRoot, 'bundle');
   const files = walkFiles(bundleRoot).filter((f) =>
     /\.(msi|exe|dmg|AppImage|deb|rpm)$/i.test(f)
   );
@@ -558,7 +566,7 @@ function collectLiteArtifacts(version) {
 
   // Also include the standalone green single-file executable on Windows (~1.5 MB, no installer needed)
   if (process.platform === 'win32') {
-    const standaloneExe = path.join(ROOT_DIR, 'src-tauri', 'target', 'release', 'marklite.exe');
+    const standaloneExe = path.join(releaseRoot, 'marklite.exe');
     if (fs.existsSync(standaloneExe)) {
       const portableDest = path.join(RELEASE_DIR, `MarkLite_${version}_x64_portable.exe`);
       fs.copyFileSync(standaloneExe, portableDest);
@@ -567,7 +575,7 @@ function collectLiteArtifacts(version) {
   }
 
   if (copied.length === 0) {
-    throw new Error('Lite 引擎构建完成但未在 src-tauri/target/release/bundle 下找到安装包产物。');
+    throw new Error('Lite 引擎构建完成但未在 target/.../release/bundle 下找到安装包产物。');
   }
 
   logStep(
@@ -601,7 +609,7 @@ function buildWindowsPreviewHandlerDll() {
   logStep('PREVIEW-DLL', `已就绪: src-tauri/windows/marklite_preview.dll (${formatBytes(size)})`);
 }
 
-function buildLiteEngine(version) {
+function buildLiteEngine(version, targetTriple = '') {
   logStep('LITE', '启动 Lite 轻量引擎打包 (Tauri v2 + OS Native WebView, 目标 < 2MB)...');
   if (!commandExists('cargo')) {
     throw new Error(
@@ -615,29 +623,26 @@ function buildLiteEngine(version) {
   const bundles = getLiteBundlesForCurrentOs();
   const hasAppleSigning =
     process.platform === 'darwin' && Boolean((process.env.APPLE_SIGNING_IDENTITY || '').trim());
+  const releaseRoot = resolveTargetReleaseDir(targetTriple);
 
   if (process.platform === 'darwin' && !hasAppleSigning) {
     // Build .app first, apply clean ad-hoc codesign for Apple Silicon Gatekeeper integrity, then package styled DMG
-    runCommandOrThrow('npx', [
+    const appBuildArgs = [
       '--yes',
       '@tauri-apps/cli@2.13.1',
       'build',
       '--no-sign',
       '--bundles',
       'app',
-    ]);
-    const macAppBundle = path.join(
-      ROOT_DIR,
-      'src-tauri',
-      'target',
-      'release',
-      'bundle',
-      'macos',
-      'MarkLite.app'
-    );
+    ];
+    if (targetTriple) {
+      appBuildArgs.push('--target', targetTriple);
+    }
+    runCommandOrThrow('npx', appBuildArgs);
+    const macAppBundle = path.join(releaseRoot, 'bundle', 'macos', 'MarkLite.app');
     adHocSignMacApp(macAppBundle);
-    buildStyledMacDmg(version, macAppBundle);
-    return collectLiteArtifacts(version);
+    buildStyledMacDmg(version, macAppBundle, targetTriple);
+    return collectLiteArtifacts(version, targetTriple);
   }
 
   try {
@@ -645,55 +650,42 @@ function buildLiteEngine(version) {
     if (!hasAppleSigning) {
       tauriArgs.push('--no-sign');
     }
+    if (targetTriple) {
+      tauriArgs.push('--target', targetTriple);
+    }
     tauriArgs.push('--bundles', bundles);
     runCommandOrThrow('npx', tauriArgs);
   } catch (err) {
-    const macAppBuilt =
-      process.platform === 'darwin' &&
-      fs.existsSync(
-        path.join(
-          ROOT_DIR,
-          'src-tauri',
-          'target',
-          'release',
-          'bundle',
-          'macos',
-          'MarkLite.app'
-        )
-      );
+    const macAppBundle = path.join(releaseRoot, 'bundle', 'macos', 'MarkLite.app');
+    const macAppBuilt = process.platform === 'darwin' && fs.existsSync(macAppBundle);
     if (macAppBuilt) {
-      const macAppBundle = path.join(
-        ROOT_DIR,
-        'src-tauri',
-        'target',
-        'release',
-        'bundle',
-        'macos',
-        'MarkLite.app'
-      );
       if (!hasAppleSigning) {
         adHocSignMacApp(macAppBundle);
       }
-      buildStyledMacDmg(version, macAppBundle);
+      buildStyledMacDmg(version, macAppBundle, targetTriple);
     } else {
       throw err;
     }
   }
 
-  return collectLiteArtifacts(version);
+  return collectLiteArtifacts(version, targetTriple);
 }
 
-function buildCompatEngine() {
+function buildCompatEngine(targetTriple = '') {
   logStep('COMPAT', '启动 Compat 兼容引擎打包 (Electron + Standalone Chromium)...');
   fs.mkdirSync(RELEASE_DIR, { recursive: true });
-  runCommandOrThrow('npx', [
+  const ebArgs = [
     '--yes',
     'electron-builder',
     '--config',
     'desktop-compat/electron-builder.json',
     '--publish',
     'never',
-  ]);
+  ];
+  if (process.platform === 'darwin' && targetTriple.startsWith('aarch64-')) {
+    ebArgs.push('--arm64');
+  }
+  runCommandOrThrow('npx', ebArgs);
   const files = walkFiles(RELEASE_DIR).filter(
     (f) =>
       /compat/i.test(path.basename(f)) &&
@@ -859,12 +851,12 @@ function main() {
   }
 
   if (opts.engine === 'lite' || opts.engine === 'dual') {
-    buildLiteEngine(version);
+    buildLiteEngine(version, opts.target);
     buildPdfRuntimeExtensionArchive();
   }
 
   if (opts.engine === 'compat' || opts.engine === 'dual') {
-    buildCompatEngine();
+    buildCompatEngine(opts.target);
   }
 
   writeReleaseChecksums(version, opts.engine, opts.repo);
