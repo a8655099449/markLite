@@ -379,9 +379,14 @@ export async function checkGitHubLatestRelease(
           : null;
         let mRes: Response;
         try {
-          mRes = await fetchFn(manifestUrl, {
+          const reqUrl =
+            !useCustomFetch && options?.refresh
+              ? `${manifestUrl}${manifestUrl.includes('?') ? '&' : '?'}t=${checkedAt}`
+              : manifestUrl;
+          mRes = await fetchFn(reqUrl, {
             method: 'GET',
             headers: { Accept: 'application/json' },
+            ...(!useCustomFetch && options?.refresh ? { cache: 'no-store' as RequestCache } : {}),
             ...(controller ? { signal: controller.signal } : {}),
           });
         } finally {

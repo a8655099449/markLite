@@ -6133,6 +6133,66 @@ fn rename_local_file(old_path: String, new_name: String) -> Result<LocalFilePayl
 }
 
 #[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("mailto:"))
+    {
+        return Err("仅支持打开 http/https/mailto 外部链接。".to_string());
+    }
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: isize,
+                lp_operation: *const u16,
+                lp_file: *const u16,
+                lp_parameters: *const u16,
+                lp_directory: *const u16,
+                n_show_cmd: i32,
+            ) -> isize;
+        }
+        let op: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
+        let file: Vec<u16> = OsStr::new(trimmed).encode_wide().chain(Some(0)).collect();
+        let ret = unsafe {
+            ShellExecuteW(
+                0,
+                op.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+            )
+        };
+        if ret <= 32 {
+            return Err(format!("无法使用系统浏览器打开链接 (code={ret})"));
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("打开外部链接失败: {e}"))?;
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("打开外部链接失败: {e}"))?;
+        Ok(())
+    }
+}
+
+#[tauri::command]
 fn reveal_in_explorer(path: String) -> Result<(), String> {
     let target = PathBuf::from(path.trim());
     if !target.exists() {
@@ -8215,6 +8275,7 @@ fn main() {
             take_pending_open_settings,
             rename_local_file,
             reveal_in_explorer,
+            open_external_url,
             is_markdown_context_menu_registered,
             set_markdown_context_menu,
             get_auto_launch_enabled,

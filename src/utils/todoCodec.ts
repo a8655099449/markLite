@@ -1615,19 +1615,57 @@ export function moveKanbanCardSubtree(
 }
 
 /**
- * Exports a v2 `TodoBoardDocument` into clean indented GFM task-list Markdown.
+ * Extracts all image `src` strings referenced by a `.todo` JSON document
+ * so the desktop host can hydrate relative/local disk images just like Markdown.
  */
-export function todoBoardToMarkdown(board: TodoBoardDocument): string {
-  const lines: string[] = [`# ${board.title || '待办清单'}`, ''];
+export function extractTodoImageSources(rawJson: string): string[] {
+  const sources = new Set<string>();
+  const trimmed = rawJson.trim();
+  if (!trimmed || !trimmed.includes('"images"')) return [];
+  try {
+    const parsed = parseTodoJson(trimmed);
+    for (const item of parsed.board.items) {
+      for (const img of item.images) {
+        if (img.src && img.src.trim()) {
+          sources.add(img.src.trim());
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed draft JSON while typing
+  }
+  return Array.from(sources);
+}
 
-  if (!isBlankPlaceholderBoard(board.items)) {
-    for (const item of board.items) {
+/**
+ * Exports a selected subset (or full list) of `.todo` outline items into clean indented GFM Markdown.
+ * Ideal for 1-click "Copy filtered tasks as Markdown for AI".
+ */
+export function todoItemsToMarkdown(
+  title: string,
+  items: readonly TodoOutlineItem[],
+  options?: { filterSummary?: string }
+): string {
+  const lines: string[] = [`# ${title || '待办清单'}`, ''];
+  if (options?.filterSummary && options.filterSummary.trim()) {
+    lines.push(`> 筛选条件：${options.filterSummary.trim()}`, '');
+  }
+
+  if (items.length > 0 && !isBlankPlaceholderBoard(items)) {
+    const minDepth = items.reduce(
+      (min, it) => (it.kind === 'task' ? Math.min(min, Math.max(0, it.depth)) : min),
+      Infinity
+    );
+    const baseDepth = Number.isFinite(minDepth) ? minDepth : 0;
+
+    for (const item of items) {
       if (item.kind === 'section') {
         lines.push('', `## ${item.text.trim() || '分组'}`);
         continue;
       }
 
-      const indent = '  '.repeat(Math.max(0, item.depth));
+      const relDepth = Math.max(0, item.depth - baseDepth);
+      const indent = '  '.repeat(relDepth);
       const status = getItemTaskStatus(item);
       const statusPrefix = status === 'doing' ? '[进行中] ' : '';
       lines.push(`${indent}- [${status === 'done' ? 'x' : ' '}] ${statusPrefix}${item.text}`);
@@ -1645,4 +1683,11 @@ export function todoBoardToMarkdown(board: TodoBoardDocument): string {
   }
 
   return `${lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
+}
+
+/**
+ * Exports a v2 `TodoBoardDocument` into clean indented GFM task-list Markdown.
+ */
+export function todoBoardToMarkdown(board: TodoBoardDocument): string {
+  return todoItemsToMarkdown(board.title || '待办清单', board.items);
 }

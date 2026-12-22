@@ -2064,7 +2064,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 )}
 
-                {checkingUpdate && !updateResult && (
+                {checkingUpdate && (
                   <div
                     role="status"
                     aria-live="polite"
@@ -2093,15 +2093,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="rounded-xl border border-hairline bg-canvas p-3.5 space-y-2.5 text-xs"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <p
-                        className={`font-medium ${
-                          updateResult.status === 'update-available'
-                            ? 'text-accent'
-                            : 'text-ink-secondary'
-                        }`}
-                      >
-                        {updateResult.message}
-                      </p>
+                      <div className="min-w-0">
+                        <p
+                          className={`font-medium ${
+                            updateResult.status === 'update-available'
+                              ? 'text-accent'
+                              : updateResult.status === 'error'
+                                ? 'text-red-500'
+                                : 'text-ink-secondary'
+                          }`}
+                        >
+                          {updateResult.message}
+                        </p>
+                        {updateResult.checkedAt > 0 && (
+                          <p className="text-[10px] text-ink-muted tabular-nums mt-0.5">
+                            {tr('检查时间：', 'Checked at: ')}
+                            {new Date(updateResult.checkedAt).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              second: '2-digit',
+                            })}
+                          </p>
+                        )}
+                      </div>
                       {updateResult.htmlUrl && (
                         <a
                           href={updateResult.htmlUrl}

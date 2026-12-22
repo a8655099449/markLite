@@ -193,6 +193,7 @@ import {
   matchesHotkeyEvent,
   moveLocalWorkspaceFile,
   openDiskFileByPathNative,
+  openExternalUrlNative,
   openLocalMarkdownViaPicker,
   openWorkspaceFileHandle,
   persistImageForDocument,
@@ -227,6 +228,7 @@ import {
   recordClipboardImage,
   recordClipboardText,
 } from './utils/clipboardHistoryStore';
+import { extractTodoImageSources } from './utils/todoCodec';
 import { uploadImageToHost } from './utils/imageHost';
 import { recordDocumentSnapshot } from './utils/localHistory';
 import {
@@ -1542,13 +1544,39 @@ export default function App() {
 
   const [imageRetryTick, setImageRetryTick] = useState<number>(0);
 
+  // Intercept external http(s)/mailto links in Tauri desktop WebView so target="_blank" links
+  // (GitHub repo, Release page, Markdown external links, etc.) reliably open in the OS browser.
+  useEffect(() => {
+    if (!isTauriNativeClient()) return;
+    const onGlobalAnchorClick = (e: MouseEvent) => {
+      if (e.defaultPrevented || e.button !== 0) return;
+      const target = e.target as HTMLElement | null;
+      const anchor = target?.closest?.('a[href]') as HTMLAnchorElement | null;
+      if (!anchor) return;
+      const rawHref = (anchor.getAttribute('href') || '').trim();
+      if (!rawHref) return;
+      if (/^(?:https?:|mailto:)/i.test(rawHref)) {
+        e.preventDefault();
+        e.stopPropagation();
+        void openExternalUrlNative(rawHref);
+      }
+    };
+    document.addEventListener('click', onGlobalAnchorClick, true);
+    return () => {
+      document.removeEventListener('click', onGlobalAnchorClick, true);
+    };
+  }, []);
+
   // Resolve local relative / custom-path images referenced in active doc (Tauri desktop or Browser workspace folder)
   useEffect(() => {
-    if (activeDocKind !== 'markdown') return;
+    if (activeDocKind !== 'markdown' && activeDocKind !== 'todo') return;
     const isDesktop = isTauriNativeClient();
     const hasBrowserWorkspace = !isDesktop && hasBoundBrowserWorkspaceRoot(activeDoc.id);
     if (!isDesktop && !hasBrowserWorkspace) return;
-    const sources = extractImageSources(activeDoc.content);
+    const sources =
+      activeDocKind === 'todo'
+        ? extractTodoImageSources(activeDoc.content)
+        : extractImageSources(activeDoc.content);
     if (sources.length === 0) return;
 
     const currentDocPath = activeDoc.filePath;
@@ -1600,7 +1628,7 @@ export default function App() {
           inFlightLocalImagesRef.current.delete(cacheKey);
         });
     }
-  }, [activeDoc.content, activeDoc.filePath, activeDoc.id, imageRetryTick, settings.defaultDocDir]);
+  }, [activeDoc.content, activeDoc.filePath, activeDoc.id, activeDocKind, imageRetryTick, settings.defaultDocDir]);
 
   const effectiveProseFontClass = useMemo(() => {
     const currentTheme = MINIMALIST_THEMES.find((t) => t.id === theme);
@@ -6836,10 +6864,13 @@ export default function App() {
                     docId={activeDoc.id}
                     title={activeDoc.title}
                     content={activeDoc.content}
+                    docFilePath={activeDoc.filePath}
+                    imageAssets={imageAssets}
                     readOnly={activeDoc.readOnly}
                     viewMode={todoViewMode}
                     onViewModeChange={handleTodoViewModeChange}
                     onChange={updateActiveContent}
+                    onPersistImages={persistImagesForActiveDoc}
                     onConvertToMarkdown={handleOpenConvertedMarkdown}
                     onNotify={showToast}
                   />
@@ -7254,6 +7285,7 @@ export default function App() {
                       proseFontClass={effectiveProseFontClass}
                       widthPercent={secondarySplitWidth}
                       imageAssets={imageAssets}
+                      onPersistImagesForDoc={persistImagesForDoc}
                       onOpenRelativeDoc={(href) => {
                         void handleOpenRelativeDoc(href);
                       }}

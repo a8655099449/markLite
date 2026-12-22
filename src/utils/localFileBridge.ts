@@ -3361,6 +3361,25 @@ export function subscribeNativeDragDropEvent(
   };
 }
 
+export async function openExternalUrlNative(url: string): Promise<boolean> {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  const invoke = getTauriInvoke();
+  if (invoke) {
+    try {
+      await invoke<void>('open_external_url', { url: trimmed });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (typeof window !== 'undefined') {
+    window.open(trimmed, '_blank', 'noopener,noreferrer');
+    return true;
+  }
+  return false;
+}
+
 export async function listenTauriEvent<T = unknown>(
   eventName: string,
   handler: (payload: T) => void

@@ -13,6 +13,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Copy,
   FileText,
   Image,
   ListTree,
@@ -24,6 +25,12 @@ import {
 } from './ThemedIcons';
 import { useI18n } from '../i18n';
 import { compressImageFile } from '../utils/imageStore';
+import { resolveImageSrc } from '../utils/markdown';
+import {
+  isTauriNativeClient,
+  readLocalImageForDocument,
+  recordNativeClipboardTextNative,
+} from '../utils/localFileBridge';
 import {
   MAX_OUTLINE_DEPTH,
   addInlineTagToText,
@@ -56,6 +63,7 @@ import {
   setInlinePriorityInText,
   setOutlineItemStatus,
   todoBoardToMarkdown,
+  todoItemsToMarkdown,
   type KanbanCardProjection,
   type TodoBoardDocument,
   type TodoCardImage,
@@ -69,10 +77,15 @@ export interface TodoBoardViewerProps {
   docId: string;
   title: string;
   content: string;
+  docFilePath?: string;
+  imageAssets?: Record<string, string>;
   readOnly?: boolean;
   viewMode?: TodoViewMode;
   onViewModeChange?: (nextMode: TodoViewMode) => void;
   onChange: (nextJsonContent: string) => void;
+  onPersistImages?: (
+    files: File[]
+  ) => Promise<Array<{ altText: string; markdownSrc: string }>>;
   onSwitchToSource?: () => void;
   onConvertToMarkdown?: (markdown: string, suggestedTitle: string) => void;
   onNotify?: (message: string) => void;
@@ -170,15 +183,55 @@ function extractClipboardImageFiles(dt: DataTransfer | null | undefined): File[]
   return fromItems;
 }
 
+function autoResizeTextarea(el: HTMLTextAreaElement | null, minPx = 22): void {
+  if (!el) return;
+  el.style.height = '0px';
+  el.style.height = `${Math.max(el.scrollHeight, minPx)}px`;
+}
+
+async function copyTodoMarkdownSafe(markdown: string): Promise<boolean> {
+  if (!markdown) return false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(markdown);
+      if (isTauriNativeClient()) {
+        void recordNativeClipboardTextNative(markdown);
+      }
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = markdown;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    if (isTauriNativeClient()) {
+      void recordNativeClipboardTextNative(markdown);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
   ({
     docId,
     title,
     content,
+    docFilePath,
+    imageAssets,
     readOnly = false,
     viewMode: controlledViewMode,
     onViewModeChange,
     onChange,
+    onPersistImages,
     onConvertToMarkdown,
     onNotify,
   }) => {
@@ -267,20 +320,35 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
     const [modalSubtaskDraft, setModalSubtaskDraft] = useState<string>('');
     const [kanbanDraggingCardId, setKanbanDraggingCardId] = useState<string | null>(null);
     const [kanbanDragOverColumn, setKanbanDragOverColumn] = useState<TodoTaskStatus | null>(null);
+    const [kanbanDropCardTarget, setKanbanDropCardTarget] = useState<{
+      cardId: string;
+      position: 'before' | 'after';
+      beforeItemIndex: number | null;
+    } | null>(null);
+    const [kanbanPointerGhost, setKanbanPointerGhost] = useState<{
+      cardId: string;
+      title: string;
+      x: number;
+      y: number;
+      width: number;
+    } | null>(null);
+    const [copiedFilteredMd, setCopiedFilteredMd] = useState(false);
+    const [localResolvedImages, setLocalResolvedImages] = useState<Record<string, string>>({});
 
     // Outline Drag & Drop state
-    const [dragReadyItemId, setDragReadyItemId] = useState<string | null>(null);
     const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
     const [dropIndicator, setDropIndicator] = useState<DropIndicatorState | null>(null);
     const [imageDropOverId, setImageDropOverId] = useState<string | null>(null);
 
     // Refs for IME protection & deterministic cursor placement
     const composingRef = useRef<boolean>(false);
-    const mainInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
+    const mainInputRefs = useRef<Map<string, HTMLTextAreaElement>>(new Map());
     const noteTextareaRefs = useRef<Map<string, HTMLTextAreaElement>>(new Map());
     const searchInputRef = useRef<HTMLInputElement>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const pendingFocusRef = useRef<PendingFocusRequest | null>(null);
+    const suppressNextCardClickRef = useRef<boolean>(false);
+    const fetchedLocalImgKeysRef = useRef<Set<string>>(new Set());
 
     const requestItemFocus = useCallback(
       (
@@ -322,6 +390,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
         const input = mainInputRefs.current.get(req.itemId);
         if (input) {
           pendingFocusRef.current = null;
+          autoResizeTextarea(input, 24);
           input.focus();
           const len = input.value.length;
           const pos =
@@ -340,6 +409,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
         const textarea = noteTextareaRefs.current.get(req.itemId);
         if (textarea) {
           pendingFocusRef.current = null;
+          autoResizeTextarea(textarea, 20);
           textarea.focus();
           const len = textarea.value.length;
           const pos =
@@ -357,13 +427,63 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
       }
     });
 
-    // Clear drag-ready handle flag on global mouseup
+    // Keep focused outline textarea and visible note textareas auto-fitted with zero scrollbars
+    useLayoutEffect(() => {
+      if (focusedId) {
+        autoResizeTextarea(mainInputRefs.current.get(focusedId) || null, 24);
+      }
+      noteTextareaRefs.current.forEach((el) => {
+        autoResizeTextarea(el, 20);
+      });
+    }, [board.items, focusedId, noteFocusedId, activeViewMode]);
+
+    // Resolve local relative/custom-dir images referenced in `.todo` items on desktop (mirrors Markdown behavior)
     useEffect(() => {
-      if (!dragReadyItemId) return;
-      const clear = () => setDragReadyItemId(null);
-      window.addEventListener('mouseup', clear);
-      return () => window.removeEventListener('mouseup', clear);
-    }, [dragReadyItemId]);
+      if (!isTauriNativeClient()) return;
+      const allSrcs = new Set<string>();
+      for (const item of board.items) {
+        for (const img of item.images) {
+          const s = (img.src || '').trim();
+          if (
+            !s ||
+            /^(?:https?:|data:|blob:|asset:\/\/)/i.test(s)
+          ) {
+            continue;
+          }
+          allSrcs.add(s);
+        }
+      }
+      for (const rawSrc of allSrcs) {
+        const cacheKey = docFilePath ? `${docFilePath}::${rawSrc}` : rawSrc;
+        if (
+          imageAssets?.[cacheKey] ||
+          imageAssets?.[rawSrc] ||
+          localResolvedImages[cacheKey] ||
+          fetchedLocalImgKeysRef.current.has(cacheKey)
+        ) {
+          continue;
+        }
+        fetchedLocalImgKeysRef.current.add(cacheKey);
+        void readLocalImageForDocument(docFilePath, rawSrc).then((dataUrl) => {
+          if (dataUrl) {
+            setLocalResolvedImages((prev) =>
+              prev[cacheKey] === dataUrl ? prev : { ...prev, [cacheKey]: dataUrl }
+            );
+          }
+        });
+      }
+    }, [board.items, docFilePath, imageAssets, localResolvedImages]);
+
+    const resolveTodoImgSrc = useCallback(
+      (rawSrc: string): string => {
+        const merged =
+          Object.keys(localResolvedImages).length > 0
+            ? { ...localResolvedImages, ...(imageAssets || {}) }
+            : imageAssets;
+        return resolveImageSrc(rawSrc, merged, docFilePath);
+      },
+      [docFilePath, imageAssets, localResolvedImages]
+    );
 
     // Close lightbox or card detail modal on Escape
     useEffect(() => {
@@ -484,21 +604,45 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
       }));
     }, [collapsedState.anyCollapsed, commitBoard]);
 
+    const persistTodoImages = useCallback(
+      async (files: File[]): Promise<TodoCardImage[]> => {
+        const imageFiles = files.filter((f) => f.type.startsWith('image/'));
+        if (imageFiles.length === 0) return [];
+
+        if (onPersistImages) {
+          const persisted = await onPersistImages(imageFiles);
+          return persisted.map((item, idx) => ({
+            id: createTodoId('img'),
+            src: item.markdownSrc,
+            alt:
+              item.altText ||
+              imageFiles[idx]?.name?.replace(/\.[^.]+$/, '') ||
+              'image',
+            name: imageFiles[idx]?.name,
+          }));
+        }
+
+        const added: TodoCardImage[] = [];
+        for (const file of imageFiles) {
+          const compressed = await compressImageFile(file);
+          added.push({
+            id: createTodoId('img'),
+            src: compressed.dataUrl,
+            alt: compressed.altText || file.name.replace(/\.[^.]+$/, ''),
+            name: file.name,
+          });
+        }
+        return added;
+      },
+      [onPersistImages]
+    );
+
     const attachImagesToItem = useCallback(
       async (itemId: string, files: File[]) => {
         const imageFiles = files.filter((f) => f.type.startsWith('image/'));
         if (imageFiles.length === 0 || readOnly) return;
         try {
-          const added: TodoCardImage[] = [];
-          for (const file of imageFiles) {
-            const compressed = await compressImageFile(file);
-            added.push({
-              id: createTodoId('img'),
-              src: compressed.dataUrl,
-              alt: compressed.altText || file.name.replace(/\.[^.]+$/, ''),
-              name: file.name,
-            });
-          }
+          const added = await persistTodoImages(imageFiles);
           if (added.length > 0) {
             commitBoard((prev) => ({
               ...prev,
@@ -508,18 +652,288 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                   : it
               ),
             }));
-            onNotify?.(
-              tr(
-                `已贴入 ${added.length} 张图片`,
-                `Attached ${added.length} image(s)`
-              )
-            );
+            if (!onPersistImages) {
+              onNotify?.(
+                tr(
+                  `已贴入 ${added.length} 张图片`,
+                  `Attached ${added.length} image(s)`
+                )
+              );
+            }
           }
         } catch {
           onNotify?.(tr('图片处理失败，请重试', 'Failed to process image'));
         }
       },
-      [commitBoard, onNotify, readOnly, tr]
+      [commitBoard, onNotify, onPersistImages, persistTodoImages, readOnly, tr]
+    );
+
+    // One-click copy currently filtered todo items as clean Markdown for AI prompts
+    const handleCopyFilteredMarkdown = useCallback(async () => {
+      const filterParts: string[] = [];
+      if (activeViewMode === 'outline' && statusFilter !== 'all') {
+        const statusLabel =
+          statusFilter === 'todo'
+            ? tr('未完成', 'Active')
+            : statusFilter === 'doing'
+              ? tr('进行中', 'In Progress')
+              : tr('已完成', 'Done');
+        filterParts.push(statusLabel);
+      }
+      if (highPriorityOnly) {
+        filterParts.push(tr('!高优', '!High'));
+      }
+      if (activeTag) {
+        filterParts.push(`#${activeTag}`);
+      }
+      if (searchQuery.trim()) {
+        filterParts.push(`"${searchQuery.trim()}"`);
+      }
+
+      let selectedItems: TodoOutlineItem[];
+      if (activeViewMode === 'board') {
+        selectedItems = [];
+        for (const card of kanbanCards) {
+          selectedItems.push(card.item);
+          for (const sub of card.subtasks) {
+            selectedItems.push(sub.item);
+          }
+        }
+      } else {
+        selectedItems = board.items.filter((_, idx) => filterMatchedSet.has(idx));
+      }
+
+      const taskCount = selectedItems.filter((it) => it.kind === 'task').length;
+      if (taskCount === 0) {
+        onNotify?.(tr('当前筛选结果为空，暂无可复制的待办', 'No filtered tasks to copy'));
+        return;
+      }
+
+      const markdown = todoItemsToMarkdown(board.title || fallbackTitle, selectedItems, {
+        filterSummary: filterParts.length > 0 ? filterParts.join(' · ') : undefined,
+      });
+
+      const ok = await copyTodoMarkdownSafe(markdown);
+      if (ok) {
+        setCopiedFilteredMd(true);
+        window.setTimeout(() => setCopiedFilteredMd(false), 1600);
+        onNotify?.(
+          tr(
+            `已复制 ${taskCount} 条待办为 Markdown（可直接粘贴给 AI）`,
+            `Copied ${taskCount} task(s) as Markdown for AI`
+          )
+        );
+      } else {
+        onNotify?.(tr('复制失败，请检查剪贴板权限', 'Failed to copy to clipboard'));
+      }
+    }, [
+      activeTag,
+      activeViewMode,
+      board.items,
+      board.title,
+      fallbackTitle,
+      filterMatchedSet,
+      highPriorityOnly,
+      kanbanCards,
+      onNotify,
+      searchQuery,
+      statusFilter,
+      tr,
+    ]);
+
+    // Pointer-event Kanban card drag & drop (100% immune to Tauri WebView2 native DnD interception)
+    const startKanbanCardPointerDrag = useCallback(
+      (e: React.PointerEvent<HTMLElement>, card: KanbanCardProjection) => {
+        if (readOnly || e.button !== 0) return;
+        const targetEl = e.target as HTMLElement | null;
+        if (
+          targetEl?.closest(
+            'button, input, textarea, a, [role="checkbox"], [data-no-card-drag="true"]'
+          )
+        ) {
+          return;
+        }
+
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const cardRect = e.currentTarget.getBoundingClientRect();
+        const cardTitle = card.cleanTitle || tr('未命名待办', 'Untitled task');
+        let dragStarted = false;
+        let latestColumn: TodoTaskStatus | null = null;
+        let latestBeforeItemIndex: number | null = null;
+
+        const onPointerMove = (ev: PointerEvent) => {
+          const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY);
+          if (!dragStarted) {
+            if (dist < 6) return;
+            dragStarted = true;
+            setKanbanDraggingCardId(card.item.id);
+          }
+
+          setKanbanPointerGhost({
+            cardId: card.item.id,
+            title: cardTitle,
+            x: ev.clientX,
+            y: ev.clientY,
+            width: Math.min(Math.max(cardRect.width, 200), 320),
+          });
+
+          const hitEls = document.elementsFromPoint(ev.clientX, ev.clientY);
+          const colEl = hitEls.find(
+            (el) => el instanceof HTMLElement && el.dataset.kanbanCol
+          ) as HTMLElement | undefined;
+          const colId = (colEl?.dataset.kanbanCol as TodoTaskStatus | undefined) || null;
+          latestColumn = colId;
+          setKanbanDragOverColumn(colId);
+
+          const cardEl = hitEls.find(
+            (el) =>
+              el instanceof HTMLElement &&
+              el.dataset.kanbanCardId &&
+              el.dataset.kanbanCardId !== card.item.id
+          ) as HTMLElement | undefined;
+
+          if (cardEl && colId) {
+            const targetCardId = cardEl.dataset.kanbanCardId!;
+            const targetCard = allUnfilteredKanbanCards.find(
+              (c) => c.item.id === targetCardId
+            );
+            if (targetCard) {
+              const rect = cardEl.getBoundingClientRect();
+              const pos: 'before' | 'after' =
+                ev.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+              const beforeIdx =
+                pos === 'before'
+                  ? targetCard.itemIndex
+                  : getSubtreeRange(localBoardRef.current.items, targetCard.itemIndex).end + 1;
+              latestBeforeItemIndex = beforeIdx;
+              setKanbanDropCardTarget({
+                cardId: targetCardId,
+                position: pos,
+                beforeItemIndex: beforeIdx,
+              });
+              return;
+            }
+          }
+
+          latestBeforeItemIndex = null;
+          setKanbanDropCardTarget(null);
+        };
+
+        const cleanup = () => {
+          window.removeEventListener('pointermove', onPointerMove);
+          window.removeEventListener('pointerup', onPointerUp);
+          window.removeEventListener('pointercancel', onPointerCancel);
+          setKanbanDraggingCardId(null);
+          setKanbanDragOverColumn(null);
+          setKanbanDropCardTarget(null);
+          setKanbanPointerGhost(null);
+        };
+
+        const onPointerUp = () => {
+          const didDrag = dragStarted;
+          const dropCol = latestColumn;
+          const dropBefore = latestBeforeItemIndex;
+          cleanup();
+          if (!didDrag) return;
+          suppressNextCardClickRef.current = true;
+          window.setTimeout(() => {
+            suppressNextCardClickRef.current = false;
+          }, 160);
+
+          if (!dropCol) return;
+          const latestCards = extractKanbanCards(localBoardRef.current.items);
+          const freshCard = latestCards.find((c) => c.item.id === card.item.id);
+          if (!freshCard) return;
+          if (freshCard.status === dropCol && dropBefore === null) return;
+          commitBoard((prev) => ({
+            ...prev,
+            items: moveKanbanCardSubtree(
+              prev.items,
+              freshCard.itemIndex,
+              dropCol,
+              dropBefore
+            ),
+          }));
+        };
+
+        const onPointerCancel = () => {
+          cleanup();
+        };
+
+        window.addEventListener('pointermove', onPointerMove);
+        window.addEventListener('pointerup', onPointerUp);
+        window.addEventListener('pointercancel', onPointerCancel);
+      },
+      [allUnfilteredKanbanCards, commitBoard, readOnly, tr]
+    );
+
+    // Pointer-event Outline six-dot grip drag & drop (works natively in Tauri WebView2)
+    const startOutlineRowPointerDrag = useCallback(
+      (e: React.PointerEvent<HTMLSpanElement>, fromIndex: number) => {
+        if (readOnly || e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+
+        setDraggingIndex(fromIndex);
+        let latestDrop: DropIndicatorState | null = null;
+
+        const onPointerMove = (ev: PointerEvent) => {
+          const hitEls = document.elementsFromPoint(ev.clientX, ev.clientY);
+          const rowEl = hitEls.find(
+            (el) => el instanceof HTMLElement && el.dataset.outlineIndex !== undefined
+          ) as HTMLElement | undefined;
+          if (!rowEl) {
+            latestDrop = null;
+            setDropIndicator(null);
+            return;
+          }
+          const targetIdx = Number(rowEl.dataset.outlineIndex);
+          if (!Number.isFinite(targetIdx)) return;
+          const dragRange = getSubtreeRange(localBoardRef.current.items, fromIndex);
+          if (targetIdx >= dragRange.start && targetIdx <= dragRange.end) {
+            latestDrop = null;
+            setDropIndicator(null);
+            return;
+          }
+          const rect = rowEl.getBoundingClientRect();
+          const pos: 'before' | 'after' =
+            ev.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+          latestDrop = { targetIndex: targetIdx, position: pos };
+          setDropIndicator(latestDrop);
+        };
+
+        const cleanup = () => {
+          window.removeEventListener('pointermove', onPointerMove);
+          window.removeEventListener('pointerup', onPointerUp);
+          window.removeEventListener('pointercancel', onPointerCancel);
+          setDraggingIndex(null);
+          setDropIndicator(null);
+        };
+
+        const onPointerUp = () => {
+          const drop = latestDrop;
+          cleanup();
+          if (!drop) return;
+          const slot =
+            drop.position === 'before'
+              ? drop.targetIndex
+              : getSubtreeRange(localBoardRef.current.items, drop.targetIndex).end + 1;
+          commitBoard((prev) => ({
+            ...prev,
+            items: moveItemSubtreeToIndex(prev.items, fromIndex, slot),
+          }));
+        };
+
+        const onPointerCancel = () => {
+          cleanup();
+        };
+
+        window.addEventListener('pointermove', onPointerMove);
+        window.addEventListener('pointerup', onPointerUp);
+        window.addEventListener('pointercancel', onPointerCancel);
+      },
+      [commitBoard, readOnly]
     );
 
     const handleUpdateItemText = useCallback(
@@ -682,7 +1096,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
 
     const handleRowKeyDown = useCallback(
       (
-        e: React.KeyboardEvent<HTMLInputElement>,
+        e: React.KeyboardEvent<HTMLTextAreaElement>,
         item: TodoOutlineItem,
         index: number
       ) => {
@@ -806,20 +1220,33 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
           return;
         }
 
-        // ArrowUp / ArrowDown -> navigate across currently visible rows
+        // ArrowUp / ArrowDown -> navigate across currently visible rows when on boundary line
         if (
           (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
           !e.altKey &&
-          !isMod &&
+          !e.ctrlKey &&
+          !e.metaKey &&
           !e.shiftKey
         ) {
+          const isSingleVisualLine = input.scrollHeight <= 34;
+          const atStart = selStart === 0 && selEnd === 0;
+          const atEnd = selStart === item.text.length && selEnd === item.text.length;
+          const shouldJumpRow =
+            isSingleVisualLine ||
+            (e.key === 'ArrowUp' ? atStart : atEnd);
+          if (!shouldJumpRow) return;
+
           const visPos = visibleIndices.indexOf(index);
           if (visPos === -1) return;
           const targetVisIdx =
             e.key === 'ArrowUp' ? visibleIndices[visPos - 1] : visibleIndices[visPos + 1];
           if (targetVisIdx !== undefined && board.items[targetVisIdx]) {
             e.preventDefault();
-            requestItemFocus(board.items[targetVisIdx].id, 'main', selStart);
+            requestItemFocus(
+              board.items[targetVisIdx].id,
+              'main',
+              e.key === 'ArrowUp' ? 'end' : 'start'
+            );
           }
           return;
         }
@@ -895,7 +1322,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
 
     const handleRowPaste = useCallback(
       (
-        e: React.ClipboardEvent<HTMLInputElement>,
+        e: React.ClipboardEvent<HTMLTextAreaElement>,
         item: TodoOutlineItem,
         index: number
       ) => {
@@ -1390,15 +1817,46 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
               );
             })}
 
-            {hasAnyFilter && (
+            <div className="ml-auto flex items-center gap-1.5 shrink-0">
+              {hasAnyFilter && (
+                <button
+                  type="button"
+                  onClick={clearAllFilters}
+                  className="px-1.5 py-0.5 rounded text-[11px] text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  {tr('清除筛选', 'Clear filters')}
+                </button>
+              )}
               <button
                 type="button"
-                onClick={clearAllFilters}
-                className="ml-auto px-1.5 py-0.5 rounded text-[11px] text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                onClick={() => void handleCopyFilteredMarkdown()}
+                title={tr(
+                  '将当前筛选结果一键复制为 Markdown，可直接发给 AI',
+                  'Copy currently filtered tasks as Markdown for AI'
+                )}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  copiedFilteredMd
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-medium'
+                    : 'border-hairline bg-surface text-ink-secondary hover:text-ink hover:border-accent/50'
+                }`}
               >
-                {tr('清除筛选', 'Clear filters')}
+                {copiedFilteredMd ? (
+                  <>
+                    <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    <span>{tr('已复制 MD', 'Copied MD')}</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    <span>
+                      {hasAnyFilter
+                        ? tr('复制筛选给 AI', 'Copy Filtered MD')
+                        : tr('复制 MD 给 AI', 'Copy MD for AI')}
+                    </span>
+                  </>
+                )}
               </button>
-            )}
+            </div>
           </div>
         </>
       );
@@ -1416,46 +1874,11 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
             return (
               <section
                 key={col.id}
+                data-kanban-col={col.id}
                 aria-label={tr(`${col.zh}列`, `${col.en} column`)}
-                onDragOver={(e) => {
-                  if (readOnly || !kanbanDraggingCardId) return;
-                  e.preventDefault();
-                  if (kanbanDragOverColumn !== col.id) {
-                    setKanbanDragOverColumn(col.id);
-                  }
-                }}
-                onDragLeave={(e) => {
-                  if (
-                    !e.relatedTarget ||
-                    !e.currentTarget.contains(e.relatedTarget as Node)
-                  ) {
-                    if (kanbanDragOverColumn === col.id) {
-                      setKanbanDragOverColumn(null);
-                    }
-                  }
-                }}
-                onDrop={(e) => {
-                  if (readOnly || !kanbanDraggingCardId) return;
-                  e.preventDefault();
-                  const draggedCard = allUnfilteredKanbanCards.find(
-                    (c) => c.item.id === kanbanDraggingCardId
-                  );
-                  setKanbanDraggingCardId(null);
-                  setKanbanDragOverColumn(null);
-                  if (!draggedCard) return;
-                  commitBoard((prev) => ({
-                    ...prev,
-                    items: moveKanbanCardSubtree(
-                      prev.items,
-                      draggedCard.itemIndex,
-                      col.id,
-                      null
-                    ),
-                  }));
-                }}
-                className={`rounded-xl border p-3 transition-colors min-h-[340px] flex flex-col ${
+                className={`rounded-xl border p-3 transition-all min-h-[340px] flex flex-col ${
                   isColDragTarget
-                    ? 'border-accent bg-accent/5'
+                    ? 'border-accent bg-accent/8 ring-2 ring-accent/25'
                     : 'border-hairline bg-subtle/35'
                 }`}
               >
@@ -1469,15 +1892,15 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                   </span>
                 </div>
 
-                {/* Quick-Add Input Right Inside Column */}
+                {/* Quick-Add Auto-Wrap Input Right Inside Column */}
                 {!readOnly && (
-                  <div className="mb-2.5 flex items-center gap-1.5 rounded-lg border border-hairline bg-surface px-2.5 py-1.5 focus-within:border-accent transition-colors">
+                  <div className="mb-2.5 flex items-start gap-1.5 rounded-lg border border-hairline bg-surface px-2.5 py-1.5 focus-within:border-accent transition-colors">
                     <Plus
-                      className="w-3.5 h-3.5 text-ink-muted shrink-0"
+                      className="w-3.5 h-3.5 mt-0.5 text-ink-muted shrink-0"
                       aria-hidden="true"
                     />
-                    <input
-                      type="text"
+                    <textarea
+                      rows={1}
                       value={columnDrafts[col.id]}
                       aria-label={tr(
                         `在「${col.zh}」新建卡片`,
@@ -1492,6 +1915,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                       }}
                       onChange={(e) => {
                         const val = e.target.value;
+                        autoResizeTextarea(e.currentTarget, 18);
                         setColumnDrafts((prev) => ({ ...prev, [col.id]: val }));
                       }}
                       onKeyDown={(e) => {
@@ -1502,9 +1926,10 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                         ) {
                           return;
                         }
-                        if (e.key === 'Enter' && columnDrafts[col.id].trim()) {
+                        if (e.key === 'Enter' && !e.shiftKey && columnDrafts[col.id].trim()) {
                           e.preventDefault();
                           handleCreateKanbanCardInColumn(col.id);
+                          e.currentTarget.style.height = 'auto';
                         }
                       }}
                       onPaste={(e) => {
@@ -1515,16 +1940,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                           e.preventDefault();
                           e.stopPropagation();
                           void (async () => {
-                            const imgs: TodoCardImage[] = [];
-                            for (const f of imgFiles) {
-                              const c = await compressImageFile(f);
-                              imgs.push({
-                                id: createTodoId('img'),
-                                src: c.dataUrl,
-                                alt: c.altText || f.name,
-                                name: f.name,
-                              });
-                            }
+                            const imgs = await persistTodoImages(imgFiles);
                             if (imgs.length > 0) {
                               handleCreateKanbanCardInColumn(
                                 col.id,
@@ -1540,7 +1956,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                           })();
                         }
                       }}
-                      className="flex-1 min-w-0 bg-transparent text-xs text-ink placeholder:text-ink-muted/55 outline-none"
+                      className="flex-1 min-w-0 bg-transparent text-xs leading-5 text-ink placeholder:text-ink-muted/55 outline-none resize-none overflow-hidden break-words [overflow-wrap:anywhere]"
                     />
                   </div>
                 )}
@@ -1551,20 +1967,18 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                     const subDone = card.subtasks.filter((s) => s.item.done).length;
                     const subTotal = card.subtasks.length;
                     const isCardImgDrop = imageDropOverId === card.item.id;
+                    const showCardDropBefore =
+                      kanbanDropCardTarget?.cardId === card.item.id &&
+                      kanbanDropCardTarget.position === 'before';
+                    const showCardDropAfter =
+                      kanbanDropCardTarget?.cardId === card.item.id &&
+                      kanbanDropCardTarget.position === 'after';
 
                     return (
                       <article
                         key={card.item.id}
-                        draggable={!readOnly}
-                        onDragStart={(e) => {
-                          setKanbanDraggingCardId(card.item.id);
-                          e.dataTransfer.effectAllowed = 'move';
-                          e.dataTransfer.setData('text/plain', card.item.id);
-                        }}
-                        onDragEnd={() => {
-                          setKanbanDraggingCardId(null);
-                          setKanbanDragOverColumn(null);
-                        }}
+                        data-kanban-card-id={card.item.id}
+                        onPointerDown={(e) => startKanbanCardPointerDrag(e, card)}
                         onDragOver={(e) => {
                           if (readOnly) return;
                           const hasFiles = Array.from(
@@ -1598,48 +2012,38 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                             e.preventDefault();
                             e.stopPropagation();
                             void attachImagesToItem(card.item.id, droppedImgs);
-                            return;
-                          }
-
-                          if (
-                            kanbanDraggingCardId &&
-                            kanbanDraggingCardId !== card.item.id
-                          ) {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            const draggedCard = allUnfilteredKanbanCards.find(
-                              (c) => c.item.id === kanbanDraggingCardId
-                            );
-                            setKanbanDraggingCardId(null);
-                            setKanbanDragOverColumn(null);
-                            if (draggedCard) {
-                              commitBoard((prev) => ({
-                                ...prev,
-                                items: moveKanbanCardSubtree(
-                                  prev.items,
-                                  draggedCard.itemIndex,
-                                  col.id,
-                                  card.itemIndex
-                                ),
-                              }));
-                            }
                           }
                         }}
                         onClick={() => {
+                          if (suppressNextCardClickRef.current) return;
                           setModalTagDraft('');
                           setModalSubtaskDraft('');
                           setEditingCardId(card.item.id);
                         }}
-                        className={`group rounded-xl border bg-surface p-3 transition-colors cursor-pointer ${
+                        className={`relative group rounded-xl border bg-surface p-3 transition-colors select-none ${
+                          readOnly ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'
+                        } ${
                           isCardImgDrop
                             ? 'border-accent ring-1 ring-accent'
                             : 'border-hairline hover:border-accent/45'
                         } ${
                           kanbanDraggingCardId === card.item.id
-                            ? 'opacity-45'
+                            ? 'opacity-35 ring-1 ring-dashed ring-accent/60'
                             : ''
                         }`}
                       >
+                        {showCardDropBefore && (
+                          <div
+                            aria-hidden="true"
+                            className="pointer-events-none absolute left-1 right-1 -top-1.5 h-0.5 bg-accent rounded-full z-10"
+                          />
+                        )}
+                        {showCardDropAfter && (
+                          <div
+                            aria-hidden="true"
+                            className="pointer-events-none absolute left-1 right-1 -bottom-1.5 h-0.5 bg-accent rounded-full z-10"
+                          />
+                        )}
                         {/* Optional Section Group Kicker */}
                         {card.sectionTitle && (
                           <div className="mb-1 text-[11px] text-ink-muted truncate">
@@ -1688,7 +2092,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                           </button>
 
                           <div
-                            className={`flex-1 min-w-0 text-[13px] font-medium leading-5 break-words ${
+                            className={`flex-1 min-w-0 text-[13px] font-medium leading-5 break-words [overflow-wrap:anywhere] ${
                               card.status === 'done'
                                 ? 'line-through text-ink-muted'
                                 : 'text-ink'
@@ -1761,7 +2165,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                 className="h-14 max-w-[112px] rounded-md overflow-hidden border border-hairline bg-subtle block cursor-pointer"
                               >
                                 <img
-                                  src={img.src}
+                                  src={resolveTodoImgSrc(img.src)}
                                   alt={img.alt || img.name || tr('附图', 'Attachment')}
                                   referrerPolicy="no-referrer"
                                   className="h-full w-auto max-w-[112px] object-cover"
@@ -1936,16 +2340,18 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
             }}
             className="w-full max-w-lg max-h-[86vh] overflow-y-auto rounded-2xl border border-hairline bg-surface text-ink shadow-xl p-5 space-y-4"
           >
-            {/* Modal Top: Title + Close */}
+            {/* Modal Top: Auto-Wrap Title + Close */}
             <div className="flex items-start justify-between gap-3">
-              <input
-                type="text"
+              <textarea
+                rows={1}
                 disabled={readOnly}
                 value={card.cleanTitle}
                 aria-label={tr('卡片标题', 'Card title')}
                 placeholder={tr('输入任务标题…', 'Task title…')}
+                ref={(el) => autoResizeTextarea(el, 28)}
                 onChange={(e) => {
-                  const nextTitle = e.target.value;
+                  const nextTitle = e.target.value.replace(/\r?\n/g, ' ');
+                  autoResizeTextarea(e.currentTarget, 28);
                   commitBoard((prev) => ({
                     ...prev,
                     items: prev.items.map((it) =>
@@ -1959,7 +2365,13 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                     ),
                   }));
                 }}
-                className="flex-1 min-w-0 text-lg font-semibold text-ink bg-transparent outline-none placeholder:text-ink-muted/45"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    e.currentTarget.blur();
+                  }
+                }}
+                className="flex-1 min-w-0 text-lg font-semibold leading-7 text-ink bg-transparent outline-none resize-none overflow-hidden break-words [overflow-wrap:anywhere] placeholder:text-ink-muted/45"
               />
               <button
                 type="button"
@@ -2423,7 +2835,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                         className="h-full block cursor-pointer"
                       >
                         <img
-                          src={img.src}
+                          src={resolveTodoImgSrc(img.src)}
                           alt={img.alt || img.name || tr('附图', 'Attachment')}
                           referrerPolicy="no-referrer"
                           className="h-full w-auto max-w-[140px] object-cover"
@@ -2552,17 +2964,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                     <div
                       key={item.id}
                       role="listitem"
-                      draggable={!readOnly && dragReadyItemId === item.id}
-                      onDragStart={(e) => {
-                        setDraggingIndex(index);
-                        e.dataTransfer.effectAllowed = 'move';
-                        e.dataTransfer.setData('text/plain', String(index));
-                      }}
-                      onDragEnd={() => {
-                        setDragReadyItemId(null);
-                        setDraggingIndex(null);
-                        setDropIndicator(null);
-                      }}
+                      data-outline-index={index}
                       onDragOver={(e) => {
                         if (readOnly) return;
                         const hasFiles = Array.from(
@@ -2574,29 +2976,6 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                           if (imageDropOverId !== item.id) {
                             setImageDropOverId(item.id);
                           }
-                          return;
-                        }
-
-                        if (draggingIndex === null) return;
-                        const dragRange = getSubtreeRange(
-                          board.items,
-                          draggingIndex
-                        );
-                        if (index >= dragRange.start && index <= dragRange.end) {
-                          if (dropIndicator) setDropIndicator(null);
-                          return;
-                        }
-                        e.preventDefault();
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        const pos: 'before' | 'after' =
-                          e.clientY < rect.top + rect.height / 2
-                            ? 'before'
-                            : 'after';
-                        if (
-                          dropIndicator?.targetIndex !== index ||
-                          dropIndicator.position !== pos
-                        ) {
-                          setDropIndicator({ targetIndex: index, position: pos });
                         }
                       }}
                       onDragLeave={(e) => {
@@ -2606,9 +2985,6 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                         ) {
                           if (imageDropOverId === item.id) {
                             setImageDropOverId(null);
-                          }
-                          if (dropIndicator?.targetIndex === index) {
-                            setDropIndicator(null);
                           }
                         }
                       }}
@@ -2622,24 +2998,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                           e.preventDefault();
                           e.stopPropagation();
                           void attachImagesToItem(item.id, droppedImages);
-                          return;
                         }
-
-                        if (draggingIndex === null || !dropIndicator) return;
-                        e.preventDefault();
-                        e.stopPropagation();
-                        const slot =
-                          dropIndicator.position === 'before'
-                            ? index
-                            : getSubtreeRange(board.items, index).end + 1;
-                        const fromIdx = draggingIndex;
-                        setDraggingIndex(null);
-                        setDropIndicator(null);
-                        setDragReadyItemId(null);
-                        commitBoard((prev) => ({
-                          ...prev,
-                          items: moveItemSubtreeToIndex(prev.items, fromIdx, slot),
-                        }));
                       }}
                       className={`group relative rounded-md transition-colors ${
                         DEPTH_PAD_CLASSES[item.depth] || 'pl-0'
@@ -2676,15 +3035,15 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                         ))}
 
                       {/* Primary Row */}
-                      <div className="flex items-center gap-1 min-h-[30px] py-0.5 pr-1">
+                      <div className="flex items-start gap-1 min-h-[30px] py-0.5 pr-1">
                         {!readOnly ? (
                           <span
                             role="button"
                             tabIndex={-1}
                             aria-label={tr('拖拽排序', 'Drag to reorder')}
                             title={tr('按住上下拖拽排序', 'Drag to reorder')}
-                            onMouseDown={() => setDragReadyItemId(item.id)}
-                            className="w-4 h-5 flex items-center justify-center text-ink-muted opacity-0 group-hover:opacity-60 hover:!opacity-100 cursor-grab active:cursor-grabbing shrink-0 select-none"
+                            onPointerDown={(e) => startOutlineRowPointerDrag(e, index)}
+                            className="mt-1 w-4 h-5 flex items-center justify-center text-ink-muted opacity-0 group-hover:opacity-60 hover:!opacity-100 cursor-grab active:cursor-grabbing shrink-0 select-none"
                           >
                             <SixDotGripSvg />
                           </span>
@@ -2715,7 +3074,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                 ),
                               }));
                             }}
-                            className="w-4 h-5 rounded flex items-center justify-center text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer shrink-0"
+                            className="mt-1 w-4 h-5 rounded flex items-center justify-center text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer shrink-0"
                           >
                             {item.collapsed ? (
                               <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -2752,7 +3111,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                 items: setOutlineItemStatus(prev.items, index, nextSt),
                               }));
                             }}
-                            className={`mr-1.5 w-4 h-4 rounded-[5px] border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                            className={`mt-1.5 mr-1.5 w-4 h-4 rounded-[5px] border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
                               item.done
                                 ? 'bg-accent border-accent text-accent-fg'
                                 : isDoing
@@ -2770,18 +3129,19 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                           </button>
                         )}
 
-                        {/* Text Area */}
-                        <div className="min-w-0 flex-1 flex items-center gap-1.5">
+                        {/* Text Area (Auto-wrapping multiline textarea with zero scrollbars) */}
+                        <div className="min-w-0 flex-1 flex items-start gap-1.5 pt-0.5">
                           {isEditing ? (
-                            <input
+                            <textarea
                               ref={(el) => {
                                 if (el) {
                                   mainInputRefs.current.set(item.id, el);
+                                  autoResizeTextarea(el, 24);
                                 } else {
                                   mainInputRefs.current.delete(item.id);
                                 }
                               }}
-                              type="text"
+                              rows={1}
                               value={item.text}
                               placeholder={placeholderText}
                               aria-label={
@@ -2795,21 +3155,23 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                               onCompositionEnd={(e) => {
                                 composingRef.current = false;
                                 const val = e.currentTarget.value;
+                                autoResizeTextarea(e.currentTarget, 24);
                                 if (item.kind === 'task' && /^#{1,2}\s/.test(val)) {
                                   handleUpdateItemText(item, val);
                                 }
                               }}
-                              onChange={(e) =>
-                                handleUpdateItemText(item, e.target.value)
-                              }
+                              onChange={(e) => {
+                                autoResizeTextarea(e.currentTarget, 24);
+                                handleUpdateItemText(item, e.target.value);
+                              }}
                               onKeyDown={(e) => handleRowKeyDown(e, item, index)}
                               onPaste={(e) => handleRowPaste(e, item, index)}
                               onBlur={() => {
                                 setFocusedId((cur) => (cur === item.id ? null : cur));
                               }}
-                              className={`w-full bg-transparent outline-none placeholder:text-ink-muted/45 ${
+                              className={`w-full bg-transparent outline-none resize-none overflow-hidden break-words [overflow-wrap:anywhere] placeholder:text-ink-muted/45 ${
                                 isSection
-                                  ? 'text-sm font-semibold tracking-tight text-ink'
+                                  ? 'text-sm font-semibold leading-6 tracking-tight text-ink'
                                   : item.done
                                     ? 'text-[14px] leading-6 text-ink-muted line-through'
                                     : 'text-[14px] leading-6 text-ink'
@@ -2822,9 +3184,9 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                   requestItemFocus(item.id, 'main', 'end');
                                 }
                               }}
-                              className={`min-w-0 flex-1 break-words cursor-text ${
+                              className={`min-w-0 flex-1 break-words [overflow-wrap:anywhere] whitespace-pre-wrap cursor-text ${
                                 isSection
-                                  ? 'text-sm font-semibold tracking-tight text-ink'
+                                  ? 'text-sm font-semibold leading-6 tracking-tight text-ink'
                                   : 'text-[14px] leading-6'
                               }`}
                             >
@@ -2965,11 +3327,12 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                             ref={(el) => {
                               if (el) {
                                 noteTextareaRefs.current.set(item.id, el);
+                                autoResizeTextarea(el, 20);
                               } else {
                                 noteTextareaRefs.current.delete(item.id);
                               }
                             }}
-                            rows={Math.max(1, (item.note || '').split('\n').length)}
+                            rows={1}
                             disabled={readOnly}
                             value={item.note || ''}
                             aria-label={tr('行内补充说明', 'Inline note')}
@@ -2985,6 +3348,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                             }}
                             onChange={(e) => {
                               const nextNote = e.target.value;
+                              autoResizeTextarea(e.currentTarget, 20);
                               commitBoard((prev) => ({
                                 ...prev,
                                 items: prev.items.map((it) =>
@@ -3035,7 +3399,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                 cur === item.id ? null : cur
                               );
                             }}
-                            className="w-full text-xs text-ink-secondary leading-relaxed bg-transparent resize-none outline-none placeholder:text-ink-muted/45"
+                            className="w-full text-xs text-ink-secondary leading-relaxed bg-transparent resize-none overflow-hidden break-words [overflow-wrap:anywhere] outline-none placeholder:text-ink-muted/45"
                           />
                         </div>
                       )}
@@ -3065,7 +3429,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                 className="h-full block cursor-pointer"
                               >
                                 <img
-                                  src={img.src}
+                                  src={resolveTodoImgSrc(img.src)}
                                   alt={img.alt || img.name || tr('待办附图', 'Task attachment')}
                                   referrerPolicy="no-referrer"
                                   className="h-full w-auto max-w-[140px] object-cover transition-transform duration-150 group-hover/img:scale-[1.02]"
@@ -3135,6 +3499,21 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
           </div>
         </div>
 
+        {/* Floating Kanban Drag Ghost Card */}
+        {kanbanPointerGhost && (
+          <div
+            aria-hidden="true"
+            style={{
+              left: kanbanPointerGhost.x + 12,
+              top: kanbanPointerGhost.y - 16,
+              width: kanbanPointerGhost.width,
+            }}
+            className="pointer-events-none fixed z-50 rounded-xl border border-accent bg-surface/95 px-3 py-2.5 shadow-2xl text-[13px] font-medium text-ink leading-5 break-words [overflow-wrap:anywhere] opacity-95"
+          >
+            {kanbanPointerGhost.title}
+          </div>
+        )}
+
         {/* Focused Kanban Card Detail Modal */}
         {renderCardDetailModal()}
 
@@ -3160,7 +3539,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
               <img
-                src={lightboxImage.src}
+                src={resolveTodoImgSrc(lightboxImage.src)}
                 alt={lightboxImage.alt || lightboxImage.name || tr('待办附图', 'Task attachment')}
                 referrerPolicy="no-referrer"
                 className="max-w-full max-h-[78vh] rounded-lg object-contain shadow-2xl"

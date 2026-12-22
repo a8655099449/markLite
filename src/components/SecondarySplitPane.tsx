@@ -42,6 +42,10 @@ interface SecondarySplitPaneProps {
   onInsertExcerptToNote: (markdownExcerpt: string) => void;
   onOpenRelativeDoc?: (href: string) => void;
   onDropSidebarPayload?: (payload: SidebarDragOpenPayload) => void;
+  onPersistImagesForDoc?: (
+    doc: MarkdownDocument,
+    files: File[]
+  ) => Promise<Array<{ altText: string; markdownSrc: string }>>;
   onNotify: (msg: string) => void;
 }
 
@@ -72,6 +76,7 @@ export const SecondarySplitPane: React.FC<SecondarySplitPaneProps> = ({
   onInsertExcerptToNote,
   onOpenRelativeDoc,
   onDropSidebarPayload,
+  onPersistImagesForDoc,
   onNotify,
 }) => {
   const { tr } = useI18n();
@@ -472,10 +477,17 @@ export const SecondarySplitPane: React.FC<SecondarySplitPaneProps> = ({
               docId={secondaryDoc.id}
               title={secondaryDoc.title}
               content={secondaryDoc.content}
+              docFilePath={secondaryDoc.filePath}
+              imageAssets={imageAssets}
               readOnly={secondaryDoc.readOnly}
               viewMode={todoViewMode}
               onViewModeChange={setTodoViewMode}
               onChange={(next) => onUpdateSecondaryContent(secondaryDoc.id, next)}
+              onPersistImages={
+                onPersistImagesForDoc
+                  ? (files) => onPersistImagesForDoc(secondaryDoc, files)
+                  : undefined
+              }
               onConvertToMarkdown={onConvertToMarkdown}
               onNotify={onNotify}
             />
