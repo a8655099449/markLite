@@ -235,12 +235,21 @@ fn normalize_path_key(path: &str) -> String {
 }
 
 fn ensure_main_window(app: &tauri::AppHandle) -> (Option<tauri::WebviewWindow>, bool) {
+    ensure_main_window_with_visibility(app, true)
+}
+
+fn ensure_main_window_with_visibility(
+    app: &tauri::AppHandle,
+    visible: bool,
+) -> (Option<tauri::WebviewWindow>, bool) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        if let Ok(true) = window.is_minimized() {
-            let _ = window.unminimize();
+        if visible {
+            let _ = window.show();
+            if let Ok(true) = window.is_minimized() {
+                let _ = window.unminimize();
+            }
+            let _ = window.set_focus();
         }
-        let _ = window.set_focus();
         return (Some(window), false);
     }
 
@@ -254,6 +263,7 @@ fn ensure_main_window(app: &tauri::AppHandle) -> (Option<tauri::WebviewWindow>, 
     .min_inner_size(420.0, 480.0)
     .resizable(true)
     .decorations(false)
+    .visible(visible)
     .build()
     .ok();
 
@@ -572,7 +582,7 @@ fn ensure_or_toggle_quick_launcher_window(app: &tauri::AppHandle, force_show: bo
     )
     .initialization_script("window.__MARKLITE_WINDOW_MODE__ = 'quick-launcher';")
     .title("MarkLite 超级面板")
-    .inner_size(680.0, 510.0)
+    .inner_size(700.0, 520.0)
     .min_inner_size(520.0, 360.0)
     .resizable(false)
     .decorations(false)
@@ -1151,60 +1161,449 @@ fn collect_installed_apps_in_dir(
     }
 }
 
+#[derive(Default)]
+struct AppIconCache(Mutex<HashMap<String, Option<String>>>);
+
+#[cfg(windows)]
+mod win_app_icon {
+    use super::encode_base64;
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    const SHGFI_ICON: u32 = 0x0000_0100;
+    const SHGFI_LARGEICON: u32 = 0x0000_0000;
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const DIB_RGB_COLORS: u32 = 0;
+    const BI_RGB: u32 = 0;
+
+    #[repr(C)]
+    struct ShFileInfoW {
+        h_icon: isize,
+        i_icon: i32,
+        dw_attributes: u32,
+        sz_display_name: [u16; 260],
+        sz_type_name: [u16; 80],
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct IconInfo {
+        f_icon: i32,
+        x_hotspot: u32,
+        y_hotspot: u32,
+        hbm_mask: isize,
+        hbm_color: isize,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct WinBitmap {
+        bm_type: i32,
+        bm_width: i32,
+        bm_height: i32,
+        bm_width_bytes: i32,
+        bm_planes: u16,
+        bm_bits_pixel: u16,
+        bm_bits: isize,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct BitmapInfoHeader {
+        bi_size: u32,
+        bi_width: i32,
+        bi_height: i32,
+        bi_planes: u16,
+        bi_bit_count: u16,
+        bi_compression: u32,
+        bi_size_image: u32,
+        bi_x_pels_per_meter: i32,
+        bi_y_pels_per_meter: i32,
+        bi_clr_used: u32,
+        bi_clr_important: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct BitmapInfo {
+        header: BitmapInfoHeader,
+        colors: [u32; 3],
+    }
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(pv_reserved: isize, dw_co_init: u32) -> i32;
+        fn CoUninitialize();
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHGetFileInfoW(
+            psz_path: *const u16,
+            dw_file_attributes: u32,
+            psfi: *mut ShFileInfoW,
+            cb_file_info: u32,
+            u_flags: u32,
+        ) -> usize;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetIconInfo(hicon: isize, piconinfo: *mut IconInfo) -> i32;
+        fn DestroyIcon(hicon: isize) -> i32;
+        fn GetDC(hwnd: isize) -> isize;
+        fn ReleaseDC(hwnd: isize, hdc: isize) -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn GetObjectW(h: isize, c: i32, pv: *mut WinBitmap) -> i32;
+        fn GetDIBits(
+            hdc: isize,
+            hbm: isize,
+            start: u32,
+            c_lines: u32,
+            lpv_bits: *mut u8,
+            lpbmi: *mut BitmapInfo,
+            usage: u32,
+        ) -> i32;
+        fn DeleteObject(ho: isize) -> i32;
+    }
+
+    fn crc32_ieee(data: &[u8]) -> u32 {
+        let mut crc: u32 = 0xFFFF_FFFF;
+        for &b in data {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                if (crc & 1) != 0 {
+                    crc = (crc >> 1) ^ 0xEDB8_8320;
+                } else {
+                    crc >>= 1;
+                }
+            }
+        }
+        !crc
+    }
+
+    fn adler32(data: &[u8]) -> u32 {
+        const MOD_ADLER: u32 = 65521;
+        let mut a: u32 = 1;
+        let mut b: u32 = 0;
+        for &byte in data {
+            a = (a + byte as u32) % MOD_ADLER;
+            b = (b + a) % MOD_ADLER;
+        }
+        (b << 16) | a
+    }
+
+    fn push_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], payload: &[u8]) {
+        out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        let crc_start = out.len();
+        out.extend_from_slice(chunk_type);
+        out.extend_from_slice(payload);
+        let crc = crc32_ieee(&out[crc_start..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+    }
+
+    fn encode_rgba_to_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+        let row_bytes = (width as usize) * 4;
+        let mut raw = Vec::with_capacity((row_bytes + 1) * (height as usize));
+        for y in 0..(height as usize) {
+            raw.push(0u8); // Filter type 0 (None)
+            let start = y * row_bytes;
+            raw.extend_from_slice(&rgba[start..start + row_bytes]);
+        }
+
+        // Uncompressed zlib stored blocks (fast & zero-dependency)
+        let mut zlib = Vec::with_capacity(raw.len() + 32);
+        zlib.push(0x78);
+        zlib.push(0x01);
+        let mut offset = 0usize;
+        while offset < raw.len() {
+            let chunk_len = (raw.len() - offset).min(65535);
+            let is_final = offset + chunk_len >= raw.len();
+            zlib.push(if is_final { 0x01 } else { 0x00 });
+            let len_u16 = chunk_len as u16;
+            zlib.extend_from_slice(&len_u16.to_le_bytes());
+            zlib.extend_from_slice(&(!len_u16).to_le_bytes());
+            zlib.extend_from_slice(&raw[offset..offset + chunk_len]);
+            offset += chunk_len;
+        }
+        zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+        let mut png = Vec::with_capacity(zlib.len() + 64);
+        png.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+
+        let mut ihdr = [0u8; 13];
+        ihdr[0..4].copy_from_slice(&width.to_be_bytes());
+        ihdr[4..8].copy_from_slice(&height.to_be_bytes());
+        ihdr[8] = 8; // bit depth
+        ihdr[9] = 6; // RGBA
+        push_png_chunk(&mut png, b"IHDR", &ihdr);
+        push_png_chunk(&mut png, b"IDAT", &zlib);
+        push_png_chunk(&mut png, b"IEND", &[]);
+        png
+    }
+
+    pub fn extract_icon_data_url(path: &str) -> Option<String> {
+        if !Path::new(path).exists() {
+            return None;
+        }
+        let wide: Vec<u16> = OsStr::new(path).encode_wide().chain(Some(0)).collect();
+        unsafe {
+            let hr = CoInitializeEx(0, COINIT_APARTMENTTHREADED);
+            let should_uninit = hr == 0 || hr == 1;
+
+            let mut sfi = ShFileInfoW {
+                h_icon: 0,
+                i_icon: 0,
+                dw_attributes: 0,
+                sz_display_name: [0u16; 260],
+                sz_type_name: [0u16; 80],
+            };
+            let ok = SHGetFileInfoW(
+                wide.as_ptr(),
+                0,
+                &mut sfi,
+                std::mem::size_of::<ShFileInfoW>() as u32,
+                SHGFI_ICON | SHGFI_LARGEICON,
+            );
+            if ok == 0 || sfi.h_icon == 0 {
+                if should_uninit {
+                    CoUninitialize();
+                }
+                return None;
+            }
+
+            let result = (|| -> Option<String> {
+                let mut info = IconInfo::default();
+                if GetIconInfo(sfi.h_icon, &mut info) == 0 {
+                    return None;
+                }
+                let out = (|| -> Option<String> {
+                    if info.hbm_color == 0 {
+                        return None;
+                    }
+                    let mut bmp = WinBitmap::default();
+                    if GetObjectW(
+                        info.hbm_color,
+                        std::mem::size_of::<WinBitmap>() as i32,
+                        &mut bmp,
+                    ) == 0
+                    {
+                        return None;
+                    }
+                    let w = bmp.bm_width;
+                    let h = bmp.bm_height.abs();
+                    if w <= 0 || h <= 0 || w > 256 || h > 256 {
+                        return None;
+                    }
+
+                    let hdc = GetDC(0);
+                    if hdc == 0 {
+                        return None;
+                    }
+                    let mut bmi = BitmapInfo {
+                        header: BitmapInfoHeader {
+                            bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                            bi_width: w,
+                            bi_height: -h, // top-down DIB
+                            bi_planes: 1,
+                            bi_bit_count: 32,
+                            bi_compression: BI_RGB,
+                            ..BitmapInfoHeader::default()
+                        },
+                        colors: [0u32; 3],
+                    };
+                    let byte_len = (w as usize) * (h as usize) * 4;
+                    let mut bgra = vec![0u8; byte_len];
+                    let lines = GetDIBits(
+                        hdc,
+                        info.hbm_color,
+                        0,
+                        h as u32,
+                        bgra.as_mut_ptr(),
+                        &mut bmi,
+                        DIB_RGB_COLORS,
+                    );
+                    if lines == 0 {
+                        ReleaseDC(0, hdc);
+                        return None;
+                    }
+
+                    let has_alpha = bgra.chunks_exact(4).any(|px| px[3] != 0);
+                    if !has_alpha && info.hbm_mask != 0 {
+                        let mut mask_bgra = vec![0u8; byte_len];
+                        let mut mask_bmi = BitmapInfo {
+                            header: BitmapInfoHeader {
+                                bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                                bi_width: w,
+                                bi_height: -h,
+                                bi_planes: 1,
+                                bi_bit_count: 32,
+                                bi_compression: BI_RGB,
+                                ..BitmapInfoHeader::default()
+                            },
+                            colors: [0u32; 3],
+                        };
+                        let m_lines = GetDIBits(
+                            hdc,
+                            info.hbm_mask,
+                            0,
+                            h as u32,
+                            mask_bgra.as_mut_ptr(),
+                            &mut mask_bmi,
+                            DIB_RGB_COLORS,
+                        );
+                        if m_lines > 0 {
+                            for (px, mpx) in bgra.chunks_exact_mut(4).zip(mask_bgra.chunks_exact(4)) {
+                                px[3] = if mpx[0] > 127 { 0 } else { 255 };
+                            }
+                        } else {
+                            for px in bgra.chunks_exact_mut(4) {
+                                px[3] = 255;
+                            }
+                        }
+                    } else if !has_alpha {
+                        for px in bgra.chunks_exact_mut(4) {
+                            px[3] = 255;
+                        }
+                    }
+
+                    ReleaseDC(0, hdc);
+
+                    // Swizzle BGRA -> RGBA
+                    for px in bgra.chunks_exact_mut(4) {
+                        px.swap(0, 2);
+                    }
+                    let png = encode_rgba_to_png(w as u32, h as u32, &bgra);
+                    Some(format!("data:image/png;base64,{}", encode_base64(&png)))
+                })();
+
+                if info.hbm_color != 0 {
+                    DeleteObject(info.hbm_color);
+                }
+                if info.hbm_mask != 0 {
+                    DeleteObject(info.hbm_mask);
+                }
+                out
+            })();
+
+            DestroyIcon(sfi.h_icon);
+            if should_uninit {
+                CoUninitialize();
+            }
+            result
+        }
+    }
+}
+
 #[tauri::command]
-fn list_installed_apps() -> Vec<InstalledAppEntry> {
-    let mut seen: HashMap<String, InstalledAppEntry> = HashMap::new();
+async fn get_app_icons_batch(
+    paths: Vec<String>,
+    cache: tauri::State<'_, Arc<AppIconCache>>,
+) -> Result<HashMap<String, String>, String> {
+    let cache_arc = Arc::clone(&cache);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut result = HashMap::new();
+        for raw_path in paths.into_iter().take(64) {
+            let trimmed = raw_path.trim().to_string();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let cached_opt = cache_arc
+                .0
+                .lock()
+                .ok()
+                .and_then(|g| g.get(&trimmed).cloned());
+            if let Some(hit) = cached_opt {
+                if let Some(url) = hit {
+                    result.insert(trimmed, url);
+                }
+                continue;
+            }
 
-    #[cfg(windows)]
-    {
-        if let Ok(appdata) = std::env::var("APPDATA") {
-            let user_start = Path::new(&appdata).join(r"Microsoft\Windows\Start Menu\Programs");
-            collect_installed_apps_in_dir(&user_start, 0, 3, "开始菜单", &mut seen);
-        }
-        if let Ok(progdata) = std::env::var("ProgramData") {
-            let common_start = Path::new(&progdata).join(r"Microsoft\Windows\Start Menu\Programs");
-            collect_installed_apps_in_dir(&common_start, 0, 3, "系统应用", &mut seen);
-        }
-        if let Ok(userprofile) = std::env::var("USERPROFILE") {
-            let desktop = Path::new(&userprofile).join("Desktop");
-            collect_installed_apps_in_dir(&desktop, 0, 1, "桌面快捷方式", &mut seen);
-        }
-    }
+            #[cfg(windows)]
+            let extracted = win_app_icon::extract_icon_data_url(&trimmed);
+            #[cfg(not(windows))]
+            let extracted: Option<String> = None;
 
-    #[cfg(target_os = "macos")]
-    {
-        collect_installed_apps_in_dir(Path::new("/Applications"), 0, 2, "Applications", &mut seen);
-        collect_installed_apps_in_dir(
-            Path::new("/System/Applications"),
-            0,
-            2,
-            "System",
-            &mut seen,
-        );
-        if let Ok(home) = std::env::var("HOME") {
-            let user_apps = Path::new(&home).join("Applications");
-            collect_installed_apps_in_dir(&user_apps, 0, 2, "~/Applications", &mut seen);
+            if let Ok(mut g) = cache_arc.0.lock() {
+                g.insert(trimmed.clone(), extracted.clone());
+            }
+            if let Some(url) = extracted {
+                result.insert(trimmed, url);
+            }
         }
-    }
+        Ok(result)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
 
-    #[cfg(target_os = "linux")]
-    {
-        collect_installed_apps_in_dir(
-            Path::new("/usr/share/applications"),
-            0,
-            1,
-            "Applications",
-            &mut seen,
-        );
-        if let Ok(home) = std::env::var("HOME") {
-            let local_apps = Path::new(&home).join(".local/share/applications");
-            collect_installed_apps_in_dir(&local_apps, 0, 1, "User Apps", &mut seen);
+#[tauri::command]
+async fn list_installed_apps() -> Result<Vec<InstalledAppEntry>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut seen: HashMap<String, InstalledAppEntry> = HashMap::new();
+
+        #[cfg(windows)]
+        {
+            if let Ok(appdata) = std::env::var("APPDATA") {
+                let user_start = Path::new(&appdata).join(r"Microsoft\Windows\Start Menu\Programs");
+                collect_installed_apps_in_dir(&user_start, 0, 3, "开始菜单", &mut seen);
+            }
+            if let Ok(progdata) = std::env::var("ProgramData") {
+                let common_start = Path::new(&progdata).join(r"Microsoft\Windows\Start Menu\Programs");
+                collect_installed_apps_in_dir(&common_start, 0, 3, "系统应用", &mut seen);
+            }
+            if let Ok(userprofile) = std::env::var("USERPROFILE") {
+                let desktop = Path::new(&userprofile).join("Desktop");
+                collect_installed_apps_in_dir(&desktop, 0, 1, "桌面快捷方式", &mut seen);
+            }
+            if let Ok(public_dir) = std::env::var("PUBLIC") {
+                let public_desktop = Path::new(&public_dir).join("Desktop");
+                collect_installed_apps_in_dir(&public_desktop, 0, 1, "公共桌面", &mut seen);
+            }
         }
-    }
 
-    let mut out: Vec<InstalledAppEntry> = seen.into_values().collect();
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    out
+        #[cfg(target_os = "macos")]
+        {
+            collect_installed_apps_in_dir(Path::new("/Applications"), 0, 2, "Applications", &mut seen);
+            collect_installed_apps_in_dir(
+                Path::new("/System/Applications"),
+                0,
+                2,
+                "System",
+                &mut seen,
+            );
+            if let Ok(home) = std::env::var("HOME") {
+                let user_apps = Path::new(&home).join("Applications");
+                collect_installed_apps_in_dir(&user_apps, 0, 2, "~/Applications", &mut seen);
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            collect_installed_apps_in_dir(
+                Path::new("/usr/share/applications"),
+                0,
+                1,
+                "Applications",
+                &mut seen,
+            );
+            if let Ok(home) = std::env::var("HOME") {
+                let local_apps = Path::new(&home).join(".local/share/applications");
+                collect_installed_apps_in_dir(&local_apps, 0, 1, "User Apps", &mut seen);
+            }
+        }
+
+        let mut out: Vec<InstalledAppEntry> = seen.into_values().collect();
+        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        out
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 fn launch_path_with_os(target: &Path) -> Result<(), String> {
@@ -4783,6 +5182,118 @@ fn list_sibling_images(file_path: String) -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
+fn get_auto_launch_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        run_reg_hidden(&[
+            "QUERY",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+            "/v",
+            "MarkLite",
+        ])
+        .unwrap_or(false)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var("HOME")
+            .ok()
+            .map(|h| {
+                Path::new(&h)
+                    .join("Library/LaunchAgents/app.marklite.editor.plist")
+                    .exists()
+            })
+            .unwrap_or(false)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::env::var("HOME")
+            .ok()
+            .map(|h| {
+                Path::new(&h)
+                    .join(".config/autostart/marklite.desktop")
+                    .exists()
+            })
+            .unwrap_or(false)
+    }
+}
+
+#[tauri::command]
+fn set_auto_launch_enabled(enabled: bool) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        if enabled {
+            let exe = std::env::current_exe()
+                .map(|p| clean_display_path(&p))
+                .map_err(|e| format!("无法获取程序路径: {e}"))?;
+            let value = format!("\"{exe}\" --autostart");
+            if !run_reg_hidden(&["ADD", RUN_KEY, "/v", "MarkLite", "/t", "REG_SZ", "/d", &value, "/f"])? {
+                return Err("写入开机启动注册表失败".to_string());
+            }
+            return Ok(true);
+        }
+        let _ = run_reg_hidden(&["DELETE", RUN_KEY, "/v", "MarkLite", "/f"]);
+        return Ok(false);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var("HOME").map_err(|_| "无法定位用户主目录".to_string())?;
+        let agents_dir = Path::new(&home).join("Library/LaunchAgents");
+        let plist_path = agents_dir.join("app.marklite.editor.plist");
+        if enabled {
+            let exe = std::env::current_exe()
+                .map(|p| p.to_string_lossy().into_owned())
+                .map_err(|e| format!("无法获取程序路径: {e}"))?;
+            fs::create_dir_all(&agents_dir).map_err(|e| format!("创建 LaunchAgents 目录失败: {e}"))?;
+            let plist = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+<plist version=\"1.0\">\n\
+<dict>\n\
+  <key>Label</key><string>app.marklite.editor</string>\n\
+  <key>ProgramArguments</key>\n\
+  <array>\n\
+    <string>{exe}</string>\n\
+    <string>--autostart</string>\n\
+  </array>\n\
+  <key>RunAtLoad</key><true/>\n\
+</dict>\n\
+</plist>\n"
+            );
+            fs::write(&plist_path, plist).map_err(|e| format!("写入开机启动项失败: {e}"))?;
+            return Ok(true);
+        }
+        if plist_path.exists() {
+            let _ = fs::remove_file(&plist_path);
+        }
+        return Ok(false);
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let home = std::env::var("HOME").map_err(|_| "无法定位用户主目录".to_string())?;
+        let dir = Path::new(&home).join(".config/autostart");
+        let desktop_path = dir.join("marklite.desktop");
+        if enabled {
+            let exe = std::env::current_exe()
+                .map(|p| p.to_string_lossy().into_owned())
+                .map_err(|e| format!("无法获取程序路径: {e}"))?;
+            fs::create_dir_all(&dir).map_err(|e| format!("创建 autostart 目录失败: {e}"))?;
+            let content = format!(
+                "[Desktop Entry]\nType=Application\nName=MarkLite\nExec=\"{exe}\" --autostart\nX-GNOME-Autostart-enabled=true\n"
+            );
+            fs::write(&desktop_path, content).map_err(|e| format!("写入开机启动项失败: {e}"))?;
+            return Ok(true);
+        }
+        if desktop_path.exists() {
+            let _ = fs::remove_file(&desktop_path);
+        }
+        return Ok(false);
+    }
+}
+
+#[tauri::command]
 fn is_markdown_context_menu_registered() -> bool {
     #[cfg(windows)]
     {
@@ -6349,6 +6860,7 @@ fn main() {
             app.manage(AppLifecycleState::default());
             app.manage(Mutex::new(StandaloneImageWindows::default()));
             app.manage(Arc::new(DiskFileIndexState::new()));
+            app.manage(Arc::new(AppIconCache::default()));
             let hotkey_state = GlobalHotkeyState::new(app.handle().clone());
             app.manage(hotkey_state);
 
@@ -6401,6 +6913,10 @@ fn main() {
             }
 
             let startup_args: Vec<String> = std::env::args().collect();
+            let is_autostart = startup_args
+                .iter()
+                .skip(1)
+                .any(|a| a.eq_ignore_ascii_case("--autostart"));
             let startup_cwd = std::env::current_dir()
                 .ok()
                 .map(|p| p.to_string_lossy().into_owned());
@@ -6413,6 +6929,9 @@ fn main() {
                 for img_path in &image_paths {
                     open_standalone_image_window(app.handle(), img_path);
                 }
+            } else if is_autostart && image_paths.is_empty() && other_files.is_empty() {
+                // Autostart silently into system tray while booting main webview so global hotkey & index initialize
+                ensure_main_window_with_visibility(app.handle(), false);
             } else {
                 ensure_main_window(app.handle());
                 for img_path in &image_paths {
@@ -6464,6 +6983,8 @@ fn main() {
             reveal_in_explorer,
             is_markdown_context_menu_registered,
             set_markdown_context_menu,
+            get_auto_launch_enabled,
+            set_auto_launch_enabled,
             is_image_context_menu_registered,
             set_image_context_menu,
             open_windows_default_apps,
@@ -6493,6 +7014,7 @@ fn main() {
             quick_launcher_open_file,
             quick_launcher_append_todo,
             list_installed_apps,
+            get_app_icons_batch,
             launch_installed_app,
             query_listening_ports,
             kill_process_by_pid,

@@ -29,6 +29,8 @@ import {
 } from './ThemedIcons';
 import type { MarkdownDocument } from '../types/editor';
 import {
+  getAppIconsBatchNative,
+  getCachedAppIcon,
   getSystemNetworkInfoNative,
   isTauriNativeClient,
   killProcessByPidNative,
@@ -42,6 +44,15 @@ import {
   type SystemNetworkInfo,
   type WorkspaceTreeEntry,
 } from '../utils/localFileBridge';
+import { scorePinyinMatch } from '../utils/pinyinMatch';
+import {
+  getAppFrecencyScore,
+  loadAppUsageMap,
+  recordAppLaunch,
+  sortAppsByFrecency,
+  subscribeAppUsage,
+  type AppUsageMap,
+} from '../utils/appUsageStore';
 import {
   extractMatchedSnippetWindow,
   formatMemoryBytes,
@@ -86,12 +97,11 @@ export interface PaletteCommandItem {
   run: () => void;
 }
 
-type SearchScopeFilter = 'all' | 'filename' | 'content';
-export type SuperPanelTab = 'all' | 'toolkit' | 'clipboard' | 'commands';
+export type SuperPanelTab = 'apps' | 'files' | 'content' | 'toolkit' | 'clipboard' | 'commands';
 
 export interface CommandPaletteModalProps {
   open: boolean;
-  initialMode: 'files' | 'commands' | 'toolkit' | 'clipboard';
+  initialMode: 'apps' | 'files' | 'commands' | 'toolkit' | 'clipboard';
   documents: MarkdownDocument[];
   activeDocId: string;
   workspaceFolders: WorkspaceFolderState[];
@@ -200,27 +210,38 @@ function flattenWorkspaceFiles(
 }
 
 function fuzzyScore(text: string, query: string): number {
-  const t = text.toLowerCase();
-  const q = query.toLowerCase();
-  if (!q) return 1;
-  const exactIdx = t.indexOf(q);
-  if (exactIdx !== -1) {
-    return exactIdx === 0 ? 100 : 75 - Math.min(40, exactIdx);
-  }
-  let qi = 0;
-  let score = 0;
-  let streak = 0;
-  for (let i = 0; i < t.length && qi < q.length; i++) {
-    if (t[i] === q[qi]) {
-      qi++;
-      streak++;
-      score += 4 + streak * 2;
-    } else {
-      streak = 0;
-    }
-  }
-  return qi === q.length ? score : 0;
+  return scorePinyinMatch(text, query);
 }
+
+const APP_BADGE_PALETTES = [
+  'bg-sky-500/15 text-sky-700 dark:text-sky-300',
+  'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+  'bg-violet-500/15 text-violet-700 dark:text-violet-300',
+  'bg-amber-500/15 text-amber-700 dark:text-amber-300',
+  'bg-rose-500/15 text-rose-700 dark:text-rose-300',
+  'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300',
+];
+
+function getAppMonogram(name: string): { text: string; colorClass: string } {
+  const clean = name.trim();
+  let hash = 0;
+  for (let i = 0; i < clean.length; i += 1) {
+    hash = (hash * 31 + clean.charCodeAt(i)) | 0;
+  }
+  const colorClass = APP_BADGE_PALETTES[Math.abs(hash) % APP_BADGE_PALETTES.length];
+  if (!clean) return { text: 'A', colorClass };
+  const firstCode = clean.charCodeAt(0);
+  if (firstCode >= 0x4e00 && firstCode <= 0x9fff) {
+    return { text: clean.slice(0, 1), colorClass };
+  }
+  const words = clean.split(/[\s\-_]+/).filter(Boolean);
+  if (words.length >= 2) {
+    return { text: `${words[0][0]}${words[1][0]}`.toUpperCase(), colorClass };
+  }
+  return { text: clean.slice(0, 2).toUpperCase(), colorClass };
+}
+
+const APP_GRID_COLS = 6;
 
 function renderCategoryIcon(category: SuperCardCategory) {
   switch (category) {
@@ -304,8 +325,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onQuickAppendTodo,
 }) => {
   const [rawInput, setRawInput] = useState('');
-  const [panelTab, setPanelTab] = useState<SuperPanelTab>('all');
-  const [filterMode, setFilterMode] = useState<SearchScopeFilter>('all');
+  const [panelTab, setPanelTab] = useState<SuperPanelTab>('apps');
   const [activeIdx, setActiveIdx] = useState(0);
   const [regenNonce, setRegenNonce] = useState(0);
   const [copiedRowId, setCopiedRowId] = useState<string | null>(null);
@@ -317,6 +337,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const [diskContentLoading, setDiskContentLoading] = useState(false);
 
   const [installedApps, setInstalledApps] = useState<InstalledAppEntry[]>([]);
+  const [appUsageMap, setAppUsageMap] = useState<AppUsageMap>(() => loadAppUsageMap());
+  const [appIcons, setAppIcons] = useState<Record<string, string>>({});
   const [listeningPorts, setListeningPorts] = useState<ListeningPortEntry[]>([]);
   const [portsLoading, setPortsLoading] = useState(false);
   const [killingPid, setKillingPid] = useState<number | null>(null);
@@ -328,6 +350,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const [detectedClipboardText, setDetectedClipboardText] = useState('');
 
   const inputRef = useRef<HTMLInputElement>(null);
+  const activeTileRef = useRef<HTMLButtonElement | null>(null);
   const isNative = isTauriNativeClient();
   const { tr, isEn } = useI18n();
 
@@ -348,12 +371,20 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     return () => window.clearTimeout(t);
   }, [inlineToast]);
 
-  // Subscribe to clipboard history store
+  // Subscribe to clipboard history & app usage frecency stores
   useEffect(() => {
     setClipHistory(loadClipboardHistory());
-    return subscribeClipboardHistory(() => {
+    const unsubClip = subscribeClipboardHistory(() => {
       setClipHistory(loadClipboardHistory());
     });
+    setAppUsageMap(loadAppUsageMap());
+    const unsubUsage = subscribeAppUsage(() => {
+      setAppUsageMap(loadAppUsageMap());
+    });
+    return () => {
+      unsubClip();
+      unsubUsage();
+    };
   }, []);
 
   // Initialize state when opened
@@ -368,15 +399,18 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     } else if (initialMode === 'clipboard') {
       setPanelTab('clipboard');
       setRawInput('');
+    } else if (initialMode === 'files') {
+      setPanelTab('files');
+      setRawInput('');
     } else {
-      setPanelTab('all');
+      setPanelTab('apps');
       setRawInput('');
     }
-    setFilterMode('all');
     setActiveIdx(0);
     setDiskFileHits([]);
     setDiskContentHits([]);
     setCopiedRowId(null);
+    setAppUsageMap(loadAppUsageMap());
 
     // Seed auto-clipboard smart detection from tracked clipboard history (and non-intrusive browser read if granted)
     const latestHist = loadClipboardHistory();
@@ -427,7 +461,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
   // Auto-switch to clipboard view if user types `clip` and presses Enter, or evaluate clipboard preview when input is empty
   const autoClipboardCards = useMemo<SuperToolCard[]>(() => {
-    if (effectiveTab !== 'all' || query.length > 0 || !detectedClipboardText.trim()) {
+    if (effectiveTab !== 'files' || query.length > 0 || !detectedClipboardText.trim()) {
       return [];
     }
     return evaluateSuperQuery(detectedClipboardText, {
@@ -469,9 +503,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   useEffect(() => {
     if (
       !open ||
-      effectiveTab !== 'all' ||
+      effectiveTab !== 'files' ||
       !query ||
-      filterMode === 'content' ||
       !isNative ||
       !diskSearchEnabled ||
       Boolean(activePortCard) ||
@@ -499,7 +532,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     activePortCard,
     diskSearchEnabled,
     effectiveTab,
-    filterMode,
     isNative,
     open,
     query,
@@ -509,9 +541,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   useEffect(() => {
     if (
       !open ||
-      effectiveTab !== 'all' ||
+      effectiveTab !== 'content' ||
       query.length < 1 ||
-      filterMode === 'filename' ||
       !isNative ||
       (!diskSearchEnabled && workspaceRootPaths.length === 0) ||
       Boolean(activePortCard) ||
@@ -527,7 +558,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       void searchDiskIndexContentNative({
         query,
         caseSensitive: false,
-        limit: 24,
+        limit: 28,
         extraRoots: workspaceRootPaths,
       }).then((hits) => {
         if (cancelled) return;
@@ -544,7 +575,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     activePortCard,
     diskSearchEnabled,
     effectiveTab,
-    filterMode,
     isNative,
     open,
     query,
@@ -687,10 +717,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       return out;
     }
 
-    // 4. Unified `all` tab: Smart Cards + Port/IP + Installed Apps + Files + Content + Matching Tools
+    // 4. Unified `apps` / `files` / `content` tabs
     const unified: FlatPaletteItem[] = [];
 
-    // 4a. Auto-clipboard smart match when input is empty
+    // 4a. Auto-clipboard smart match when input is empty in `files` tab
     for (const card of autoClipboardCards) {
       card.rows.slice(0, 2).forEach((row, rIdx) => {
         unified.push({
@@ -704,7 +734,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       });
     }
 
-    // 4b. Active query smart recognition cards
+    // 4b. Active query smart recognition cards (calc, timestamp, JSON, port, ip, todo, etc.)
     for (const card of activeSuperCards) {
       if (card.isClipboardPanel) {
         unified.push({
@@ -779,28 +809,40 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       return unified;
     }
 
-    // 4d. Installed Desktop Applications (when query is non-empty on Tauri Desktop)
-    if (query && isNative && installedApps.length > 0 && filterMode !== 'content') {
-      const appMatches = installedApps
-        .map((app) => ({
-          app,
-          score: fuzzyScore(app.name, query),
-        }))
-        .filter((x) => x.score >= 24)
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 6);
+    // 4d. Default `apps` tab: Tiled Installed Desktop Apps sorted by frecency + Pinyin match
+    if (effectiveTab === 'apps') {
+      const now = Date.now();
+      let matchedApps: InstalledAppEntry[];
+      if (!query) {
+        matchedApps = sortAppsByFrecency(installedApps, appUsageMap, now).slice(0, 60);
+      } else {
+        matchedApps = installedApps
+          .map((app) => {
+            const matchScore = scorePinyinMatch(app.name, query);
+            if (matchScore <= 0) return null;
+            const frecency = getAppFrecencyScore(app.path, appUsageMap, now);
+            // Boost frequently used apps strongly while preserving exact/prefix relevance
+            const total = matchScore * 10 + Math.min(320, Math.round(frecency / 4));
+            return { app, total, frecency };
+          })
+          .filter((x): x is { app: InstalledAppEntry; total: number; frecency: number } => x !== null)
+          .sort((a, b) => b.total - a.total || b.frecency - a.frecency || a.app.name.localeCompare(b.app.name, 'zh-Hans-CN'))
+          .slice(0, 48)
+          .map((x) => x.app);
+      }
 
-      for (const { app } of appMatches) {
+      for (const app of matchedApps) {
         unified.push({
           kind: 'installed-app',
           key: `app:${app.path}`,
           app,
         });
       }
+      return unified;
     }
 
-    // 4e. Built-in tool triggers matching query keywords (e.g. typing "json", "uuid", "md5", "cron")
-    if (query && activeSuperCards.length === 0 && filterMode === 'all') {
+    // 4e. Built-in tool triggers matching query keywords in `files` tab
+    if (query && activeSuperCards.length === 0 && effectiveTab === 'files') {
       const matchedTools = SUPER_BUILTIN_CATALOG.filter((tool) => {
         const hay = `${tool.prefix} ${tool.titleZh} ${tool.titleEn}`;
         return fuzzyScore(hay, query) >= 50;
@@ -826,7 +868,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     const filenameResults: Array<{ score: number; item: FlatPaletteItem }> = [];
     const contentResults: FlatPaletteItem[] = [];
 
-    if (filterMode === 'all' || filterMode === 'filename') {
+    if (effectiveTab === 'files') {
       for (const doc of documents) {
         const title = doc.title || tr('无标题', 'Untitled');
         const fullPath = doc.filePath || title;
@@ -896,8 +938,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       filenameResults.sort((a, b) => b.score - a.score);
     }
 
-    if (query && (filterMode === 'all' || filterMode === 'content')) {
-      const maxOpenContent = filterMode === 'content' ? 24 : 10;
+    if (query && effectiveTab === 'content') {
+      const maxOpenContent = 24;
       let openContentCount = 0;
       for (const doc of documents) {
         if (openContentCount >= maxOpenContent) break;
@@ -905,7 +947,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           doc,
           query,
           { caseSensitive: false, wholeWord: false, useRegex: false },
-          filterMode === 'content' ? 4 : 2
+          4
         );
         for (const h of hits) {
           if (openContentCount >= maxOpenContent) break;
@@ -919,7 +961,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         }
       }
 
-      const maxDiskContent = filterMode === 'content' ? 28 : 14;
+      const maxDiskContent = 28;
       let diskContentCount = 0;
       for (const dh of diskContentHits) {
         if (diskContentCount >= maxDiskContent) break;
@@ -934,7 +976,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       }
     }
 
-    const maxFilename = filterMode === 'filename' ? 48 : query ? 22 : 30;
+    const maxFilename = query ? 40 : 30;
     return [
       ...unified,
       ...filenameResults.slice(0, maxFilename).map((x) => x.item),
@@ -945,6 +987,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     activeIpCard,
     activePortCard,
     activeSuperCards,
+    appUsageMap,
     autoClipboardCards,
     clipHistory,
     commands,
@@ -952,7 +995,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     diskFileHits,
     documents,
     effectiveTab,
-    filterMode,
     installedApps,
     isNative,
     listeningPorts,
@@ -963,9 +1005,50 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     workspaceFolders,
   ]);
 
+  const visibleAppPaths = useMemo(() => {
+    if (effectiveTab !== 'apps') return [];
+    return items
+      .filter((it): it is Extract<FlatPaletteItem, { kind: 'installed-app' }> => it.kind === 'installed-app')
+      .map((it) => it.app.path);
+  }, [effectiveTab, items]);
+
+  // Lazily extract & cache real OS application icons for visible app tiles
+  useEffect(() => {
+    if (!open || !isNative || visibleAppPaths.length === 0) return;
+    let cancelled = false;
+    const initialCached: Record<string, string> = {};
+    const toFetch: string[] = [];
+    for (const p of visibleAppPaths) {
+      const hit = getCachedAppIcon(p);
+      if (hit) {
+        initialCached[p] = hit;
+      } else {
+        toFetch.push(p);
+      }
+    }
+    if (Object.keys(initialCached).length > 0) {
+      setAppIcons((prev) => ({ ...prev, ...initialCached }));
+    }
+    if (toFetch.length === 0) return;
+
+    void getAppIconsBatchNative(toFetch).then((fetched) => {
+      if (cancelled || Object.keys(fetched).length === 0) return;
+      setAppIcons((prev) => ({ ...prev, ...fetched }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isNative, open, visibleAppPaths]);
+
   useEffect(() => {
     setActiveIdx(0);
-  }, [rawInput, filterMode, panelTab]);
+  }, [rawInput, panelTab]);
+
+  useEffect(() => {
+    if (effectiveTab === 'apps' && activeTileRef.current) {
+      activeTileRef.current.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activeIdx, effectiveTab]);
 
   if (!open) return null;
 
@@ -996,7 +1079,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         if (txt && txt.trim()) {
           recordClipboardText(txt);
           setDetectedClipboardText(txt);
-          setPanelTab('all');
+          setPanelTab('toolkit');
           setRawInput(txt.trim());
           inputRef.current?.focus();
           return;
@@ -1006,7 +1089,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       // Fallback: focus input and prompt Ctrl+V
     }
     if (detectedClipboardText.trim()) {
-      setPanelTab('all');
+      setPanelTab('toolkit');
       setRawInput(detectedClipboardText.trim());
       inputRef.current?.focus();
     } else {
@@ -1055,6 +1138,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     }
 
     if (item.kind === 'installed-app') {
+      const nextUsage = recordAppLaunch(item.app.path);
+      setAppUsageMap(nextUsage);
       onClose();
       void launchInstalledAppNative(item.app.path).then((ok) => {
         if (ok) {
@@ -1071,7 +1156,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         inputRef.current?.focus();
         return;
       }
-      setPanelTab('all');
+      setPanelTab('toolkit');
       setRawInput(item.tool.sampleQuery);
       requestAnimationFrame(() => {
         const el = inputRef.current;
@@ -1137,19 +1222,39 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     }
   };
 
-  const firstContentIdx = items.findIndex(
-    (item) => item.kind === 'open-content' || item.kind === 'disk-content'
-  );
-  const hasFilenameItems = items.some(
-    (item) =>
-      item.kind === 'open-doc' ||
-      item.kind === 'workspace-file' ||
-      item.kind === 'disk-file'
-  );
   const isSearchingDisk = diskFilesLoading || diskContentLoading;
+
+  const firstAppGridIdx = items.findIndex((it) => it.kind === 'installed-app');
+  const appGridItems =
+    effectiveTab === 'apps'
+      ? items
+          .map((item, idx) => ({ item, idx }))
+          .filter(
+            (x): x is { item: Extract<FlatPaletteItem, { kind: 'installed-app' }>; idx: number } =>
+              x.item.kind === 'installed-app'
+          )
+      : [];
+  const nonGridItems =
+    effectiveTab === 'apps'
+      ? items
+          .map((item, idx) => ({ item, idx }))
+          .filter((x) => x.item.kind !== 'installed-app')
+      : [];
 
   const footerStatusText = (() => {
     if (inlineToast) return inlineToast;
+    if (effectiveTab === 'apps') {
+      if (!isNative) {
+        return tr(
+          '网页模式下无法枚举本机应用；请使用 MarkLite 桌面客户端体验秒开应用',
+          'Desktop app listing requires the MarkLite Tauri desktop client'
+        );
+      }
+      return tr(
+        `共 ${installedApps.length} 个本机应用 · 支持全拼/首字母匹配 · 最常用优先 · Tab 切搜文件/内容`,
+        `${installedApps.length} apps · Pinyin & acronym search · Most used first · Tab for Files/Content`
+      );
+    }
     if (effectiveTab === 'clipboard') {
       return tr(
         `共 ${clipHistory.length} 条剪贴板记录 · Enter 复制${onInsertIntoActiveDoc ? ' · Shift+Enter 插入文稿' : ''}`,
@@ -1167,19 +1272,19 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     }
     if (!isNative) {
       return tr(
-        '超级面板 · 支持时间戳 / JSON / 编解码 / 计算器 / 颜色 / 随手记待办与全局搜文稿',
-        'Super Panel · Smart Timestamp / JSON / Codec / Calc / Color / Quick Todo & File Search'
+        '支持搜索已打开文稿与工作区文件，支持拼音首字母匹配',
+        'Search open documents and workspace files with Pinyin support'
       );
     }
     if (diskIndexStatus?.state === 'ready') {
       return tr(
-        `全盘索引 ${diskIndexStatus.indexedFiles.toLocaleString()} 文件 (${formatMemoryBytes(diskIndexStatus.approxMemoryBytes)}) · 智能识别已就绪`,
-        `Indexed ${diskIndexStatus.indexedFiles.toLocaleString()} files (${formatMemoryBytes(diskIndexStatus.approxMemoryBytes)}) · Smart Match Ready`
+        `全盘索引 ${diskIndexStatus.indexedFiles.toLocaleString()} 文件 (${formatMemoryBytes(diskIndexStatus.approxMemoryBytes)}) · Tab 切换应用/文件/内容`,
+        `Indexed ${diskIndexStatus.indexedFiles.toLocaleString()} files (${formatMemoryBytes(diskIndexStatus.approxMemoryBytes)}) · Tab to switch scope`
       );
     }
     return tr(
-      '超级面板已就绪 · 搜全盘文件 / 启动应用 / 粘贴即识别',
-      'Super Panel Ready · Files / Apps / Smart Clipboard Recognition'
+      '超级面板已就绪 · Tab 快速切换 应用 / 文件 / 内容',
+      'Super Panel Ready · Press Tab to switch Apps / Files / Content'
     );
   })();
 
@@ -1218,31 +1323,109 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             }
           }}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
             if (e.key === 'Escape') {
               e.preventDefault();
               onClose();
-            } else if (e.key === 'ArrowDown' && items.length > 0) {
+              return;
+            }
+            if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
               e.preventDefault();
-              setActiveIdx((i) => (i + 1) % items.length);
-            } else if (e.key === 'ArrowUp' && items.length > 0) {
+              const cycle: SuperPanelTab[] = ['apps', 'files', 'content'];
+              const curPos = cycle.indexOf(effectiveTab);
+              const nextTab =
+                curPos === -1
+                  ? 'apps'
+                  : cycle[(curPos + (e.shiftKey ? cycle.length - 1 : 1)) % cycle.length];
+              setPanelTab(nextTab);
+              if (rawInput.trimStart().startsWith('>')) {
+                setRawInput((prev) => prev.replace(/^\s*>/, ''));
+              }
+              return;
+            }
+            if (items.length === 0) return;
+
+            const inAppGrid =
+              effectiveTab === 'apps' &&
+              firstAppGridIdx !== -1 &&
+              safeIdx >= firstAppGridIdx &&
+              items[safeIdx]?.kind === 'installed-app';
+
+            if (e.key === 'ArrowRight' && inAppGrid) {
+              const el = e.currentTarget;
+              const atEnd =
+                !rawInput ||
+                (el.selectionStart === el.selectionEnd &&
+                  el.selectionStart === rawInput.length);
+              if (atEnd) {
+                e.preventDefault();
+                setActiveIdx((i) => Math.min(items.length - 1, i + 1));
+              }
+              return;
+            }
+            if (e.key === 'ArrowLeft' && inAppGrid) {
+              const el = e.currentTarget;
+              const atStart =
+                !rawInput ||
+                (el.selectionStart === el.selectionEnd && el.selectionStart === 0);
+              if (atStart) {
+                e.preventDefault();
+                setActiveIdx((i) => Math.max(firstAppGridIdx, i - 1));
+              }
+              return;
+            }
+            if (e.key === 'ArrowDown') {
               e.preventDefault();
-              setActiveIdx((i) => (i - 1 + items.length) % items.length);
+              if (inAppGrid) {
+                setActiveIdx((i) => {
+                  const next = i + APP_GRID_COLS;
+                  return next < items.length ? next : items.length - 1;
+                });
+              } else {
+                setActiveIdx((i) => (i + 1) % items.length);
+              }
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              if (inAppGrid) {
+                setActiveIdx((i) => {
+                  const gridOffset = i - firstAppGridIdx;
+                  if (gridOffset >= APP_GRID_COLS) {
+                    return i - APP_GRID_COLS;
+                  }
+                  if (firstAppGridIdx > 0) {
+                    return firstAppGridIdx - 1;
+                  }
+                  return i;
+                });
+              } else {
+                setActiveIdx((i) => (i - 1 + items.length) % items.length);
+              }
             } else if (e.key === 'Enter' && items[safeIdx]) {
               e.preventDefault();
               activateItem(items[safeIdx], e.shiftKey);
             }
           }}
           placeholder={
-            effectiveTab === 'clipboard'
-              ? tr('搜索剪贴板历史（文本、代码、JSON、链接）…', 'Search clipboard history…')
-              : effectiveTab === 'toolkit'
-                ? tr('搜索工具或直接输入表达式 / JSON / 时间戳 / port / ip…', 'Search tools or paste JSON / timestamp / math…')
-                : effectiveTab === 'commands'
-                  ? tr('输入命令名称…', 'Type a command…')
-                  : tr(
-                      '搜文件 / 粘贴时间戳·JSON·Base64·颜色·算式 / 输入 todo·port·ip·clip 或 > 命令…',
-                      'Search files, paste JSON/timestamp/Base64/math/color, or type todo/port/ip/clip/>…'
+            effectiveTab === 'apps'
+              ? tr(
+                  '搜索应用（支持全拼 / 首字母如 wx、xl、yjzs）· Tab 切搜文件/内容…',
+                  'Search apps (Pinyin & acronyms supported) · Tab for Files / Content…'
+                )
+              : effectiveTab === 'files'
+                ? tr(
+                    '搜索文件名（已打开 / 工作区 / 全盘 Everything 索引，支持拼音）…',
+                    'Search file names (open / workspace / full-disk index)…'
+                  )
+                : effectiveTab === 'content'
+                  ? tr(
+                      '全文检索文件内容（工作区与全盘文档正文）…',
+                      'Search full-text file contents across workspace & disk…'
                     )
+                  : effectiveTab === 'clipboard'
+                    ? tr('搜索剪贴板历史（文本、代码、JSON、链接）…', 'Search clipboard history…')
+                    : effectiveTab === 'toolkit'
+                      ? tr('搜索工具或直接输入表达式 / JSON / 时间戳 / port / ip…', 'Search tools or paste JSON / timestamp / math…')
+                      : tr('输入命令名称…', 'Type a command…')
           }
           className="flex-1 min-w-0 bg-transparent text-sm text-ink placeholder:text-ink-muted/55 focus:outline-none"
         />
@@ -1284,16 +1467,18 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         )}
       </div>
 
-      {/* Mode Switcher Bar: 综合 | 百宝箱 | 剪贴板 | 命令  + Contextual Right Controls */}
+      {/* Mode Switcher Bar: 应用 | 文件 | 内容 | 百宝箱 | 剪贴板 | 命令 */}
       <div className="px-3.5 py-1.5 border-b border-hairline/70 bg-canvas/35 flex items-center justify-between gap-2 text-[11px]">
         <div
           role="tablist"
           aria-label={tr('超级面板模式', 'Super Panel Mode')}
-          className="inline-flex items-center gap-0.5 rounded-lg bg-subtle/75 p-0.5 shrink-0"
+          className="inline-flex items-center gap-0.5 rounded-lg bg-subtle/75 p-0.5 shrink-0 overflow-x-auto"
         >
           {(
             [
-              { id: 'all', label: tr('综合', 'All') },
+              { id: 'apps', label: tr('应用', 'Apps') },
+              { id: 'files', label: tr('文件', 'Files') },
+              { id: 'content', label: tr('内容', 'Content') },
               { id: 'toolkit', label: tr('百宝箱', 'Toolkit') },
               {
                 id: 'clipboard',
@@ -1340,36 +1525,23 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           })}
         </div>
 
-        {/* Contextual Secondary Filter / Action */}
+        {/* Contextual Secondary Action */}
         <div className="flex items-center gap-1.5 min-w-0">
-          {effectiveTab === 'all' && !activePortCard && !activeIpCard && (
-            <div
-              role="group"
-              aria-label={tr('文件搜索范围', 'File Search Scope')}
-              className="hidden sm:inline-flex items-center gap-0.5 rounded-md bg-subtle/50 p-0.5"
+          {effectiveTab === 'apps' && isNative && !activePortCard && !activeIpCard && (
+            <button
+              type="button"
+              onClick={() => {
+                void listInstalledAppsNative(true).then((fresh) => {
+                  setInstalledApps(fresh);
+                  notify(tr(`已刷新 ${fresh.length} 个本机应用`, `Refreshed ${fresh.length} apps`));
+                });
+              }}
+              title={tr('重新扫描本机已安装应用', 'Rescan installed applications')}
+              className="px-2 py-0.5 rounded-md text-ink-muted hover:text-ink hover:bg-subtle inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
             >
-              {(
-                [
-                  { id: 'all', label: tr('全部', 'All') },
-                  { id: 'filename', label: tr('文件名', 'Name') },
-                  { id: 'content', label: tr('内容', 'Content') },
-                ] as const
-              ).map((sc) => {
-                const active = filterMode === sc.id;
-                return (
-                  <button
-                    key={sc.id}
-                    type="button"
-                    onClick={() => setFilterMode(sc.id)}
-                    className={`px-1.5 py-0.5 rounded text-[10px] transition-colors cursor-pointer whitespace-nowrap ${
-                      active ? 'bg-surface text-ink font-medium' : 'text-ink-muted hover:text-ink'
-                    }`}
-                  >
-                    {sc.label}
-                  </button>
-                );
-              })}
-            </div>
+              <RefreshCw className="w-3 h-3" aria-hidden="true" />
+              <span className="hidden sm:inline">{tr('刷新应用', 'Refresh')}</span>
+            </button>
           )}
 
           {effectiveTab === 'clipboard' && clipHistory.some((c) => !c.pinned) && (
@@ -1450,54 +1622,194 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           </div>
         ))}
 
-      {/* Main Results List */}
-      <div className="flex-1 overflow-y-auto p-1.5">
+      {/* Main Results List / Tiled App Grid */}
+      <div
+        className={`flex-1 overflow-y-auto ${
+          effectiveTab === 'apps' && appGridItems.length > 0
+            ? 'bg-canvas/55 p-2.5'
+            : 'p-1.5'
+        }`}
+      >
         {items.length === 0 ? (
-          <div className="py-10 text-center text-xs text-ink-muted">
-            {effectiveTab === 'clipboard'
-              ? tr(
-                  '暂无剪贴板记录。在编辑器中复制内容或点击右上角「粘贴识别」即可自动收录。',
-                  'No clipboard history yet. Copy text or click Paste to capture.'
-                )
-              : activePortCard && isNative
-                ? portsLoading
-                  ? tr('正在扫描本机监听端口…', 'Scanning listening TCP ports…')
-                  : tr('未检测到匹配的监听端口', 'No matching listening TCP ports found')
-                : effectiveTab === 'commands'
-                  ? tr('未找到匹配命令', 'No matching commands')
-                  : isSearchingDisk
-                    ? tr('正在检索全盘索引与文件内容…', 'Searching disk index and file contents…')
-                    : query
-                      ? tr(
-                          `未找到与 “${query}” 匹配的结果`,
-                          `No results matching "${query}"`
-                        )
-                      : tr(
-                          '输入文件名、算式，或直接粘贴 JSON / 时间戳 / Base64 / 颜色值',
-                          'Search files, type math, or paste JSON / timestamp / Base64 / color'
-                        )}
+          <div className="py-10 px-4 text-center text-xs text-ink-muted space-y-3">
+            <div>
+              {effectiveTab === 'apps'
+                ? !isNative
+                  ? tr(
+                      '桌面应用快捷启动仅在 MarkLite 客户端可用，你可切换「文件 / 内容 / 百宝箱」使用全部功能。',
+                      'Desktop app launching requires the MarkLite desktop client. Switch to Files / Content / Toolkit.'
+                    )
+                  : query
+                    ? tr(
+                        `未找到与 “${query}” 匹配的应用`,
+                        `No applications matching "${query}"`
+                      )
+                    : tr('正在扫描本机已安装应用…', 'Scanning installed applications…')
+                : effectiveTab === 'clipboard'
+                  ? tr(
+                      '暂无剪贴板记录。在编辑器中复制内容或点击右上角「粘贴识别」即可自动收录。',
+                      'No clipboard history yet. Copy text or click Paste to capture.'
+                    )
+                  : activePortCard && isNative
+                    ? portsLoading
+                      ? tr('正在扫描本机监听端口…', 'Scanning listening TCP ports…')
+                      : tr('未检测到匹配的监听端口', 'No matching listening TCP ports found')
+                    : effectiveTab === 'commands'
+                      ? tr('未找到匹配命令', 'No matching commands')
+                      : isSearchingDisk
+                        ? tr('正在检索全盘索引与文件内容…', 'Searching disk index and file contents…')
+                        : effectiveTab === 'content' && !query
+                          ? tr(
+                              '输入关键词即可跨工作区与全盘文档检索正文内容',
+                              'Type a keyword to search full-text content across workspace & disk'
+                            )
+                          : query
+                            ? tr(
+                                `未找到与 “${query}” 匹配的结果`,
+                                `No results matching "${query}"`
+                              )
+                            : tr(
+                                '输入文件名、算式，或直接粘贴 JSON / 时间戳 / Base64 / 颜色值',
+                                'Search files, type math, or paste JSON / timestamp / Base64 / color'
+                              )}
+            </div>
+            {effectiveTab === 'apps' && query && (
+              <div className="flex items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPanelTab('files');
+                    inputRef.current?.focus();
+                  }}
+                  className="px-2.5 py-1 rounded-lg border border-hairline bg-surface text-ink hover:border-accent hover:text-accent transition-colors cursor-pointer"
+                >
+                  {tr(`搜文件 “${query}” (Tab)`, `Search Files for "${query}" (Tab)`)}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPanelTab('content');
+                    inputRef.current?.focus();
+                  }}
+                  className="px-2.5 py-1 rounded-lg border border-hairline bg-surface text-ink hover:border-accent hover:text-accent transition-colors cursor-pointer"
+                >
+                  {tr(`搜内容 “${query}”`, `Search Content for "${query}"`)}
+                </button>
+              </div>
+            )}
+          </div>
+        ) : effectiveTab === 'apps' && appGridItems.length > 0 ? (
+          <div className="space-y-2.5">
+            {/* Optional smart cards above the app grid when user typed calc/timestamp/todo/etc. */}
+            {nonGridItems.length > 0 && (
+              <div className="space-y-0.5 rounded-xl bg-surface border border-hairline/70 p-1">
+                {nonGridItems.map(({ item: entry, idx }) => {
+                  const isSelected = idx === safeIdx;
+                  if (entry.kind === 'quick-todo') {
+                    return (
+                      <button
+                        key={entry.key}
+                        type="button"
+                        onMouseEnter={() => setActiveIdx(idx)}
+                        onClick={() => activateItem(entry)}
+                        className={`w-full px-3 py-2 rounded-lg text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                          isSelected ? 'bg-subtle text-ink' : 'text-ink-secondary hover:bg-subtle/60'
+                        }`}
+                      >
+                        <div className="min-w-0 flex items-center gap-2">
+                          <Plus className="w-4 h-4 text-emerald-500 shrink-0" aria-hidden="true" />
+                          <span className="text-xs font-medium text-ink truncate">{entry.taskText}</span>
+                        </div>
+                        <span className="text-[10px] font-medium text-accent shrink-0">
+                          {tr('Enter 写入待办', 'Enter to Add')}
+                        </span>
+                      </button>
+                    );
+                  }
+                  if (entry.kind === 'super-row') {
+                    const isCopied = copiedRowId === entry.key;
+                    return (
+                      <div
+                        key={entry.key}
+                        role="button"
+                        tabIndex={-1}
+                        onMouseEnter={() => setActiveIdx(idx)}
+                        onClick={() => activateItem(entry)}
+                        className={`w-full px-3 py-1.5 rounded-lg text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                          isSelected ? 'bg-subtle text-ink' : 'text-ink-secondary hover:bg-subtle/60'
+                        }`}
+                      >
+                        <div className="min-w-0 flex items-center gap-2 flex-1">
+                          {renderCategoryIcon(entry.card.category)}
+                          <span className="text-[11px] text-ink-muted shrink-0">{entry.row.label}</span>
+                          <span className="text-xs font-code text-ink truncate flex-1">{entry.row.value}</span>
+                        </div>
+                        <span className="text-[10px] text-ink-muted shrink-0">
+                          {isCopied ? tr('已复制', 'Copied') : tr('复制', 'Copy')}
+                        </span>
+                      </div>
+                    );
+                  }
+                  return null;
+                })}
+              </div>
+            )}
+
+            {/* 6-Column Tiled Application Grid (Launchpad / uTools Style) */}
+            <div
+              role="grid"
+              aria-label={tr('应用快捷平铺列表', 'Installed Applications Grid')}
+              className="grid grid-cols-4 sm:grid-cols-6 gap-1.5"
+            >
+              {appGridItems.map(({ item: entry, idx }) => {
+                const isSelected = idx === safeIdx;
+                const iconUrl = appIcons[entry.app.path];
+                const mono = getAppMonogram(entry.app.name);
+                return (
+                  <button
+                    key={entry.key}
+                    ref={isSelected ? activeTileRef : undefined}
+                    type="button"
+                    role="gridcell"
+                    aria-selected={isSelected}
+                    title={`${entry.app.name}\n${entry.app.path}`}
+                    onMouseEnter={() => setActiveIdx(idx)}
+                    onClick={() => activateItem(entry)}
+                    className={`group flex flex-col items-center justify-start px-2 py-3 rounded-xl transition-all cursor-pointer select-none ${
+                      isSelected
+                        ? 'bg-surface shadow-sm ring-1 ring-hairline dark:bg-subtle dark:ring-accent/45'
+                        : 'hover:bg-surface/75 dark:hover:bg-subtle/55'
+                    }`}
+                  >
+                    <div className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0 overflow-hidden">
+                      {iconUrl ? (
+                        <img
+                          src={iconUrl}
+                          alt={entry.app.name}
+                          draggable={false}
+                          className="w-10 h-10 object-contain select-none pointer-events-none"
+                        />
+                      ) : (
+                        <div
+                          className={`w-10 h-10 rounded-xl flex items-center justify-center text-sm font-semibold tracking-tight ${mono.colorClass}`}
+                        >
+                          {mono.text}
+                        </div>
+                      )}
+                    </div>
+                    <span className="mt-2 w-full text-center text-xs leading-tight text-ink truncate">
+                      {entry.app.name}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         ) : (
           <div className="space-y-0.5">
             {items.map((entry, idx) => {
               const isSelected = idx === safeIdx;
-              const showContentDivider =
-                effectiveTab === 'all' &&
-                filterMode === 'all' &&
-                hasFilenameItems &&
-                idx === firstContentIdx;
-
-              const dividerEl = showContentDivider ? (
-                <div
-                  key="divider-content"
-                  className="px-3 pt-2.5 pb-1 mt-1 border-t border-hairline/70 text-[10px] font-medium text-ink-muted flex items-center justify-between"
-                >
-                  <span>{tr('文件内容匹配', 'Content Matches')}</span>
-                  {diskContentLoading && (
-                    <span>{tr('扫描磁盘内容中…', 'Scanning disk content…')}</span>
-                  )}
-                </div>
-              ) : null;
+              const dividerEl = null;
 
               // 1. Smart Recognition Result Row
               if (entry.kind === 'super-row') {
@@ -1789,7 +2101,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            setPanelTab('all');
+                            setPanelTab('toolkit');
                             setRawInput(entry.entry.text.trim());
                             inputRef.current?.focus();
                           }}
@@ -2204,7 +2516,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       <div className="px-3.5 py-2 border-t border-hairline bg-canvas/50 flex items-center justify-between gap-3 text-[11px] text-ink-muted">
         <span className="truncate tabular-nums">{footerStatusText}</span>
         <div className="flex items-center gap-2.5 shrink-0">
-          {effectiveTab === 'all' && onOpenDiskSearchSettings && (
+          {(effectiveTab === 'files' || effectiveTab === 'content') && onOpenDiskSearchSettings && (
             <button
               type="button"
               onClick={() => {
@@ -2218,7 +2530,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             </button>
           )}
           <span className="hidden sm:inline whitespace-nowrap">
-            ↑↓ · Enter · Alt+Space
+            {effectiveTab === 'apps' ? '↑↓←→ · Tab · Enter' : '↑↓ · Tab · Enter'}
           </span>
         </div>
       </div>

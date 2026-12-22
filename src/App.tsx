@@ -757,8 +757,8 @@ export default function App() {
   );
   const [paletteState, setPaletteState] = useState<{
     open: boolean;
-    mode: 'files' | 'commands' | 'toolkit' | 'clipboard';
-  }>({ open: false, mode: 'files' });
+    mode: 'apps' | 'files' | 'commands' | 'toolkit' | 'clipboard';
+  }>({ open: false, mode: 'apps' });
   const [diskIndexStatus, setDiskIndexStatus] = useState<DiskIndexStatus>(
     DEFAULT_DISK_INDEX_STATUS
   );
@@ -4864,7 +4864,7 @@ export default function App() {
         )
       ) {
         e.preventDefault();
-        setPaletteState((prev) => ({ open: !prev.open, mode: 'files' }));
+        setPaletteState((prev) => ({ open: !prev.open, mode: 'apps' }));
         return;
       }
       const isMod = e.metaKey || e.ctrlKey;
@@ -4944,7 +4944,7 @@ export default function App() {
           setPaletteState({ open: true, mode: 'commands' });
         } else if (!e.shiftKey && !e.altKey && e.code === 'Space') {
           e.preventDefault();
-          setPaletteState((prev) => ({ open: !prev.open, mode: 'files' }));
+          setPaletteState((prev) => ({ open: !prev.open, mode: 'apps' }));
         } else if (!e.shiftKey && e.key === ',') {
           e.preventDefault();
           if (settingsOpen) {

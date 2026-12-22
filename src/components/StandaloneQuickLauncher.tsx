@@ -77,7 +77,7 @@ export const StandaloneQuickLauncher: React.FC = () => {
       key={openNonce}
       open={true}
       standaloneWindow={true}
-      initialMode="files"
+      initialMode="apps"
       documents={EMPTY_DOCS}
       activeDocId=""
       workspaceFolders={EMPTY_FOLDERS}

@@ -52,6 +52,7 @@ import {
   DEFAULT_QUICK_LAUNCHER_HOTKEY,
   QUICK_LAUNCHER_HOTKEY_PRESETS,
   formatKeyboardEventToHotkey,
+  getAutoLaunchEnabledNative,
   getPdfRuntimeStatus,
   getQuickLauncherHotkeyStatusNative,
   getWindowsPreviewHandlerStatus,
@@ -63,6 +64,7 @@ import {
   openWindowsDefaultApps,
   removePdfRuntime,
   restoreWindowsDefaultPreviews,
+  setAutoLaunchEnabledNative,
   setImageContextMenu,
   setMarkdownContextMenu,
   setQuickLauncherHotkeyNative,
@@ -307,6 +309,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [webdavBusy, setWebdavBusy] = useState<'push' | 'pull' | null>(null);
   const [hotkeyStatus, setHotkeyStatus] = useState<GlobalHotkeyStatus | null>(null);
   const [recordingHotkey, setRecordingHotkey] = useState(false);
+  const [autoLaunchEnabled, setAutoLaunchEnabled] = useState(false);
+  const [autoLaunchBusy, setAutoLaunchBusy] = useState(false);
+  const [autoLaunchHint, setAutoLaunchHint] = useState<string | null>(null);
 
   const primaryWorkspaceDir = workspaceRootPaths[0] || '';
 
@@ -314,6 +319,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!open || !isNative) return;
     void getPdfRuntimeStatus().then(setPdfExtStatus);
     void getQuickLauncherHotkeyStatusNative().then(setHotkeyStatus);
+    void getAutoLaunchEnabledNative().then(setAutoLaunchEnabled);
+    setAutoLaunchHint(null);
   }, [open, isNative]);
 
   useEffect(() => {
@@ -2095,6 +2102,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 )}
 
                 <div>
+                  {isNative && (
+                    <SettingToggleRow
+                      title={tr('开机自动启动', 'Launch at System Startup')}
+                      description={
+                        autoLaunchHint ||
+                        tr(
+                          '开机后静默常驻系统托盘，随时按全局热键秒开超级面板（不弹窗打扰）',
+                          'Start silently in system tray at login so your global Super Panel hotkey is always ready'
+                        )
+                      }
+                      checked={autoLaunchEnabled}
+                      onChange={(next) => {
+                        if (autoLaunchBusy) return;
+                        setAutoLaunchBusy(true);
+                        setAutoLaunchHint(null);
+                        void setAutoLaunchEnabledNative(next).then((res) => {
+                          setAutoLaunchBusy(false);
+                          if (res.ok) {
+                            setAutoLaunchEnabled(res.enabled);
+                            setAutoLaunchHint(
+                              res.enabled
+                                ? tr('已开启开机静默自启', 'Enabled launch at startup')
+                                : tr('已关闭开机自启', 'Disabled launch at startup')
+                            );
+                          } else {
+                            setAutoLaunchHint(
+                              res.error || tr('设置开机启动失败', 'Failed to update startup setting')
+                            );
+                          }
+                        });
+                      }}
+                    />
+                  )}
+
                   {isNative && (
                     <SettingToggleRow
                       title={tr('关闭窗口时最小化到系统托盘', 'Minimize to System Tray on Close')}

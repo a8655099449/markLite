@@ -1767,6 +1767,33 @@ export async function revealLocalFileInFolder(path: string): Promise<void> {
   await invoke('reveal_in_explorer', { path });
 }
 
+export async function getAutoLaunchEnabledNative(): Promise<boolean> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return false;
+  try {
+    return await invoke<boolean>('get_auto_launch_enabled');
+  } catch {
+    return false;
+  }
+}
+
+export async function setAutoLaunchEnabledNative(
+  enabled: boolean
+): Promise<{ ok: boolean; enabled: boolean; error?: string }> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return { ok: false, enabled: false, error: '仅桌面客户端支持开机启动' };
+  try {
+    const actual = await invoke<boolean>('set_auto_launch_enabled', { enabled });
+    return { ok: true, enabled: Boolean(actual) };
+  } catch (err) {
+    return {
+      ok: false,
+      enabled: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 export async function isMarkdownContextMenuRegistered(): Promise<boolean> {
   const invoke = getTauriInvoke();
   if (!invoke) return false;
@@ -3008,6 +3035,41 @@ export interface SystemNetworkInfo {
 }
 
 let cachedInstalledApps: InstalledAppEntry[] | null = null;
+const cachedAppIcons = new Map<string, string>();
+
+export function getCachedAppIcon(path: string): string | undefined {
+  return cachedAppIcons.get(path);
+}
+
+export async function getAppIconsBatchNative(
+  paths: string[]
+): Promise<Record<string, string>> {
+  const missing = paths.filter((p) => p && !cachedAppIcons.has(p));
+  const out: Record<string, string> = {};
+  for (const p of paths) {
+    const hit = cachedAppIcons.get(p);
+    if (hit) out[p] = hit;
+  }
+  if (missing.length === 0) return out;
+  const invoke = getTauriInvoke();
+  if (!invoke) return out;
+  try {
+    const fetched = await invoke<Record<string, string>>('get_app_icons_batch', {
+      paths: missing.slice(0, 64),
+    });
+    if (fetched && typeof fetched === 'object') {
+      for (const [k, v] of Object.entries(fetched)) {
+        if (typeof v === 'string' && v.startsWith('data:image/')) {
+          cachedAppIcons.set(k, v);
+          out[k] = v;
+        }
+      }
+    }
+  } catch {
+    // ignore icon extraction failures
+  }
+  return out;
+}
 
 export async function listInstalledAppsNative(forceRefresh = false): Promise<InstalledAppEntry[]> {
   if (!forceRefresh && cachedInstalledApps !== null) {
