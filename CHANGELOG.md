@@ -2,6 +2,12 @@
 
 记录 MarkLite 桌面端与网页版各版本的重点功能迭代与问题修复。
 
+## v0.5.9 (2026-12-22)
+
+### 新增与优化
+- refactor(release): optimize GitHub Actions workflow and build script for cross-compilation (f934f2a)
+- feat(launcher): add super launcher, system tools, and i18n support (bb1d8e6)
+
 ## v0.5.8 (2026-12-21)
 
 ### 新增与优化
