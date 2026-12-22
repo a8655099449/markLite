@@ -22,6 +22,7 @@ const LazyAppPackageViewer = lazy(() =>
 );
 const LazyTodoBoardViewer = lazy(() => import('./TodoBoardViewer'));
 const LazyDxfViewer = lazy(() => import('./DxfViewer'));
+const LazyHarViewer = lazy(() => import('./HarViewer'));
 
 interface SecondarySplitPaneProps {
   documents: MarkdownDocument[];
@@ -475,6 +476,18 @@ export const SecondarySplitPane: React.FC<SecondarySplitPaneProps> = ({
               viewMode={todoViewMode}
               onViewModeChange={setTodoViewMode}
               onChange={(next) => onUpdateSecondaryContent(secondaryDoc.id, next)}
+              onConvertToMarkdown={onConvertToMarkdown}
+              onNotify={onNotify}
+            />
+          </Suspense>
+        )}
+
+        {kind === 'har' && (
+          <Suspense fallback={<PaneFallback />}>
+            <LazyHarViewer
+              docId={secondaryDoc.id}
+              title={secondaryDoc.title}
+              content={secondaryDoc.content}
               onConvertToMarkdown={onConvertToMarkdown}
               onNotify={onNotify}
             />

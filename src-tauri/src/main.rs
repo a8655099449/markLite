@@ -32,6 +32,7 @@ const WARM_QUICK_LAUNCHER_LABEL: &str = "quick-launcher";
 const QUICK_LAUNCHER_SHOW_EVENT: &str = "marklite-quick-launcher-show";
 const QUICK_APPEND_TODO_EVENT: &str = "marklite-quick-append-todo";
 const NATIVE_DRAG_DROP_EVENT: &str = "marklite-native-drag-drop";
+const OPEN_SETTINGS_EVENT: &str = "marklite-open-settings";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -111,7 +112,7 @@ fn read_bytes_for_doc(path: &Path) -> std::io::Result<Vec<u8>> {
         }
         return Ok(Vec::new());
     }
-    if matches!(doc_kind, "docx" | "pdf" | "image" | "epub" | "sheet" | "zip") {
+    if matches!(doc_kind, "docx" | "pdf" | "image" | "epub" | "sheet" | "zip" | "har") {
         return fs::read(path);
     }
     let file = fs::File::open(path)?;
@@ -185,6 +186,7 @@ fn scan_workspace_dir(
 }
 
 struct PendingOpenFiles(Mutex<Vec<LocalFilePayload>>);
+struct PendingOpenSettings(AtomicBool);
 
 struct AppLifecycleState {
     close_to_tray: AtomicBool,
@@ -1173,6 +1175,8 @@ mod win_app_icon {
 
     const SHGFI_ICON: u32 = 0x0000_0100;
     const SHGFI_LARGEICON: u32 = 0x0000_0000;
+    const SHGFI_SYSICONINDEX: u32 = 0x0000_4000;
+    const ILD_TRANSPARENT: u32 = 0x0000_0001;
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
     const DIB_RGB_COLORS: u32 = 0;
     const BI_RGB: u32 = 0;
@@ -1245,7 +1249,12 @@ mod win_app_icon {
             psfi: *mut ShFileInfoW,
             cb_file_info: u32,
             u_flags: u32,
-        ) -> usize;
+        ) -> isize;
+    }
+
+    #[link(name = "comctl32")]
+    extern "system" {
+        fn ImageList_GetIcon(himl: isize, i: i32, flags: u32) -> isize;
     }
 
     #[link(name = "user32")]
@@ -1362,14 +1371,35 @@ mod win_app_icon {
                 sz_display_name: [0u16; 260],
                 sz_type_name: [0u16; 80],
             };
-            let ok = SHGetFileInfoW(
+            // Query the system image list via SHGFI_SYSICONINDEX so Windows does NOT
+            // bake the blue shortcut arrow overlay onto .lnk icons.
+            let himl = SHGetFileInfoW(
                 wide.as_ptr(),
                 0,
                 &mut sfi,
                 std::mem::size_of::<ShFileInfoW>() as u32,
-                SHGFI_ICON | SHGFI_LARGEICON,
+                SHGFI_SYSICONINDEX | SHGFI_LARGEICON,
             );
-            if ok == 0 || sfi.h_icon == 0 {
+            let mut h_icon = if himl != 0 {
+                ImageList_GetIcon(himl, sfi.i_icon, ILD_TRANSPARENT)
+            } else {
+                0
+            };
+
+            if h_icon == 0 {
+                let ok = SHGetFileInfoW(
+                    wide.as_ptr(),
+                    0,
+                    &mut sfi,
+                    std::mem::size_of::<ShFileInfoW>() as u32,
+                    SHGFI_ICON | SHGFI_LARGEICON,
+                );
+                if ok != 0 {
+                    h_icon = sfi.h_icon;
+                }
+            }
+
+            if h_icon == 0 {
                 if should_uninit {
                     CoUninitialize();
                 }
@@ -1378,7 +1408,7 @@ mod win_app_icon {
 
             let result = (|| -> Option<String> {
                 let mut info = IconInfo::default();
-                if GetIconInfo(sfi.h_icon, &mut info) == 0 {
+                if GetIconInfo(h_icon, &mut info) == 0 {
                     return None;
                 }
                 let out = (|| -> Option<String> {
@@ -1490,7 +1520,7 @@ mod win_app_icon {
                 out
             })();
 
-            DestroyIcon(sfi.h_icon);
+            DestroyIcon(h_icon);
             if should_uninit {
                 CoUninitialize();
             }
@@ -2006,6 +2036,7 @@ fn is_supported_markdown_path(path: &Path) -> bool {
                 | "ipa"
                 | "apk"
                 | "dxf"
+                | "har"
                 | "pdf"
                 | "png"
                 | "jpg"
@@ -2032,6 +2063,7 @@ fn infer_doc_kind_from_path(path: &Path) -> &'static str {
         Some("epub") => "epub",
         Some("ipa" | "apk") => "app",
         Some("dxf") => "dxf",
+        Some("har") => "har",
         Some("todo") => "todo",
         Some("pdf") => "pdf",
         Some("zip") => "zip",
@@ -2055,6 +2087,28 @@ fn build_local_file_payload(display_path: String, path: &Path, bytes: Vec<u8>) -
             doc_kind: Some(doc_kind.to_string()),
             encoding: None,
             base64_data: None,
+        };
+    }
+    if doc_kind == "har" {
+        const MAX_DIRECT_HAR_BYTES: usize = 4 * 1024 * 1024;
+        if bytes.len() <= MAX_DIRECT_HAR_BYTES {
+            let text = strip_utf8_bom(String::from_utf8_lossy(&bytes).into_owned());
+            return LocalFilePayload {
+                path: display_path,
+                name,
+                content: text,
+                doc_kind: Some("har".to_string()),
+                encoding: Some("UTF-8".to_string()),
+                base64_data: None,
+            };
+        }
+        return LocalFilePayload {
+            path: display_path,
+            name,
+            content: String::new(),
+            doc_kind: Some("har".to_string()),
+            encoding: Some("RAW_BYTES".to_string()),
+            base64_data: Some(encode_base64(&bytes)),
         };
     }
     if matches!(doc_kind, "docx" | "pdf" | "image" | "epub" | "dxf" | "sheet" | "zip") {
@@ -2316,11 +2370,12 @@ async fn pick_open_markdown_file(
             .add_filter(
                 "全部支持文件",
                 &[
-                    "md", "markdown", "txt", "json", "todo", "dxf", "yaml", "yml", "toml", "ini", "log",
+                    "md", "markdown", "txt", "json", "har", "todo", "dxf", "yaml", "yml", "toml", "ini", "log",
                     "docx", "xlsx", "csv", "tsv", "epub", "ipa", "apk", "pdf", "zip", "png",
                     "jpg", "jpeg", "webp", "gif", "bmp", "svg", "ico", "avif",
                 ],
             )
+            .add_filter("HAR 网络抓包 (.har)", &["har"])
             .add_filter("CAD 工程图纸 (.dxf)", &["dxf"])
             .add_filter("待办卡片 (.todo)", &["todo"])
             .add_filter(
@@ -4849,6 +4904,11 @@ fn take_pending_open_files(pending: tauri::State<'_, PendingOpenFiles>) -> Vec<L
 }
 
 #[tauri::command]
+fn take_pending_open_settings(pending: tauri::State<'_, PendingOpenSettings>) -> bool {
+    pending.0.swap(false, Ordering::Relaxed)
+}
+
+#[tauri::command]
 fn rename_local_file(old_path: String, new_name: String) -> Result<LocalFilePayload, String> {
     let old = PathBuf::from(old_path.trim());
     if !old.is_file() {
@@ -4865,7 +4925,7 @@ fn rename_local_file(old_path: String, new_name: String) -> Result<LocalFilePayl
     }
     let lower = clean_name.to_ascii_lowercase();
     let has_supported_ext = [
-        ".md", ".markdown", ".txt", ".json", ".todo", ".dxf", ".yaml", ".yml", ".toml", ".ini", ".log",
+        ".md", ".markdown", ".txt", ".json", ".har", ".todo", ".dxf", ".yaml", ".yml", ".toml", ".ini", ".log",
         ".docx", ".xlsx", ".csv", ".tsv", ".epub", ".ipa", ".apk", ".pdf", ".png", ".jpg",
         ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".ico", ".avif",
     ]
@@ -6861,6 +6921,7 @@ fn main() {
             app.manage(Mutex::new(StandaloneImageWindows::default()));
             app.manage(Arc::new(DiskFileIndexState::new()));
             app.manage(Arc::new(AppIconCache::default()));
+            app.manage(PendingOpenSettings(AtomicBool::new(false)));
             let hotkey_state = GlobalHotkeyState::new(app.handle().clone());
             app.manage(hotkey_state);
 
@@ -6868,12 +6929,13 @@ fn main() {
             {
                 use tauri::menu::{Menu, MenuItem};
                 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-                if let (Ok(quick_item), Ok(show_item), Ok(quit_item)) = (
+                if let (Ok(quick_item), Ok(show_item), Ok(settings_item), Ok(quit_item)) = (
                     MenuItem::with_id(app, "quick_launcher", "打开超级面板", true, None::<&str>),
                     MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>),
+                    MenuItem::with_id(app, "settings", "设置", true, None::<&str>),
                     MenuItem::with_id(app, "quit", "退出 MarkLite", true, None::<&str>),
                 ) {
-                    if let Ok(menu) = Menu::with_items(app, &[&quick_item, &show_item, &quit_item]) {
+                    if let Ok(menu) = Menu::with_items(app, &[&quick_item, &show_item, &settings_item, &quit_item]) {
                         let mut builder = TrayIconBuilder::with_id("marklite-tray")
                             .tooltip("MarkLite")
                             .menu(&menu)
@@ -6884,6 +6946,19 @@ fn main() {
                                 }
                                 "show" => {
                                     let _ = ensure_main_window(app_handle);
+                                }
+                                "settings" => {
+                                    let already_exists = app_handle.get_webview_window("main").is_some();
+                                    if !already_exists {
+                                        app_handle
+                                            .state::<PendingOpenSettings>()
+                                            .0
+                                            .store(true, Ordering::Relaxed);
+                                    }
+                                    let (_win, created) = ensure_main_window(app_handle);
+                                    if !created {
+                                        let _ = app_handle.emit(OPEN_SETTINGS_EVENT, ());
+                                    }
                                 }
                                 "quit" => {
                                     app_handle
@@ -6979,6 +7054,7 @@ fn main() {
             cancel_update_download,
             install_downloaded_update,
             take_pending_open_files,
+            take_pending_open_settings,
             rename_local_file,
             reveal_in_explorer,
             is_markdown_context_menu_registered,

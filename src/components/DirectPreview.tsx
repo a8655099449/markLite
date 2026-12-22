@@ -38,6 +38,12 @@ import type {
 } from '../types/editor';
 import { convertClipboardHtmlToMarkdown } from '../utils/richPasteToMarkdown';
 import {
+  isCurlCommandText,
+  parseCurlCommand,
+  wrapCurlAsMarkdownBlock,
+} from '../utils/curlParser';
+import { CurlCardBlock } from './CurlCardBlock';
+import {
   computeInterpolatedBlockScrollTop,
   shouldEmitUserScrollSync,
 } from '../utils/editorHistory';
@@ -1229,17 +1235,34 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
               ))}
             </p>
           );
-        case 'code':
-          if (
-            enableRichDiagrams &&
-            block.language.trim().toLowerCase() === 'mermaid'
-          ) {
+        case 'code': {
+          const langLower = block.language.trim().toLowerCase();
+          if (enableRichDiagrams && langLower === 'mermaid') {
             return (
               <MermaidDiagramCard
                 block={block}
                 searchQuery={searchQuery}
                 searchCaseSensitive={searchCaseSensitive}
                 isActiveSearchBlock={isActiveSearchBlock}
+              />
+            );
+          }
+          if (
+            (langLower === 'curl' ||
+              langLower === 'http' ||
+              langLower === 'bash' ||
+              langLower === 'sh' ||
+              langLower === 'shell' ||
+              langLower === 'cmd' ||
+              langLower === '') &&
+            parseCurlCommand(block.code)
+          ) {
+            return (
+              <CurlCardBlock
+                code={block.code}
+                onEditRaw={
+                  interactive ? () => onStartEditBlock(block) : undefined
+                }
               />
             );
           }
@@ -1251,6 +1274,7 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
               isActiveSearchBlock={isActiveSearchBlock}
             />
           );
+        }
         case 'math':
           return enableRichDiagrams ? (
             <MathFormulaView formula={block.formula} display={true} />
@@ -2014,9 +2038,58 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
         return;
       }
 
-      // Feishu Docs / DingTalk Docs / rich HTML clipboard conversion
+      // Auto-detect pasted cURL commands and wrap as ```curl card block
       const html = e.clipboardData?.getData('text/html') || '';
       const plain = e.clipboardData?.getData('text/plain') || '';
+      if (isCurlCommandText(plain)) {
+        const currentVal = target === 'block' ? draftRaw : newParagraphDraft;
+        const alreadyFenced = currentVal.trimStart().startsWith('```');
+        if (!alreadyFenced) {
+          e.preventDefault();
+          e.stopPropagation();
+          const wrapped = wrapCurlAsMarkdownBlock(plain);
+          if (target === 'append' && !currentVal.trim()) {
+            const trimmedBase = markdownRef.current.replace(/\s+$/, '');
+            const nextMd = trimmedBase
+              ? `${trimmedBase}\n\n${wrapped}\n`
+              : `${wrapped}\n`;
+            onChangeRef.current(nextMd);
+            setNewParagraphDraft('');
+            setAppendingNew(false);
+            return;
+          }
+          if (target === 'block') {
+            const nextVal =
+              currentVal.slice(0, selStart) +
+              wrapped +
+              currentVal.slice(selEnd);
+            setDraftRaw(nextVal);
+            const nextCursor = selStart + wrapped.length;
+            requestAnimationFrame(() => {
+              if (blockTextareaRef.current) {
+                blockTextareaRef.current.focus();
+                blockTextareaRef.current.setSelectionRange(nextCursor, nextCursor);
+              }
+            });
+          } else {
+            const nextVal =
+              currentVal.slice(0, selStart) +
+              wrapped +
+              currentVal.slice(selEnd);
+            setNewParagraphDraft(nextVal);
+            const nextCursor = selStart + wrapped.length;
+            requestAnimationFrame(() => {
+              if (appendTextareaRef.current) {
+                appendTextareaRef.current.focus();
+                appendTextareaRef.current.setSelectionRange(nextCursor, nextCursor);
+              }
+            });
+          }
+          return;
+        }
+      }
+
+      // Feishu Docs / DingTalk Docs / rich HTML clipboard conversion
       const converted = html ? convertClipboardHtmlToMarkdown(html, plain) : null;
       if (!converted) return;
 

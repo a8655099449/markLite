@@ -64,6 +64,40 @@ export function recordAppLaunch(appPath: string, now = Date.now()): AppUsageMap 
   return map;
 }
 
+export function removeAppUsage(appPath: string): AppUsageMap {
+  const key = normalizeAppUsageKey(appPath);
+  if (!key) return loadAppUsageMap();
+  const map = loadAppUsageMap();
+  if (key in map) {
+    delete map[key];
+    saveAppUsageMap(map);
+    for (const cb of listeners) cb();
+  }
+  return map;
+}
+
+export function getRecentUsedApps(
+  apps: readonly InstalledAppEntry[],
+  usageMap: AppUsageMap,
+  maxCount = 12,
+  now = Date.now()
+): InstalledAppEntry[] {
+  return apps
+    .filter((app) => {
+      const rec = usageMap[normalizeAppUsageKey(app.path)];
+      return Boolean(rec && rec.count > 0);
+    })
+    .sort((a, b) => {
+      const sa = getAppFrecencyScore(a.path, usageMap, now);
+      const sb = getAppFrecencyScore(b.path, usageMap, now);
+      if (sb !== sa) return sb - sa;
+      const ra = usageMap[normalizeAppUsageKey(a.path)]?.lastUsedAt || 0;
+      const rb = usageMap[normalizeAppUsageKey(b.path)]?.lastUsedAt || 0;
+      return rb - ra;
+    })
+    .slice(0, maxCount);
+}
+
 /**
  * Computes a frecency score (higher = more frequently & recently used).
  * Recent launches receive an extra decay bonus so your daily apps stay on top.

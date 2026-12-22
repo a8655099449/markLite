@@ -36,6 +36,7 @@ import {
   type SlashCommandItem,
 } from '../utils/multiCursor';
 import { convertClipboardHtmlToMarkdown } from '../utils/richPasteToMarkdown';
+import { isCurlCommandText, wrapCurlAsMarkdownBlock } from '../utils/curlParser';
 import {
   commitEditorHistoryEntry,
   createInitialEditorHistory,
@@ -1302,6 +1303,25 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
 
       const html = e.clipboardData?.getData('text/html') || '';
       const plain = e.clipboardData?.getData('text/plain') || '';
+
+      // Auto-wrap pasted cURL commands into ```curl fenced blocks in Markdown mode
+      if (!isStructuredLanguage && isCurlCommandText(plain)) {
+        const el = e.currentTarget;
+        const beforeCursor = value.slice(0, el.selectionStart);
+        const fenceMatches = beforeCursor.match(/^```/gm);
+        const insideFence = Boolean(fenceMatches && fenceMatches.length % 2 === 1);
+        if (!insideFence) {
+          e.preventDefault();
+          const wrapped = wrapCurlAsMarkdownBlock(plain);
+          const activeSels: CursorSelection[] = isMulti
+            ? selections
+            : [{ anchor: el.selectionStart, focus: el.selectionEnd }];
+          const res = applyMultiReplace(value, activeSels, wrapped, primaryIndex);
+          commitEdit(res.value, res.selections, res.primaryIndex);
+          return;
+        }
+      }
+
       const converted =
         !isStructuredLanguage && html
           ? convertClipboardHtmlToMarkdown(html, plain)

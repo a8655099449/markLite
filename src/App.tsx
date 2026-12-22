@@ -61,6 +61,7 @@ const AppPackageViewer = lazy(() =>
 );
 const TodoBoardViewer = lazy(() => import('./components/TodoBoardViewer'));
 const DxfViewer = lazy(() => import('./components/DxfViewer'));
+const HarViewer = lazy(() => import('./components/HarViewer'));
 const SpreadsheetViewer = lazy(() => import('./components/SpreadsheetViewer'));
 const SecondarySplitPane = lazy(() => import('./components/SecondarySplitPane'));
 import type { SettingsCategoryId } from './components/SettingsModal';
@@ -215,7 +216,9 @@ import {
   startDiskIndexNative,
   subscribeNativeDragDropEvent,
   subscribeOpenFilesEvent,
+  subscribeOpenSettingsEvent,
   takePendingOpenFiles,
+  takePendingOpenSettingsNative,
   trashLocalWorkspaceFile,
   type OpenedLocalFile,
   type WorkspaceTreeEntry,
@@ -236,6 +239,7 @@ import {
 } from './utils/editorContextMenuHelpers';
 import { parseCrossFormatWikiLink } from './utils/crossFormatLink';
 import { convertClipboardHtmlToMarkdown } from './utils/richPasteToMarkdown';
+import { isCurlCommandText, wrapCurlAsMarkdownBlock } from './utils/curlParser';
 import {
   createInitialTodoBoard,
   createTodoOutlineItem,
@@ -3087,7 +3091,8 @@ export default function App() {
           docKind === 'image' ||
           docKind === 'epub' ||
           docKind === 'app' ||
-          docKind === 'dxf';
+          docKind === 'dxf' ||
+          docKind === 'har';
 
         let targetDocId: string | null = null;
         if (payload.path) {
@@ -3227,6 +3232,21 @@ export default function App() {
     });
   }, [openDocumentPayloads]);
 
+  // Listen for Tray right-click -> "设置" command to jump directly to Settings
+  useEffect(() => {
+    if (!isTauriNativeClient()) return;
+    void takePendingOpenSettingsNative().then((shouldOpen) => {
+      if (shouldOpen) {
+        setSettingsInitialCategory('about');
+        setSettingsOpen(true);
+      }
+    });
+    return subscribeOpenSettingsEvent(() => {
+      setSettingsInitialCategory('about');
+      setSettingsOpen(true);
+    });
+  }, []);
+
   // Native Tauri v2 OS drag-and-drop handler (Tauri intercepts OS file drops before HTML5 onDrop)
   const nativeDropOpenRef = useRef<
     (payload: { paths: string[]; dirs: string[]; x: number; y: number }) => Promise<void>
@@ -3352,7 +3372,7 @@ export default function App() {
       if (paths.length === 0) return;
 
       const supportedExtRe =
-        /\.(md|markdown|txt|docx|xlsx|csv|tsv|epub|ipa|apk|todo|dxf|json|ya?ml|toml|ini|log|zip|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i;
+        /\.(md|markdown|txt|docx|xlsx|csv|tsv|epub|ipa|apk|todo|dxf|har|json|ya?ml|toml|ini|log|zip|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i;
       const supportedPaths = paths.filter((p) => supportedExtRe.test(p));
       if (supportedPaths.length === 0) {
         showToast(
@@ -3957,6 +3977,7 @@ export default function App() {
         kind === 'image' ||
         kind === 'epub' ||
         kind === 'dxf' ||
+        kind === 'har' ||
         kind === 'sheet'
       ) {
         const binaryBytes = await readLocalBinaryFile(entry.filePath);
@@ -5020,6 +5041,15 @@ export default function App() {
       }
       const htmlData = e.clipboardData?.getData('text/html') || '';
       const plainData = e.clipboardData?.getData('text/plain') || '';
+      if (isCurlCommandText(plainData)) {
+        e.preventDefault();
+        const wrapped = wrapCurlAsMarkdownBlock(plainData);
+        const trimmedBase = activeDoc.content.replace(/\s+$/, '');
+        const nextContent = trimmedBase ? `${trimmedBase}\n\n${wrapped}\n` : `${wrapped}\n`;
+        updateActiveContent(nextContent);
+        showToast(tr('已自动生成 cURL 请求卡片', 'Inserted cURL Request Card'));
+        return;
+      }
       if (htmlData) {
         const converted = convertClipboardHtmlToMarkdown(htmlData, plainData);
         if (converted) {
@@ -5920,6 +5950,7 @@ export default function App() {
         activeDocKind === 'image' ||
         activeDocKind === 'app' ||
         activeDocKind === 'dxf' ||
+        activeDocKind === 'har' ||
         activeDocKind === 'todo'
       ) {
         for (const imgFile of imageFiles) {
@@ -5934,7 +5965,7 @@ export default function App() {
     }
 
     const docFile = files.find((f) =>
-      /\.(md|markdown|txt|docx|xlsx|csv|tsv|epub|ipa|apk|todo|dxf|json|ya?ml|toml|ini|log|zip|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i.test(
+      /\.(md|markdown|txt|docx|xlsx|csv|tsv|epub|ipa|apk|todo|dxf|har|json|ya?ml|toml|ini|log|zip|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i.test(
         f.name
       )
     );
@@ -5985,7 +6016,7 @@ export default function App() {
       <input
         ref={browserFileInputRef}
         type="file"
-        accept=".md,.markdown,.txt,.docx,.xlsx,.csv,.tsv,.epub,.ipa,.apk,.todo,.dxf,.json,.yaml,.yml,.toml,.ini,.log,.zip,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.ico,.avif"
+        accept=".md,.markdown,.txt,.docx,.xlsx,.csv,.tsv,.epub,.ipa,.apk,.todo,.dxf,.har,.json,.yaml,.yml,.toml,.ini,.log,.zip,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.ico,.avif"
         aria-label={tr(
           '打开本地文档（Markdown / 待办卡片 / CAD 图纸 / Word / 表格 / EPUB / IPA / APK / PDF / 配置 / ZIP）',
           'Open local file (Markdown / Todo / CAD / Word / Spreadsheet / EPUB / IPA / APK / PDF / Config / ZIP)'
@@ -6752,6 +6783,43 @@ export default function App() {
                     onNotify={showToast}
                   />
                 </Suspense>
+              </div>
+            )}
+
+            {activeDocKind === 'har' && (
+              <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
+                {mode === 'source' ? (
+                  <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+                    <SourceEditor
+                      ref={sourceEditorRef}
+                      docId={activeDoc.id}
+                      language="json"
+                      value={activeDoc.content}
+                      onChange={() => {}}
+                      showLineNumbers={true}
+                      canvasWidth={settings.canvasWidth}
+                      searchMatches={sourceSearchMatches}
+                      activeSearchMatchIndex={safeMatchIndex}
+                    />
+                  </div>
+                ) : (
+                  <Suspense
+                    fallback={
+                      <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
+                        {tr('正在加载 HAR 抓包分析器...', 'Loading HAR Viewer...')}
+                      </div>
+                    }
+                  >
+                    <HarViewer
+                      docId={activeDoc.id}
+                      title={activeDoc.title}
+                      content={activeDoc.content}
+                      onSwitchToSource={() => setMode('source')}
+                      onConvertToMarkdown={handleOpenConvertedMarkdown}
+                      onNotify={showToast}
+                    />
+                  </Suspense>
+                )}
               </div>
             )}
 

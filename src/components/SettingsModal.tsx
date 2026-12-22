@@ -51,6 +51,7 @@ import {
 import {
   DEFAULT_QUICK_LAUNCHER_HOTKEY,
   QUICK_LAUNCHER_HOTKEY_PRESETS,
+  formatHeldModifiers,
   formatKeyboardEventToHotkey,
   getAutoLaunchEnabledNative,
   getPdfRuntimeStatus,
@@ -309,6 +310,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [webdavBusy, setWebdavBusy] = useState<'push' | 'pull' | null>(null);
   const [hotkeyStatus, setHotkeyStatus] = useState<GlobalHotkeyStatus | null>(null);
   const [recordingHotkey, setRecordingHotkey] = useState(false);
+  const [recordingModifiers, setRecordingModifiers] = useState('');
   const [autoLaunchEnabled, setAutoLaunchEnabled] = useState(false);
   const [autoLaunchBusy, setAutoLaunchBusy] = useState(false);
   const [autoLaunchHint, setAutoLaunchHint] = useState<string | null>(null);
@@ -338,22 +340,45 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     void getWindowsPreviewHandlerStatus().then(setPreviewStatus);
   }, [open, isWindowsNative]);
 
+  const cancelHotkeyRecording = () => {
+    setRecordingHotkey(false);
+    setRecordingModifiers('');
+    if (isNative && settings.quickLauncherHotkeyEnabled !== false) {
+      const restoreKey =
+        settings.quickLauncherHotkey || DEFAULT_QUICK_LAUNCHER_HOTKEY;
+      void setQuickLauncherHotkeyNative(restoreKey).then(setHotkeyStatus);
+    }
+  };
+
   useEffect(() => {
     if (!open) {
-      setRecordingHotkey(false);
+      if (recordingHotkey) {
+        setRecordingHotkey(false);
+        setRecordingModifiers('');
+        if (isNative && settings.quickLauncherHotkeyEnabled !== false) {
+          const restoreKey =
+            settings.quickLauncherHotkey || DEFAULT_QUICK_LAUNCHER_HOTKEY;
+          void setQuickLauncherHotkeyNative(restoreKey).then(setHotkeyStatus);
+        }
+      }
       return;
     }
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (recordingHotkey) {
         e.preventDefault();
         e.stopPropagation();
         if (e.key === 'Escape') {
-          setRecordingHotkey(false);
+          cancelHotkeyRecording();
           return;
         }
         const captured = formatKeyboardEventToHotkey(e);
-        if (!captured) return;
+        if (!captured) {
+          setRecordingModifiers(formatHeldModifiers(e));
+          return;
+        }
         setRecordingHotkey(false);
+        setRecordingModifiers('');
         onUpdateSettings({
           quickLauncherHotkey: captured,
           quickLauncherHotkeyEnabled: true,
@@ -368,9 +393,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         onClose();
       }
     };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (!recordingHotkey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setRecordingModifiers(formatHeldModifiers(e));
+    };
+
     window.addEventListener('keydown', handleKeyDown, true);
-    return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [open, onClose, recordingHotkey, onUpdateSettings, isNative]);
+    window.addEventListener('keyup', handleKeyUp, true);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown, true);
+      window.removeEventListener('keyup', handleKeyUp, true);
+    };
+  }, [
+    open,
+    onClose,
+    recordingHotkey,
+    onUpdateSettings,
+    isNative,
+    settings.quickLauncherHotkey,
+    settings.quickLauncherHotkeyEnabled,
+  ]);
 
   useEffect(() => {
     if (!open) return;
@@ -2206,30 +2251,72 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {settings.quickLauncherHotkeyEnabled !== false && (
                       <div className="space-y-2 pt-0.5">
                         <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setRecordingHotkey((prev) => !prev)}
-                            className={`h-8 px-3 rounded-lg border text-xs font-mono transition-colors cursor-pointer ${
+                          <div
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => {
+                              if (recordingHotkey) return;
+                              setRecordingModifiers('');
+                              setRecordingHotkey(true);
+                              // Pause active OS global hotkey so Windows won't intercept Alt+Space / Ctrl+Space while recording
+                              if (isNative) {
+                                void setQuickLauncherHotkeyNative('');
+                              }
+                            }}
+                            onKeyDown={(e) => {
+                              if (!recordingHotkey && (e.key === 'Enter' || e.key === ' ')) {
+                                e.preventDefault();
+                                setRecordingModifiers('');
+                                setRecordingHotkey(true);
+                                if (isNative) {
+                                  void setQuickLauncherHotkeyNative('');
+                                }
+                              }
+                            }}
+                            className={`h-8 px-3 rounded-lg border text-xs font-mono inline-flex items-center gap-2 transition-colors cursor-pointer select-none ${
                               recordingHotkey
                                 ? 'border-accent bg-accent/10 text-accent font-semibold ring-2 ring-accent/25'
                                 : 'border-hairline bg-canvas text-ink hover:border-strong'
                             }`}
                           >
-                            {recordingHotkey
-                              ? tr('请按下新组合键（Esc 取消）…', 'Press new shortcut (Esc to cancel)…')
-                              : settings.quickLauncherHotkey || DEFAULT_QUICK_LAUNCHER_HOTKEY}
-                          </button>
+                            <span>
+                              {recordingHotkey
+                                ? recordingModifiers
+                                  ? `${recordingModifiers} + …`
+                                  : tr('请直接按下新组合键（Esc 取消）…', 'Press new shortcut (Esc to cancel)…')
+                                : settings.quickLauncherHotkey || DEFAULT_QUICK_LAUNCHER_HOTKEY}
+                            </span>
+                            {recordingHotkey && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  cancelHotkeyRecording();
+                                }}
+                                className="text-[10px] font-sans font-normal underline text-ink-muted hover:text-ink cursor-pointer"
+                              >
+                                {tr('取消', 'Cancel')}
+                              </button>
+                            )}
+                          </div>
 
                           {QUICK_LAUNCHER_HOTKEY_PRESETS.map((preset) => {
                             const active =
                               (settings.quickLauncherHotkey || DEFAULT_QUICK_LAUNCHER_HOTKEY)
                                 .toLowerCase() === preset.toLowerCase();
+                            const presetLabel =
+                              preset === 'Alt+Space'
+                                ? 'Alt + 空格'
+                                : preset === 'Ctrl+Space'
+                                  ? 'Ctrl + 空格'
+                                  : preset;
                             return (
                               <button
                                 key={preset}
                                 type="button"
                                 onClick={() => {
                                   setRecordingHotkey(false);
+                                  setRecordingModifiers('');
                                   onUpdateSettings({
                                     quickLauncherHotkey: preset,
                                     quickLauncherHotkeyEnabled: true,
@@ -2244,7 +2331,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                     : 'border-hairline bg-surface text-ink-muted hover:text-ink hover:bg-subtle'
                                 }`}
                               >
-                                {preset}
+                                {presetLabel}
                               </button>
                             );
                           })}

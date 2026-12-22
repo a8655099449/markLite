@@ -47,9 +47,10 @@ import {
 import { scorePinyinMatch } from '../utils/pinyinMatch';
 import {
   getAppFrecencyScore,
+  getRecentUsedApps,
   loadAppUsageMap,
   recordAppLaunch,
-  sortAppsByFrecency,
+  removeAppUsage,
   subscribeAppUsage,
   type AppUsageMap,
 } from '../utils/appUsageStore';
@@ -809,19 +810,19 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       return unified;
     }
 
-    // 4d. Default `apps` tab: Tiled Installed Desktop Apps sorted by frecency + Pinyin match
+    // 4d. Default `apps` tab: Empty query shows ONLY "最近使用" (max 2 rows = 12 apps);
+    // typing searches all installed apps with Pinyin + frecency ranking
     if (effectiveTab === 'apps') {
       const now = Date.now();
       let matchedApps: InstalledAppEntry[];
       if (!query) {
-        matchedApps = sortAppsByFrecency(installedApps, appUsageMap, now).slice(0, 60);
+        matchedApps = getRecentUsedApps(installedApps, appUsageMap, APP_GRID_COLS * 2, now);
       } else {
         matchedApps = installedApps
           .map((app) => {
             const matchScore = scorePinyinMatch(app.name, query);
             if (matchScore <= 0) return null;
             const frecency = getAppFrecencyScore(app.path, appUsageMap, now);
-            // Boost frequently used apps strongly while preserving exact/prefix relevance
             const total = matchScore * 10 + Math.min(320, Math.round(frecency / 4));
             return { app, total, frecency };
           })
@@ -1644,7 +1645,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                         `未找到与 “${query}” 匹配的应用`,
                         `No applications matching "${query}"`
                       )
-                    : tr('正在扫描本机已安装应用…', 'Scanning installed applications…')
+                    : tr(
+                        `已就绪（共索引 ${installedApps.length} 个本机应用）· 直接输入应用名、全拼或首字母秒开（如 wx、xl、mark）`,
+                        `Ready (${installedApps.length} apps indexed) · Type app name, Pinyin, or initials to launch`
+                      )
                 : effectiveTab === 'clipboard'
                   ? tr(
                       '暂无剪贴板记录。在编辑器中复制内容或点击右上角「粘贴识别」即可自动收录。',
@@ -1755,52 +1759,90 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
               </div>
             )}
 
+            {/* Section Heading: "最近使用" when input is empty */}
+            {!query && (
+              <div className="px-1.5 pt-0.5 flex items-center justify-between text-[11px] text-ink-muted">
+                <span className="font-medium text-ink-secondary">
+                  {tr('最近使用', 'Recently Used')}
+                </span>
+                <span className="text-[10px]">
+                  {tr('输入应用名 / 拼音可搜索全部本机应用', 'Type name or Pinyin to search all apps')}
+                </span>
+              </div>
+            )}
+
             {/* 6-Column Tiled Application Grid (Launchpad / uTools Style) */}
             <div
               role="grid"
-              aria-label={tr('应用快捷平铺列表', 'Installed Applications Grid')}
-              className="grid grid-cols-4 sm:grid-cols-6 gap-1.5"
+              aria-label={
+                !query
+                  ? tr('最近使用应用', 'Recently Used Applications')
+                  : tr('匹配的应用列表', 'Matching Applications Grid')
+              }
+              className="grid grid-cols-4 sm:grid-cols-6 gap-2"
             >
               {appGridItems.map(({ item: entry, idx }) => {
                 const isSelected = idx === safeIdx;
                 const iconUrl = appIcons[entry.app.path];
                 const mono = getAppMonogram(entry.app.name);
+                const isRecentTile = !query;
                 return (
-                  <button
-                    key={entry.key}
-                    ref={isSelected ? activeTileRef : undefined}
-                    type="button"
-                    role="gridcell"
-                    aria-selected={isSelected}
-                    title={`${entry.app.name}\n${entry.app.path}`}
-                    onMouseEnter={() => setActiveIdx(idx)}
-                    onClick={() => activateItem(entry)}
-                    className={`group flex flex-col items-center justify-start px-2 py-3 rounded-xl transition-all cursor-pointer select-none ${
-                      isSelected
-                        ? 'bg-surface shadow-sm ring-1 ring-hairline dark:bg-subtle dark:ring-accent/45'
-                        : 'hover:bg-surface/75 dark:hover:bg-subtle/55'
-                    }`}
-                  >
-                    <div className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0 overflow-hidden">
-                      {iconUrl ? (
-                        <img
-                          src={iconUrl}
-                          alt={entry.app.name}
-                          draggable={false}
-                          className="w-10 h-10 object-contain select-none pointer-events-none"
-                        />
-                      ) : (
-                        <div
-                          className={`w-10 h-10 rounded-xl flex items-center justify-center text-sm font-semibold tracking-tight ${mono.colorClass}`}
-                        >
-                          {mono.text}
-                        </div>
-                      )}
-                    </div>
-                    <span className="mt-2 w-full text-center text-xs leading-tight text-ink truncate">
-                      {entry.app.name}
-                    </span>
-                  </button>
+                  <div key={entry.key} className="relative group/tile">
+                    <button
+                      ref={isSelected ? activeTileRef : undefined}
+                      type="button"
+                      role="gridcell"
+                      aria-selected={isSelected}
+                      title={entry.app.name}
+                      onMouseEnter={() => setActiveIdx(idx)}
+                      onClick={() => activateItem(entry)}
+                      className={`w-full flex flex-col items-center justify-start px-2 py-3 rounded-xl transition-all cursor-pointer select-none ${
+                        isSelected
+                          ? 'bg-accent/14 ring-2 ring-accent shadow-sm dark:bg-accent/22 dark:ring-accent'
+                          : 'hover:bg-surface/85 dark:hover:bg-subtle/60 ring-1 ring-transparent'
+                      }`}
+                    >
+                      <div className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0 overflow-hidden">
+                        {iconUrl ? (
+                          <img
+                            src={iconUrl}
+                            alt={entry.app.name}
+                            draggable={false}
+                            className="w-10 h-10 object-contain select-none pointer-events-none"
+                          />
+                        ) : (
+                          <div
+                            className={`w-10 h-10 rounded-xl flex items-center justify-center text-sm font-semibold tracking-tight ${mono.colorClass}`}
+                          >
+                            {mono.text}
+                          </div>
+                        )}
+                      </div>
+                      <span
+                        className={`mt-2 w-full text-center text-xs leading-tight truncate ${
+                          isSelected ? 'text-accent font-semibold' : 'text-ink font-normal'
+                        }`}
+                      >
+                        {entry.app.name}
+                      </span>
+                    </button>
+
+                    {isRecentTile && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const nextUsage = removeAppUsage(entry.app.path);
+                          setAppUsageMap(nextUsage);
+                        }}
+                        title={tr('从最近使用移除', 'Remove from Recently Used')}
+                        aria-label={tr(`移除 ${entry.app.name}`, `Remove ${entry.app.name}`)}
+                        className="opacity-0 group-hover/tile:opacity-100 focus:opacity-100 absolute top-1 right-1 w-5 h-5 rounded-full bg-surface/95 border border-hairline text-ink-muted hover:text-rose-600 hover:border-rose-400 flex items-center justify-center shadow-2xs transition-opacity cursor-pointer"
+                      >
+                        <X className="w-3 h-3" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
                 );
               })}
             </div>

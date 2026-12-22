@@ -202,6 +202,19 @@ export function decodeOpenedFileFromBytes(
     };
   }
 
+  if (docKind === 'har') {
+    const harText = new TextDecoder('utf-8', { fatal: false })
+      .decode(bytes)
+      .replace(/^\uFEFF/, '');
+    return {
+      path: fileNameOrPath,
+      name: stemName,
+      content: harText,
+      docKind: 'har',
+      encoding: 'UTF-8',
+    };
+  }
+
   const decoded = decodeTextBufferWithEncoding(bytes);
   return {
     path: fileNameOrPath,
@@ -231,11 +244,12 @@ function normalizeTauriOpenedPayload(res: TauriLocalFilePayload): OpenedLocalFil
     res.docKind === 'epub' ||
     res.docKind === 'app' ||
     res.docKind === 'todo' ||
-    res.docKind === 'dxf'
+    res.docKind === 'dxf' ||
+    res.docKind === 'har'
       ? res.docKind
       : detectDocKindFromName(res.path);
 
-  if (res.base64Data && (kind === 'sheet' || res.encoding === 'RAW_BYTES')) {
+  if (res.base64Data && (kind === 'sheet' || kind === 'har' || res.encoding === 'RAW_BYTES')) {
     return decodeOpenedFileFromBytes(
       res.path,
       base64ToUint8Array(res.base64Data),
@@ -544,8 +558,8 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
               '全部支持文件（Markdown / 待办卡片 / CAD 图纸 / Word / 表格 / EPUB / PDF / IPA / APK / 配置与日志 / 图片）',
             accept: {
               'text/markdown': ['.md', '.markdown'],
-              'text/plain': ['.txt', '.json', '.todo', '.dxf', '.yaml', '.yml', '.toml', '.ini', '.log', '.csv', '.tsv'],
-              'application/json': ['.json', '.todo'],
+              'text/plain': ['.txt', '.json', '.har', '.todo', '.dxf', '.yaml', '.yml', '.toml', '.ini', '.log', '.csv', '.tsv'],
+              'application/json': ['.json', '.har', '.todo'],
               'application/dxf': ['.dxf'],
               'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
               'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
@@ -2975,6 +2989,7 @@ export async function openDiskFileByPathNative(
     kind === 'image' ||
     kind === 'epub' ||
     kind === 'dxf' ||
+    kind === 'har' ||
     (kind === 'sheet' && /\.xlsx$/i.test(filePath))
   ) {
     const rawBytes = await readLocalBinaryFile(filePath);
@@ -3197,26 +3212,72 @@ export const DEFAULT_QUICK_LAUNCHER_HOTKEY = 'Alt+Space';
 
 export const QUICK_LAUNCHER_HOTKEY_PRESETS: readonly string[] = [
   'Alt+Space',
+  'Ctrl+Space',
   'Ctrl+Shift+Space',
-  'Ctrl+Alt+Space',
   'Alt+Q',
   'Ctrl+`',
 ];
 
 function normalizeKeyCodeForHotkey(e: KeyboardEvent): string | null {
   const code = e.code || '';
-  if (code === 'Space') return 'Space';
-  if (code === 'Tab') return 'Tab';
-  if (code === 'Enter') return 'Enter';
-  if (code === 'Backquote') return '`';
-  if (code === 'Slash') return '/';
-  if (code === 'Backslash') return '\\';
-  if (code === 'Minus') return '-';
-  if (code === 'Equal') return '=';
+  const key = e.key || '';
+  if (code === 'Space' || key === ' ' || key === 'Spacebar') return 'Space';
+  if (code === 'Tab' || key === 'Tab') return 'Tab';
+  if (code === 'Enter' || key === 'Enter') return 'Enter';
+  if (code === 'Backquote' || key === '`' || key === '~') return '`';
+  if (code === 'Slash' || key === '/') return '/';
+  if (code === 'Backslash' || key === '\\') return '\\';
+  if (code === 'Minus' || key === '-') return '-';
+  if (code === 'Equal' || key === '=') return '=';
   if (/^Key[A-Z]$/.test(code)) return code.slice(3);
   if (/^Digit[0-9]$/.test(code)) return code.slice(5);
   if (/^F([1-9]|1[0-2])$/.test(code)) return code;
+  if (/^[a-zA-Z]$/.test(key)) return key.toUpperCase();
+  if (/^[0-9]$/.test(key)) return key;
+  if (/^F([1-9]|1[0-2])$/.test(key)) return key;
   return null;
+}
+
+export function formatHeldModifiers(e: KeyboardEvent): string {
+  const mods: string[] = [];
+  if (e.ctrlKey) mods.push('Ctrl');
+  if (e.altKey) mods.push('Alt');
+  if (e.shiftKey) mods.push('Shift');
+  if (e.metaKey) mods.push('Win');
+  return mods.join('+');
+}
+
+export async function takePendingOpenSettingsNative(): Promise<boolean> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return false;
+  try {
+    return Boolean(await invoke<boolean>('take_pending_open_settings'));
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeOpenSettingsEvent(onOpen: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const win = window as unknown as { __TAURI__?: TauriInvokeGlobal };
+  const listen = win.__TAURI__?.event?.listen;
+  if (!listen) return () => {};
+
+  let disposed = false;
+  let unlistenFn: (() => void) | null = null;
+  listen('marklite-open-settings', () => {
+    if (!disposed) onOpen();
+  })
+    .then((fn) => {
+      if (disposed) fn();
+      else unlistenFn = fn;
+    })
+    .catch(() => {});
+
+  return () => {
+    disposed = true;
+    if (unlistenFn) unlistenFn();
+  };
 }
 
 /**
