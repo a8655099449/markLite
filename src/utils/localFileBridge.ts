@@ -90,6 +90,7 @@ export interface OpenedLocalFile {
   encoding?: TextFileEncoding;
   truncatedBytes?: number;
   binaryBytes?: Uint8Array;
+  browserFile?: File;
   browserHandle?: FileSystemFileHandle;
   browserRootHandle?: unknown;
   docRelDir?: string;
@@ -612,6 +613,15 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
       });
       if (!handle) return null;
       const file = await handle.getFile();
+      if (detectDocKindFromName(file.name) === 'app') {
+        return {
+          path: file.name,
+          name: stripDocExtension(file.name),
+          content: '',
+          docKind: 'app',
+          browserFile: file,
+        };
+      }
       const rawBytes = new Uint8Array(await file.arrayBuffer());
       if (isZipBundleFileName(file.name)) {
         return {
@@ -647,6 +657,39 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
   return 'unsupported-browser';
 }
 
+export async function getLocalFileSizeNative(path: string): Promise<number | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke || !path) return null;
+  try {
+    const size = await invoke<number>('get_local_file_size', { path });
+    return typeof size === 'number' && Number.isFinite(size) && size >= 0 ? size : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function readLocalFileRangeNative(
+  path: string,
+  offset: number,
+  length: number
+): Promise<Uint8Array | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke || !path || length <= 0) return new Uint8Array(0);
+  try {
+    const raw = await invoke<ArrayBuffer | Uint8Array | number[]>('read_local_file_range', {
+      path,
+      offset: Math.max(0, Math.floor(offset)),
+      length: Math.max(0, Math.floor(length)),
+    });
+    if (raw instanceof Uint8Array) return raw;
+    if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
+    if (Array.isArray(raw)) return new Uint8Array(raw);
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function readLocalBinaryFile(path: string): Promise<Uint8Array | null> {
   const invoke = getTauriInvoke();
   if (!invoke || !path) return null;
@@ -658,7 +701,11 @@ export async function readLocalBinaryFile(path: string): Promise<Uint8Array | nu
     if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
     if (Array.isArray(raw)) return new Uint8Array(raw);
   } catch {
-    // Fallback to Base64 command on older desktop builds
+    // Fallback to Base64 command on older desktop builds only for modest file sizes
+  }
+  const fileSize = await getLocalFileSizeNative(path);
+  if (fileSize !== null && fileSize > 24 * 1024 * 1024) {
+    return null;
   }
   try {
     const b64 = await invoke<string>('read_local_binary_file', { path });
@@ -2265,6 +2312,16 @@ export async function openWorkspaceFileHandle(
     const stemName = stripDocExtension(maybeEntry.name);
 
     if (maybeEntry.fullPath) {
+      if (detectDocKindFromName(maybeEntry.fullPath) === 'app') {
+        const size = await getLocalFileSizeNative(maybeEntry.fullPath);
+        if (size === null) return null;
+        return {
+          path: maybeEntry.fullPath,
+          name: stemName,
+          content: '',
+          docKind: 'app',
+        };
+      }
       const rawBytes = await readLocalBinaryFile(maybeEntry.fullPath);
       if (!rawBytes) return null;
       return decodeOpenedFileFromBytes(maybeEntry.fullPath, rawBytes, stemName);
@@ -2273,6 +2330,17 @@ export async function openWorkspaceFileHandle(
     const fileHandle = maybeEntry.handle as FileSystemFileHandle | undefined;
     if (!fileHandle || typeof fileHandle.getFile !== 'function') return null;
     const file = await fileHandle.getFile();
+    if (detectDocKindFromName(file.name) === 'app') {
+      return {
+        path: maybeEntry.relativePath || fileHandle.name || file.name,
+        name: stripDocExtension(file.name),
+        content: '',
+        docKind: 'app',
+        browserFile: file,
+        browserRootHandle: maybeEntry.rootDirHandle,
+        docRelDir: maybeEntry.relativeDir || '',
+      };
+    }
     const rawBytes = new Uint8Array(await file.arrayBuffer());
     const decoded = decodeOpenedFileFromBytes(
       maybeEntry.relativePath || fileHandle.name || file.name,
@@ -2294,6 +2362,15 @@ export async function openWorkspaceFileHandle(
   const fileHandle = handleOrEntry as FileSystemFileHandle | undefined;
   if (!fileHandle || typeof fileHandle.getFile !== 'function') return null;
   const file = await fileHandle.getFile();
+  if (detectDocKindFromName(file.name) === 'app') {
+    return {
+      path: fileHandle.name || file.name,
+      name: stripDocExtension(file.name),
+      content: '',
+      docKind: 'app',
+      browserFile: file,
+    };
+  }
   const rawBytes = new Uint8Array(await file.arrayBuffer());
   const decoded = decodeOpenedFileFromBytes(
     fileHandle.name || file.name,
@@ -2854,12 +2931,22 @@ export async function openDiskFileByPathNative(
   const baseName = filePath.split(/[\\/]/).pop() || filePath;
   const stem = stripDocExtension(baseName);
 
+  if (kind === 'app') {
+    const size = await getLocalFileSizeNative(filePath);
+    if (size === null) return null;
+    return {
+      path: filePath,
+      name: stem,
+      content: '',
+      docKind: 'app',
+    };
+  }
+
   if (
     kind === 'docx' ||
     kind === 'pdf' ||
     kind === 'image' ||
     kind === 'epub' ||
-    kind === 'app' ||
     kind === 'dxf' ||
     (kind === 'sheet' && /\.xlsx$/i.test(filePath))
   ) {
@@ -3027,6 +3114,128 @@ export async function quickLauncherAppendTodoNative(taskText: string): Promise<b
   } catch {
     return false;
   }
+}
+
+export interface GlobalHotkeyStatus {
+  shortcut: string;
+  registered: boolean;
+  supported: boolean;
+  error?: string;
+}
+
+export interface NativeDragDropPayload {
+  phase: 'over' | 'leave' | 'drop';
+  paths: string[];
+  dirs: string[];
+  x: number;
+  y: number;
+}
+
+export const DEFAULT_QUICK_LAUNCHER_HOTKEY = 'Alt+Space';
+
+export const QUICK_LAUNCHER_HOTKEY_PRESETS: readonly string[] = [
+  'Alt+Space',
+  'Ctrl+Shift+Space',
+  'Ctrl+Alt+Space',
+  'Alt+Q',
+  'Ctrl+`',
+];
+
+function normalizeKeyCodeForHotkey(e: KeyboardEvent): string | null {
+  const code = e.code || '';
+  if (code === 'Space') return 'Space';
+  if (code === 'Tab') return 'Tab';
+  if (code === 'Enter') return 'Enter';
+  if (code === 'Backquote') return '`';
+  if (code === 'Slash') return '/';
+  if (code === 'Backslash') return '\\';
+  if (code === 'Minus') return '-';
+  if (code === 'Equal') return '=';
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+  if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+  if (/^F([1-9]|1[0-2])$/.test(code)) return code;
+  return null;
+}
+
+/**
+ * Formats a DOM KeyboardEvent into a canonical global-hotkey string
+ * (e.g. "Alt+Space", "Ctrl+Shift+K") compatible with Rust RegisterHotKey.
+ * Returns null if only modifier keys were pressed or the key is unsupported.
+ */
+export function formatKeyboardEventToHotkey(e: KeyboardEvent): string | null {
+  const mainKey = normalizeKeyCodeForHotkey(e);
+  if (!mainKey) return null;
+  const mods: string[] = [];
+  if (e.ctrlKey) mods.push('Ctrl');
+  if (e.altKey) mods.push('Alt');
+  if (e.shiftKey) mods.push('Shift');
+  if (e.metaKey) mods.push('Win');
+  if (mods.length === 0) return null;
+  return `${mods.join('+')}+${mainKey}`;
+}
+
+export function matchesHotkeyEvent(e: KeyboardEvent, shortcut?: string): boolean {
+  const target = (shortcut || '').trim();
+  if (!target) return false;
+  const formatted = formatKeyboardEventToHotkey(e);
+  if (!formatted) return false;
+  return formatted.toLowerCase() === target.toLowerCase();
+}
+
+export async function setQuickLauncherHotkeyNative(
+  shortcut: string
+): Promise<GlobalHotkeyStatus | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  try {
+    return await invoke<GlobalHotkeyStatus>('set_quick_launcher_hotkey', {
+      shortcut,
+    });
+  } catch (err) {
+    return {
+      shortcut,
+      registered: false,
+      supported: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export async function getQuickLauncherHotkeyStatusNative(): Promise<GlobalHotkeyStatus | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  try {
+    return await invoke<GlobalHotkeyStatus>('get_quick_launcher_hotkey_status');
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeNativeDragDropEvent(
+  onEvent: (payload: NativeDragDropPayload) => void
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const win = window as unknown as { __TAURI__?: TauriInvokeGlobal };
+  const listen = win.__TAURI__?.event?.listen;
+  if (!listen) return () => {};
+
+  let disposed = false;
+  let unlistenFn: (() => void) | null = null;
+  listen<NativeDragDropPayload>('marklite-native-drag-drop', (ev) => {
+    if (!disposed && ev.payload) {
+      onEvent(ev.payload);
+    }
+  })
+    .then((fn) => {
+      if (disposed) fn();
+      else unlistenFn = fn;
+    })
+    .catch(() => {});
+
+  return () => {
+    disposed = true;
+    if (unlistenFn) unlistenFn();
+  };
 }
 
 export async function listenTauriEvent<T = unknown>(

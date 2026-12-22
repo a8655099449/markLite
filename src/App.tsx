@@ -105,6 +105,7 @@ import {
   loadDocxPreservedContext,
   removeBinaryAssetsForDoc,
   saveAppPackageBytesForDoc,
+  saveAppPackageFileForDoc,
   saveDocumentsSnapshotToIdb,
   saveDocxPreservedContext,
   saveDxfBytesForDoc,
@@ -164,6 +165,7 @@ import {
   saveBrowserWorkspaceFolders,
 } from './utils/imageStore';
 import {
+  DEFAULT_QUICK_LAUNCHER_HOTKEY,
   bindBrowserDocWorkspaceRoot,
   bindBrowserFileHandle,
   buildVirtualWorkspaceFromFileList,
@@ -175,6 +177,7 @@ import {
   decodeOpenedFileFromBytes,
   exportHtmlDocumentToLocal,
   getDiskIndexStatusNative,
+  getLocalFileSizeNative,
   getWorkspaceDirFingerprint,
   hasBoundBrowserWorkspaceRoot,
   hasBoundLocalTarget,
@@ -186,6 +189,7 @@ import {
   isVirtualWorkspaceRoot,
   listSiblingImagePathsNative,
   listenTauriEvent,
+  matchesHotkeyEvent,
   moveLocalWorkspaceFile,
   openDiskFileByPathNative,
   openLocalMarkdownViaPicker,
@@ -195,6 +199,7 @@ import {
   pickDefaultDocDirectory,
   pickDiskSearchDirectoryNative,
   setCloseToTrayNative,
+  setQuickLauncherHotkeyNative,
   pickWorkspaceMarkdownFolder,
   readBrowserWorkspaceRelativeImage,
   readLocalBinaryFile,
@@ -208,6 +213,7 @@ import {
   saveDocxDocumentToLocal,
   saveMarkdownDocumentToLocal,
   startDiskIndexNative,
+  subscribeNativeDragDropEvent,
   subscribeOpenFilesEvent,
   takePendingOpenFiles,
   trashLocalWorkspaceFile,
@@ -416,6 +422,8 @@ function getDefaultSettings(): EditorSettings {
     githubRepo: DEFAULT_GITHUB_REPO,
     autoCheckUpdates: false,
     closeToTray: true,
+    quickLauncherHotkey: DEFAULT_QUICK_LAUNCHER_HOTKEY,
+    quickLauncherHotkeyEnabled: true,
     customImageDir: '',
     imagePathStyle: 'absolute',
     imageHostEnabled: false,
@@ -513,6 +521,15 @@ function loadInitialSettings(): EditorSettings {
           typeof parsed.closeToTray === 'boolean'
             ? parsed.closeToTray
             : defaults.closeToTray,
+        quickLauncherHotkey:
+          typeof parsed.quickLauncherHotkey === 'string' &&
+          parsed.quickLauncherHotkey.trim()
+            ? parsed.quickLauncherHotkey.trim()
+            : defaults.quickLauncherHotkey,
+        quickLauncherHotkeyEnabled:
+          typeof parsed.quickLauncherHotkeyEnabled === 'boolean'
+            ? parsed.quickLauncherHotkeyEnabled
+            : defaults.quickLauncherHotkeyEnabled,
         customImageDir:
           typeof parsed.customImageDir === 'string'
             ? parsed.customImageDir
@@ -1591,6 +1608,15 @@ export default function App() {
     if (!isTauriNativeClient()) return;
     void setCloseToTrayNative(settings.closeToTray !== false);
   }, [settings.closeToTray]);
+
+  useEffect(() => {
+    if (!isTauriNativeClient()) return;
+    const enabled = settings.quickLauncherHotkeyEnabled !== false;
+    const shortcut = enabled
+      ? (settings.quickLauncherHotkey || DEFAULT_QUICK_LAUNCHER_HOTKEY).trim()
+      : '';
+    void setQuickLauncherHotkeyNative(shortcut);
+  }, [settings.quickLauncherHotkey, settings.quickLauncherHotkeyEnabled]);
 
   const updateActiveContent = useCallback(
     (nextContent: string) => {
@@ -3031,6 +3057,7 @@ export default function App() {
         let imageBytes: Uint8Array | undefined;
         let epubBytes: Uint8Array | undefined;
         let appBytes: Uint8Array | undefined;
+        let appFile: File | undefined;
         let dxfBytes: Uint8Array | undefined;
 
         if (docKind === 'docx' && rawPayload.binaryBytes) {
@@ -3046,9 +3073,10 @@ export default function App() {
         } else if (docKind === 'epub' && rawPayload.binaryBytes) {
           payload = { ...payload, content: '' };
           epubBytes = rawPayload.binaryBytes;
-        } else if (docKind === 'app' && rawPayload.binaryBytes) {
+        } else if (docKind === 'app') {
           payload = { ...payload, content: '' };
           appBytes = rawPayload.binaryBytes;
+          appFile = rawPayload.browserFile;
         } else if (docKind === 'dxf' && rawPayload.binaryBytes) {
           payload = { ...payload, content: '' };
           dxfBytes = rawPayload.binaryBytes;
@@ -3136,6 +3164,9 @@ export default function App() {
         if (epubBytes) {
           void saveEpubBytesForDoc(targetDocId, epubBytes);
         }
+        if (appFile) {
+          saveAppPackageFileForDoc(targetDocId, appFile);
+        }
         if (appBytes) {
           void saveAppPackageBytesForDoc(targetDocId, appBytes);
         }
@@ -3195,6 +3226,29 @@ export default function App() {
       openDocumentPayloads(files);
     });
   }, [openDocumentPayloads]);
+
+  // Native Tauri v2 OS drag-and-drop handler (Tauri intercepts OS file drops before HTML5 onDrop)
+  const nativeDropOpenRef = useRef<
+    (payload: { paths: string[]; dirs: string[]; x: number; y: number }) => Promise<void>
+  >(async () => {});
+
+  useEffect(() => {
+    if (!isTauriNativeClient()) return;
+    return subscribeNativeDragDropEvent((payload) => {
+      if (payload.phase === 'over') {
+        setIsDraggingOver(true);
+        return;
+      }
+      if (payload.phase === 'leave') {
+        setIsDraggingOver(false);
+        return;
+      }
+      if (payload.phase === 'drop') {
+        setIsDraggingOver(false);
+        void nativeDropOpenRef.current(payload);
+      }
+    });
+  }, []);
 
   const mountWorkspaceFolderResult = useCallback(
     (
@@ -3280,6 +3334,91 @@ export default function App() {
     },
     [mountWorkspaceFolderResult, openDocumentPayload, showToast]
   );
+
+  useEffect(() => {
+    nativeDropOpenRef.current = async ({ paths, dirs, x }) => {
+      if (dirs.length > 0) {
+        for (const dir of dirs) {
+          try {
+            const refreshed = await refreshWorkspaceFolder({ rootPath: dir });
+            if (refreshed) {
+              mountWorkspaceFolderResult(refreshed, false);
+            }
+          } catch {
+            // ignore unreadable folder
+          }
+        }
+      }
+      if (paths.length === 0) return;
+
+      const supportedExtRe =
+        /\.(md|markdown|txt|docx|xlsx|csv|tsv|epub|ipa|apk|todo|dxf|json|ya?ml|toml|ini|log|zip|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i;
+      const supportedPaths = paths.filter((p) => supportedExtRe.test(p));
+      if (supportedPaths.length === 0) {
+        showToast(
+          tr(
+            '暂不支持直接打开该类型的文件',
+            'This file type is not supported for direct opening'
+          )
+        );
+        return;
+      }
+
+      const hasActiveSplit = Boolean(
+        !zenMode &&
+          secondaryDocId &&
+          documents.some((d) => d.id === secondaryDocId)
+      );
+      const dropIntoSecondary =
+        hasActiveSplit &&
+        supportedPaths.length === 1 &&
+        typeof window !== 'undefined' &&
+        x > window.innerWidth * 0.55;
+
+      let openedCount = 0;
+      for (const filePath of supportedPaths) {
+        if (isZipBundleFileName(filePath)) {
+          const zipBytes = await readLocalBinaryFile(filePath);
+          if (zipBytes) {
+            const fileName = filePath.split(/[\\/]/).pop() || 'archive.zip';
+            await importZipArchiveBytes(zipBytes, fileName);
+            openedCount += 1;
+          }
+          continue;
+        }
+        const opened = await openDiskFileByPathNative(filePath);
+        if (!opened) continue;
+        openedCount += 1;
+        if (dropIntoSecondary) {
+          const doc = openDocumentPayload(opened, { activatePrimary: false });
+          if (doc) {
+            setSecondaryDocId(doc.id);
+            showToast(
+              tr(
+                `已在右侧对照分栏打开：${doc.title || '无标题'}`,
+                `Opened in right split pane: ${doc.title || 'Untitled'}`
+              )
+            );
+          }
+        } else {
+          openDocumentPayload(opened);
+        }
+      }
+
+      if (openedCount === 0) {
+        showToast(tr('未能读取拖入的文件', 'Failed to read dropped file(s)'));
+      }
+    };
+  }, [
+    documents,
+    importZipArchiveBytes,
+    mountWorkspaceFolderResult,
+    openDocumentPayload,
+    secondaryDocId,
+    showToast,
+    tr,
+    zenMode,
+  ]);
 
   const handleOpenLocalFile = useCallback(async () => {
     if (!isTauriNativeClient() && !hasBrowserFsAccess()) {
@@ -3797,12 +3936,26 @@ export default function App() {
       }
 
       const kind = detectDocKindFromName(entry.filePath);
+      if (kind === 'app') {
+        const size = await getLocalFileSizeNative(entry.filePath);
+        if (size === null) {
+          showToast(`未找到文件：${entry.filePath}`);
+          return;
+        }
+        openDocumentPayload({
+          path: entry.filePath,
+          name: entry.title || stripDocExtension(entry.filePath),
+          content: '',
+          docKind: 'app',
+          pin: options?.pin,
+        });
+        return;
+      }
       if (
         kind === 'docx' ||
         kind === 'pdf' ||
         kind === 'image' ||
         kind === 'epub' ||
-        kind === 'app' ||
         kind === 'dxf' ||
         kind === 'sheet'
       ) {
@@ -3960,12 +4113,29 @@ export default function App() {
           return;
         }
         const kind = detectDocKindFromName(payload.filePath);
+        if (kind === 'app') {
+          const size = await getLocalFileSizeNative(payload.filePath);
+          if (size === null) {
+            showToast(`未找到文件：${payload.filePath}`);
+            return;
+          }
+          const openedDoc = openDocumentPayload(
+            {
+              path: payload.filePath,
+              name: payload.title || stripDocExtension(payload.filePath),
+              content: '',
+              docKind: 'app',
+            },
+            { activatePrimary: false }
+          );
+          activateInZone(openedDoc);
+          return;
+        }
         if (
           kind === 'docx' ||
           kind === 'pdf' ||
           kind === 'image' ||
           kind === 'epub' ||
-          kind === 'app' ||
           kind === 'dxf' ||
           kind === 'sheet'
         ) {
@@ -4272,6 +4442,16 @@ export default function App() {
   const handleImportFile = useCallback(
     async (file: File) => {
       try {
+        if (detectDocKindFromName(file.name) === 'app') {
+          openDocumentPayload({
+            path: file.name,
+            name: stripDocExtension(file.name),
+            content: '',
+            docKind: 'app',
+            browserFile: file,
+          });
+          return;
+        }
         const rawBytes = new Uint8Array(await file.arrayBuffer());
         if (isZipBundleFileName(file.name)) {
           await importZipArchiveBytes(rawBytes, file.name);
@@ -4676,6 +4856,17 @@ export default function App() {
   // Global keyboard shortcuts & global clipboard image paste
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        settings.quickLauncherHotkeyEnabled !== false &&
+        matchesHotkeyEvent(
+          e,
+          settings.quickLauncherHotkey || DEFAULT_QUICK_LAUNCHER_HOTKEY
+        )
+      ) {
+        e.preventDefault();
+        setPaletteState((prev) => ({ open: !prev.open, mode: 'files' }));
+        return;
+      }
       const isMod = e.metaKey || e.ctrlKey;
       if (isMod && !e.altKey) {
         const keyLower = e.key.toLowerCase();
@@ -4781,9 +4972,6 @@ export default function App() {
             showToast(tr('已撤销格式整理', 'Undid Format Document'));
           }
         }
-      } else if (e.altKey && !isMod && !e.shiftKey && e.code === 'Space') {
-        e.preventDefault();
-        setPaletteState((prev) => ({ open: !prev.open, mode: 'files' }));
       } else if (
         e.altKey &&
         e.shiftKey &&
@@ -4868,6 +5056,8 @@ export default function App() {
     openSettingsAt,
     requestCloseDoc,
     settings.outlineOpen,
+    settings.quickLauncherHotkey,
+    settings.quickLauncherHotkeyEnabled,
     settingsOpen,
     showToast,
     tr,
@@ -5378,7 +5568,10 @@ export default function App() {
           '零依赖离线研发与效率工具箱，粘贴即自动识别转换',
           'Zero-dependency offline developer & productivity utilities'
         ),
-        shortcut: 'Alt+Space',
+        shortcut:
+          settings.quickLauncherHotkeyEnabled !== false
+            ? settings.quickLauncherHotkey || DEFAULT_QUICK_LAUNCHER_HOTKEY
+            : 'Ctrl+P',
         keywords: ['utools', 'toolkit', 'json', 'jwt', 'timestamp', 'base64', 'md5', 'sha256', 'port', 'ip', 'cron', 'uuid', '百宝箱', '超级面板', '工具'],
         run: () => setPaletteState({ open: true, mode: 'toolkit' }),
       },
@@ -5835,8 +6028,8 @@ export default function App() {
         <div className="pointer-events-none fixed inset-3 z-50 rounded-2xl border-2 border-dashed border-accent bg-canvas/80 flex items-center justify-center">
           <span className="text-sm font-medium text-ink">
             {tr(
-              '松开以插入图片或打开 Markdown / Word / PDF 文档',
-              'Drop to insert image or open Markdown / Word / PDF document'
+              '松开以打开文件或挂载文件夹（支持 Markdown / APK / IPA / Word / PDF / 表格 / 图纸 / 图片）',
+              'Drop to open files or mount folders (Markdown / APK / IPA / Word / PDF / Sheet / CAD / Images)'
             )}
           </span>
         </div>

@@ -49,7 +49,11 @@ import {
   type DiskIndexStatus,
 } from '../utils/diskSearch';
 import {
+  DEFAULT_QUICK_LAUNCHER_HOTKEY,
+  QUICK_LAUNCHER_HOTKEY_PRESETS,
+  formatKeyboardEventToHotkey,
   getPdfRuntimeStatus,
+  getQuickLauncherHotkeyStatusNative,
   getWindowsPreviewHandlerStatus,
   hasBrowserDirectoryPicker,
   installPdfRuntime,
@@ -61,7 +65,9 @@ import {
   restoreWindowsDefaultPreviews,
   setImageContextMenu,
   setMarkdownContextMenu,
+  setQuickLauncherHotkeyNative,
   setWindowsPreviewHandlerGroup,
+  type GlobalHotkeyStatus,
   type PdfRuntimeStatus,
 } from '../utils/localFileBridge';
 import {
@@ -299,12 +305,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [gitBusy, setGitBusy] = useState(false);
   const [syncHint, setSyncHint] = useState<string | null>(null);
   const [webdavBusy, setWebdavBusy] = useState<'push' | 'pull' | null>(null);
+  const [hotkeyStatus, setHotkeyStatus] = useState<GlobalHotkeyStatus | null>(null);
+  const [recordingHotkey, setRecordingHotkey] = useState(false);
 
   const primaryWorkspaceDir = workspaceRootPaths[0] || '';
 
   useEffect(() => {
     if (!open || !isNative) return;
     void getPdfRuntimeStatus().then(setPdfExtStatus);
+    void getQuickLauncherHotkeyStatusNative().then(setHotkeyStatus);
   }, [open, isNative]);
 
   useEffect(() => {
@@ -323,16 +332,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [open, isWindowsNative]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setRecordingHotkey(false);
+      return;
+    }
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (recordingHotkey) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === 'Escape') {
+          setRecordingHotkey(false);
+          return;
+        }
+        const captured = formatKeyboardEventToHotkey(e);
+        if (!captured) return;
+        setRecordingHotkey(false);
+        onUpdateSettings({
+          quickLauncherHotkey: captured,
+          quickLauncherHotkeyEnabled: true,
+        });
+        if (isNative) {
+          void setQuickLauncherHotkeyNative(captured).then(setHotkeyStatus);
+        }
+        return;
+      }
       if (e.key === 'Escape') {
         e.preventDefault();
         onClose();
       }
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, onClose]);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [open, onClose, recordingHotkey, onUpdateSettings, isNative]);
 
   useEffect(() => {
     if (!open) return;
@@ -2077,6 +2108,130 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       }
                     />
                   )}
+
+                  <div className="py-3 border-b border-hairline/70 space-y-2.5">
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="text-xs font-medium text-ink">
+                          {tr('超级面板全局呼出热键', 'Super Panel Global Hotkey')}
+                        </div>
+                        <div className="text-[11px] text-ink-muted">
+                          {isNative
+                            ? tr(
+                                '在桌面或任意软件中随时一键呼出悬浮超级面板（支持点击下方按键框自定义录制）',
+                                'Summon the floating Super Panel from anywhere on your desktop (click to record a custom shortcut)'
+                              )
+                            : tr(
+                                '自定义窗口内呼出超级面板的组合键（桌面客户端支持系统级全局呼出）',
+                                'Customize the in-window Super Panel shortcut (system-wide global hotkey on desktop)'
+                              )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={settings.quickLauncherHotkeyEnabled !== false}
+                        aria-label={tr('启用超级面板全局热键', 'Enable Super Panel Global Hotkey')}
+                        onClick={() => {
+                          const nextEnabled = settings.quickLauncherHotkeyEnabled === false;
+                          const curKey =
+                            settings.quickLauncherHotkey || DEFAULT_QUICK_LAUNCHER_HOTKEY;
+                          onUpdateSettings({
+                            quickLauncherHotkeyEnabled: nextEnabled,
+                            quickLauncherHotkey: curKey,
+                          });
+                          if (isNative) {
+                            void setQuickLauncherHotkeyNative(nextEnabled ? curKey : '').then(
+                              setHotkeyStatus
+                            );
+                          }
+                        }}
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                          settings.quickLauncherHotkeyEnabled !== false
+                            ? 'bg-accent'
+                            : 'bg-hairline'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-surface shadow-xs transition-transform ${
+                            settings.quickLauncherHotkeyEnabled !== false
+                              ? 'translate-x-4.5'
+                              : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {settings.quickLauncherHotkeyEnabled !== false && (
+                      <div className="space-y-2 pt-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setRecordingHotkey((prev) => !prev)}
+                            className={`h-8 px-3 rounded-lg border text-xs font-mono transition-colors cursor-pointer ${
+                              recordingHotkey
+                                ? 'border-accent bg-accent/10 text-accent font-semibold ring-2 ring-accent/25'
+                                : 'border-hairline bg-canvas text-ink hover:border-strong'
+                            }`}
+                          >
+                            {recordingHotkey
+                              ? tr('请按下新组合键（Esc 取消）…', 'Press new shortcut (Esc to cancel)…')
+                              : settings.quickLauncherHotkey || DEFAULT_QUICK_LAUNCHER_HOTKEY}
+                          </button>
+
+                          {QUICK_LAUNCHER_HOTKEY_PRESETS.map((preset) => {
+                            const active =
+                              (settings.quickLauncherHotkey || DEFAULT_QUICK_LAUNCHER_HOTKEY)
+                                .toLowerCase() === preset.toLowerCase();
+                            return (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={() => {
+                                  setRecordingHotkey(false);
+                                  onUpdateSettings({
+                                    quickLauncherHotkey: preset,
+                                    quickLauncherHotkeyEnabled: true,
+                                  });
+                                  if (isNative) {
+                                    void setQuickLauncherHotkeyNative(preset).then(setHotkeyStatus);
+                                  }
+                                }}
+                                className={`h-7 px-2 rounded-md border text-[11px] font-mono transition-colors cursor-pointer ${
+                                  active
+                                    ? 'border-accent bg-accent/10 text-accent font-medium'
+                                    : 'border-hairline bg-surface text-ink-muted hover:text-ink hover:bg-subtle'
+                                }`}
+                              >
+                                {preset}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {isNative && hotkeyStatus && (
+                          <div
+                            className={`text-[11px] ${
+                              hotkeyStatus.error
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : hotkeyStatus.registered
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-ink-muted'
+                            }`}
+                          >
+                            {hotkeyStatus.error
+                              ? hotkeyStatus.error
+                              : hotkeyStatus.registered
+                                ? tr(
+                                    `系统级全局热键「${hotkeyStatus.shortcut}」已生效（任意窗口下均可呼出）`,
+                                    `Global hotkey "${hotkeyStatus.shortcut}" is active system-wide`
+                                  )
+                                : tr('全局热键已暂停', 'Global hotkey is paused')}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
 
                   <SettingToggleRow
                     title={tr('启动时自动检查新版本', 'Check for Updates on Startup')}

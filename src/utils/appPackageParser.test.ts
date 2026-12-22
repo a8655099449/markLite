@@ -18,8 +18,11 @@ import {
 import {
   buildAppPackageMarkdownReport,
   parseAppPackageBytes,
+  parseAppPackageSource,
   readAppPackageEntryPreview,
+  readAppPackageEntryPreviewAsync,
 } from './appPackageParser';
+import type { ZipByteSource } from './appPackageZip';
 
 // ---------- Test Builders for Real Binary Formats ----------
 
@@ -562,4 +565,50 @@ test('parseAppPackageBytes parses full .ipa and .apk packages end-to-end includi
   const report = buildAppPackageMarkdownReport(apk);
   assert.ok(report.includes('# 极简笔记 — Android (.apk) 安装包解析报告'));
   assert.ok(report.includes('`com.marklite.demo`'));
+});
+
+test('parseAppPackageSource streams only directory & metadata entries without touching huge native libs', async () => {
+  const hugePayload = new Uint8Array(15 * 1024 * 1024);
+  hugePayload.set([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01], 0); // ELF header
+
+  const apkBytes = zipSync(
+    {
+      'AndroidManifest.xml': buildSyntheticAndroidManifestAxml(),
+      'resources.arsc': buildSyntheticResourcesArsc(),
+      'res/mipmap-xxxhdpi/ic_launcher.png': buildStandardPng(),
+      'lib/arm64-v8a/libhuge_face.so': [hugePayload, { level: 0 }],
+    },
+    { level: 0 }
+  );
+
+  let totalBytesRead = 0;
+  const trackingSource: ZipByteSource = {
+    byteLength: apkBytes.byteLength,
+    async readSlice(offset: number, length: number): Promise<Uint8Array> {
+      const end = Math.min(apkBytes.byteLength, offset + length);
+      const slice = apkBytes.subarray(offset, end);
+      totalBytesRead += slice.byteLength;
+      return slice;
+    },
+  };
+
+  const apk = await parseAppPackageSource(trackingSource, 'HugeFace_1.0.0.apk');
+  assert.equal(apk.platform, 'android');
+  assert.equal(apk.appName, '极简笔记');
+  assert.equal(apk.bundleId, 'com.marklite.demo');
+  assert.ok(apk.iconDataUrl?.startsWith('data:image/png;base64,'));
+  assert.equal(apk.fileSize, apkBytes.byteLength);
+  // Must NOT read the 15MB native library during initial parse
+  assert.ok(totalBytesRead < 256 * 1024, `expected <256KB read, got ${totalBytesRead}`);
+
+  // Previewing the 15MB uncompressed .so should read only header bytes & identify ELF
+  const readBeforePreview = totalBytesRead;
+  const hugeEntry = apk.entries.find((e) => e.name === 'lib/arm64-v8a/libhuge_face.so')!;
+  const preview = await readAppPackageEntryPreviewAsync(apk, hugeEntry);
+  assert.equal(preview.kind, 'binary');
+  if (preview.kind === 'binary') {
+    assert.ok(preview.magicLabel.includes('ELF'));
+    assert.equal(preview.size, hugePayload.byteLength);
+  }
+  assert.ok(totalBytesRead - readBeforePreview < 1024);
 });

@@ -1,8 +1,12 @@
 import {
   extractZipEntry,
+  extractZipEntryAsync,
   findZipEntry,
   indexZipEntries,
+  indexZipEntriesAsync,
+  readZipEntryHeadBytesAsync,
   type ZipArchiveIndex,
+  type ZipByteSource,
   type ZipEntryMeta,
 } from './appPackageZip';
 import {
@@ -358,7 +362,7 @@ function parseIpaPackage(
   return {
     platform: 'ios',
     fileName,
-    fileSize: archive.bytes.length,
+    fileSize: archive.fileSize,
     appName,
     versionName,
     versionCode,
@@ -590,7 +594,7 @@ function parseApkPackage(
   return {
     platform: 'android',
     fileName,
-    fileSize: archive.bytes.length,
+    fileSize: archive.fileSize,
     appName,
     versionName,
     versionCode,
@@ -610,6 +614,393 @@ function parseApkPackage(
     archive,
     arscTable,
   };
+}
+
+async function parseIpaPackageAsync(
+  archive: ZipArchiveIndex,
+  fileName: string
+): Promise<AppPackageParsedResult> {
+  const infoEntry = archive.entries.find(
+    (e) =>
+      !e.isDirectory &&
+      /^Payload\/[^/]+\.app\/Info\.plist$/i.test(e.name)
+  );
+  if (!infoEntry) {
+    throw new Error('未在 IPA 安装包内找到 Payload/*.app/Info.plist');
+  }
+
+  const appPrefix = infoEntry.name.replace(/Info\.plist$/i, '');
+  const appFolderName =
+    appPrefix.match(/^Payload\/([^/]+)\.app\/$/i)?.[1] || fileName.replace(/\.ipa$/i, '');
+
+  const plistBytes = await extractZipEntryAsync(archive, infoEntry);
+  const parsedPlist = parsePlistBytes(plistBytes);
+  const dict = asDict(parsedPlist.value) || {};
+
+  let localizedName = '';
+  const zhStringsEntry =
+    findZipEntry(archive, `${appPrefix}zh-Hans.lproj/InfoPlist.strings`) ||
+    findZipEntry(archive, `${appPrefix}zh_CN.lproj/InfoPlist.strings`);
+  if (zhStringsEntry) {
+    try {
+      const zhBytes = await extractZipEntryAsync(archive, zhStringsEntry, 2 * 1024 * 1024);
+      if (zhBytes.length >= 8 && zhBytes[0] === 0x62 && zhBytes[1] === 0x70) {
+        const zhDict = asDict(parsePlistBytes(zhBytes).value);
+        localizedName =
+          asString(zhDict?.CFBundleDisplayName) || asString(zhDict?.CFBundleName);
+      } else {
+        const txt = utf8Decoder.decode(zhBytes);
+        const m = txt.match(/["']?CFBundleDisplayName["']?\s*=\s*"([^"]+)"/);
+        if (m) localizedName = m[1].trim();
+      }
+    } catch {
+      // Ignore optional localization decode errors
+    }
+  }
+
+  const appName =
+    localizedName ||
+    asString(dict.CFBundleDisplayName) ||
+    asString(dict.CFBundleName) ||
+    asString(dict.CFBundleExecutable) ||
+    appFolderName;
+
+  const versionName = asString(dict.CFBundleShortVersionString) || '—';
+  const versionCode = asString(dict.CFBundleVersion) || '—';
+  const bundleId = asString(dict.CFBundleIdentifier) || '—';
+  const minOsRaw = asString(dict.MinimumOSVersion);
+  const minOsVersion = minOsRaw ? `iOS ${minOsRaw}+` : '—';
+  const sdkName = asString(dict.DTSDKName) || asString(dict.DTPlatformVersion);
+  const targetOsVersion = sdkName || '—';
+
+  const permissions: AppPermissionItem[] = [];
+  for (const [k, v] of Object.entries(dict)) {
+    if (k.startsWith('NS') && k.endsWith('UsageDescription')) {
+      const reason = asString(v);
+      const label = COMMON_IOS_PERMISSION_LABELS[k];
+      permissions.push({
+        key: k,
+        description: label ? `${label}${reason ? `：${reason}` : ''}` : reason || '系统隐私权限',
+      });
+    }
+  }
+
+  const extraMeta: Array<{ label: string; value: string }> = [];
+  const deviceFamilies = Array.isArray(dict.UIDeviceFamily)
+    ? dict.UIDeviceFamily.map((f) =>
+        Number(f) === 1 ? 'iPhone' : Number(f) === 2 ? 'iPad' : `Device(${f})`
+      )
+    : [];
+  if (deviceFamilies.length > 0) {
+    extraMeta.push({ label: '支持设备', value: deviceFamilies.join(' / ') });
+  }
+  const xcodeVer = asString(dict.DTXcodeBuild) || asString(dict.DTXcode);
+  if (xcodeVer) {
+    extraMeta.push({ label: '构建工具', value: `Xcode ${xcodeVer}` });
+  }
+  const hasProvision = Boolean(findZipEntry(archive, `${appPrefix}embedded.mobileprovision`));
+  extraMeta.push({
+    label: '描述文件',
+    value: hasProvision ? '含 embedded.mobileprovision' : '未包含',
+  });
+
+  let iconDataUrl: string | null = null;
+  let iconEntryPath: string | null = null;
+  let iconNote: string | undefined;
+
+  const iconCandidates = collectIpaIconCandidates(dict, appPrefix, archive);
+  for (const cand of iconCandidates) {
+    try {
+      const rawPng = await extractZipEntryAsync(archive, cand, 8 * 1024 * 1024);
+      const standardPng = normalizeApplePng(rawPng);
+      iconDataUrl = `data:image/png;base64,${bytesToBase64(standardPng)}`;
+      iconEntryPath = cand.name;
+      break;
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  if (!iconDataUrl && findZipEntry(archive, `${appPrefix}Assets.car`)) {
+    iconNote = '图标资源已编译封入 Assets.car（无散装 AppIcon PNG）';
+  }
+
+  const abis: string[] = [];
+  if (Array.isArray(dict.UIRequiredDeviceCapabilities)) {
+    for (const cap of dict.UIRequiredDeviceCapabilities) {
+      const s = asString(cap);
+      if (s === 'arm64' || s === 'armv7') abis.push(s);
+    }
+  }
+
+  return {
+    platform: 'ios',
+    fileName,
+    fileSize: archive.fileSize,
+    appName,
+    versionName,
+    versionCode,
+    bundleId,
+    minOsVersion,
+    targetOsVersion,
+    iconDataUrl,
+    iconEntryPath,
+    iconNote,
+    manifestPath: infoEntry.name,
+    manifestSource: parsedPlist.xmlSource,
+    manifestFormat: 'xml',
+    abis: abis.length > 0 ? abis : ['arm64'],
+    permissions,
+    extraMeta,
+    entries: archive.entries,
+    archive,
+    arscTable: null,
+  };
+}
+
+async function parseApkPackageAsync(
+  archive: ZipArchiveIndex,
+  fileName: string
+): Promise<AppPackageParsedResult> {
+  const manifestEntry = findZipEntry(archive, 'AndroidManifest.xml');
+  if (!manifestEntry) {
+    throw new Error('未在 APK 安装包内找到 AndroidManifest.xml');
+  }
+
+  let arscTable: ArscTable | null = null;
+  const arscEntry = findZipEntry(archive, 'resources.arsc');
+  if (arscEntry) {
+    try {
+      const arscBytes = await extractZipEntryAsync(archive, arscEntry, 64 * 1024 * 1024);
+      arscTable = parseAndroidResourcesArsc(arscBytes);
+    } catch {
+      arscTable = null;
+    }
+  }
+
+  const manifestBytes = await extractZipEntryAsync(archive, manifestEntry, 16 * 1024 * 1024);
+  const parsedXml = parseAndroidBinaryXml(manifestBytes, arscTable);
+  const root = parsedXml.root;
+
+  const packageName =
+    findAxmlAttr(root, 'package')?.displayValue || fileName.replace(/\.apk$/i, '');
+
+  const versionNameAttr = findAxmlAttr(root, 'versionName', 0x0101021c);
+  const versionName =
+    (versionNameAttr?.valueType === 0x01
+      ? resolveArscString(arscTable, versionNameAttr.intValue)
+      : versionNameAttr?.displayValue) || '—';
+
+  const versionCodeAttr = findAxmlAttr(root, 'versionCode', 0x0101021b);
+  const versionCode = versionCodeAttr?.displayValue || '—';
+
+  const usesSdk = root?.children.find((c) => c.name === 'uses-sdk');
+  const minSdkRaw =
+    findAxmlAttr(usesSdk, 'minSdkVersion', 0x0101020c)?.displayValue || '';
+  const targetSdkRaw =
+    findAxmlAttr(usesSdk, 'targetSdkVersion', 0x01010270)?.displayValue || '';
+  const compileSdkRaw =
+    findAxmlAttr(root, 'compileSdkVersion')?.displayValue || '';
+
+  const appEl = root?.children.find((c) => c.name === 'application');
+  const labelAttr = findAxmlAttr(appEl, 'label', 0x01010001);
+  let appName = '';
+  if (labelAttr) {
+    if (labelAttr.valueType === 0x01) {
+      appName = resolveArscString(arscTable, labelAttr.intValue) || '';
+    } else {
+      appName = labelAttr.displayValue;
+    }
+  }
+  if (!appName || appName.startsWith('@0x')) {
+    appName = packageName.split('.').pop() || fileName.replace(/\.apk$/i, '');
+  }
+
+  const permissions: AppPermissionItem[] = [];
+  const seenPerms = new Set<string>();
+  for (const child of root?.children ?? []) {
+    if (child.name === 'uses-permission' || child.name === 'uses-permission-sdk-23') {
+      const pName = findAxmlAttr(child, 'name', 0x01010003)?.displayValue;
+      if (pName && !seenPerms.has(pName)) {
+        seenPerms.add(pName);
+        permissions.push({
+          key: pName,
+          description: COMMON_ANDROID_PERMISSIONS[pName] || '应用声明权限',
+        });
+      }
+    }
+  }
+
+  const abiSet = new Set<string>();
+  let dexCount = 0;
+  let hasSignature = false;
+  for (const e of archive.entries) {
+    const libMatch = e.name.match(/^lib\/([^/]+)\/[^/]+\.so$/i);
+    if (libMatch) abiSet.add(libMatch[1]);
+    if (/^classes\d*\.dex$/i.test(e.name)) dexCount += 1;
+    if (/^META-INF\/.+\.(RSA|DSA|EC)$/i.test(e.name)) hasSignature = true;
+  }
+
+  const iconCandidatePaths: string[] = [];
+  const pushIconAttr = (attr?: ReturnType<typeof findAxmlAttr>) => {
+    if (!attr) return;
+    if (attr.valueType === 0x01) {
+      iconCandidatePaths.push(...resolveArscIconPaths(arscTable, attr.intValue));
+    } else if (attr.displayValue && !attr.displayValue.startsWith('@0x')) {
+      iconCandidatePaths.push(attr.displayValue);
+    }
+  };
+  pushIconAttr(findAxmlAttr(appEl, 'icon', 0x01010002));
+  pushIconAttr(findAxmlAttr(appEl, 'roundIcon', 0x0101052c));
+
+  const tryExtractRasterAsync = async (
+    zipPath: string
+  ): Promise<{ dataUrl: string; path: string } | null> => {
+    const entry = findZipEntry(archive, zipPath);
+    if (!entry || entry.isDirectory) return null;
+    const lower = entry.name.toLowerCase();
+    if (!/\.(png|webp|jpe?g|gif)$/.test(lower)) return null;
+    try {
+      const imgBytes = await extractZipEntryAsync(archive, entry, 8 * 1024 * 1024);
+      const mime = getImageMimeFromName(entry.name);
+      return {
+        dataUrl: `data:${mime};base64,${bytesToBase64(imgBytes)}`,
+        path: entry.name,
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  let iconDataUrl: string | null = null;
+  let iconEntryPath: string | null = null;
+  let iconNote: string | undefined;
+
+  for (const p of iconCandidatePaths) {
+    const found = await tryExtractRasterAsync(p);
+    if (found) {
+      iconDataUrl = found.dataUrl;
+      iconEntryPath = found.path;
+      break;
+    }
+  }
+
+  if (!iconDataUrl) {
+    for (const p of iconCandidatePaths) {
+      if (!p.toLowerCase().endsWith('.xml')) continue;
+      const xmlEntry = findZipEntry(archive, p);
+      if (!xmlEntry) continue;
+      try {
+        const xmlBytes = await extractZipEntryAsync(archive, xmlEntry, 2 * 1024 * 1024);
+        const adaptiveXml = parseAndroidBinaryXml(xmlBytes, arscTable);
+        const fg = adaptiveXml.root?.children.find((c) => c.name === 'foreground');
+        const drawableAttr = findAxmlAttr(fg, 'drawable', 0x01010199);
+        if (drawableAttr && drawableAttr.valueType === 0x01) {
+          for (const fgPath of resolveArscIconPaths(arscTable, drawableAttr.intValue)) {
+            const found = await tryExtractRasterAsync(fgPath);
+            if (found) {
+              iconDataUrl = found.dataUrl;
+              iconEntryPath = found.path;
+              break;
+            }
+          }
+        }
+        if (iconDataUrl) break;
+      } catch {
+        // Ignore malformed adaptive icon XML
+      }
+    }
+  }
+
+  if (!iconDataUrl) {
+    const fallbackIcons = archive.entries
+      .filter(
+        (e) =>
+          !e.isDirectory &&
+          /^res\/(mipmap|drawable)[^/]*\/.*ic_launcher[^/]*\.(png|webp)$/i.test(e.name)
+      )
+      .sort((a, b) => {
+        const rank = (n: string) =>
+          n.includes('xxxhdpi')
+            ? 500
+            : n.includes('xxhdpi')
+              ? 400
+              : n.includes('xhdpi')
+                ? 300
+                : n.includes('hdpi')
+                  ? 200
+                  : 100;
+        return rank(b.name) - rank(a.name) || b.uncompressedSize - a.uncompressedSize;
+      });
+    for (const fb of fallbackIcons) {
+      const found = await tryExtractRasterAsync(fb.name);
+      if (found) {
+        iconDataUrl = found.dataUrl;
+        iconEntryPath = found.path;
+        break;
+      }
+    }
+  }
+
+  if (!iconDataUrl && iconCandidatePaths.some((p) => p.toLowerCase().endsWith('.xml'))) {
+    iconNote = '该应用使用纯矢量 Adaptive Icon XML（未内嵌位图 PNG）';
+  }
+
+  const extraMeta: Array<{ label: string; value: string }> = [
+    { label: 'DEX 分包', value: dexCount > 0 ? `${dexCount} 个 classes.dex` : '无' },
+    { label: '签名文件', value: hasSignature ? '包含 v1 META-INF 签名' : 'v2/v3 APK 签名块或未签名' },
+  ];
+  if (compileSdkRaw) {
+    extraMeta.push({ label: '编译 SDK', value: formatAndroidApi(compileSdkRaw) });
+  }
+
+  return {
+    platform: 'android',
+    fileName,
+    fileSize: archive.fileSize,
+    appName,
+    versionName,
+    versionCode,
+    bundleId: packageName,
+    minOsVersion: minSdkRaw ? formatAndroidApi(minSdkRaw) : '—',
+    targetOsVersion: targetSdkRaw ? formatAndroidApi(targetSdkRaw) : '—',
+    iconDataUrl,
+    iconEntryPath,
+    iconNote,
+    manifestPath: manifestEntry.name,
+    manifestSource: parsedXml.xmlSource,
+    manifestFormat: 'xml',
+    abis: Array.from(abiSet).sort(),
+    permissions,
+    extraMeta,
+    entries: archive.entries,
+    archive,
+    arscTable,
+  };
+}
+
+/**
+ * Streaming / random-access `.ipa` / `.apk` parser that reads only the ZIP directory
+ * plus manifest/resources/icon on demand (milliseconds even for 300MB-1GB+ packages).
+ */
+export async function parseAppPackageSource(
+  source: ZipByteSource,
+  fileName = 'app.apk'
+): Promise<AppPackageParsedResult> {
+  const archive = await indexZipEntriesAsync(source);
+  const lowerName = fileName.toLowerCase();
+  const hasIpaPlist = archive.entries.some(
+    (e) => !e.isDirectory && /^Payload\/[^/]+\.app\/Info\.plist$/i.test(e.name)
+  );
+  const hasApkManifest = Boolean(findZipEntry(archive, 'AndroidManifest.xml'));
+
+  if (lowerName.endsWith('.ipa') || (hasIpaPlist && !hasApkManifest)) {
+    return parseIpaPackageAsync(archive, fileName);
+  }
+  if (lowerName.endsWith('.apk') || hasApkManifest) {
+    return parseApkPackageAsync(archive, fileName);
+  }
+  throw new Error('未能识别为有效的 .ipa 或 .apk 安装包（缺少 Info.plist 或 AndroidManifest.xml）');
 }
 
 /**
@@ -677,29 +1068,12 @@ function formatHexDump(bytes: Uint8Array, maxBytes = 256): string {
   return lines.join('\n');
 }
 
-/**
- * On-demand single-entry previewer for Source Mode's package file browser.
- * Automatically decodes bplist00, Android Binary XML (AXML), Apple CgBI PNGs,
- * plain text/JSON/XML files, and provides hex/magic inspection for binary payloads.
- */
-export function readAppPackageEntryPreview(
+function decodeEntryBytesToPreview(
   pkg: AppPackageParsedResult,
-  entry: ZipEntryMeta
+  entry: ZipEntryMeta,
+  rawBytes: Uint8Array
 ): AppEntryPreview {
   const lower = entry.name.toLowerCase();
-
-  // Fast path for the main manifest already decoded
-  if (entry.name === pkg.manifestPath) {
-    return {
-      kind: 'text',
-      language: 'xml',
-      text: pkg.manifestSource,
-      truncated: false,
-      note: pkg.platform === 'ios' ? '已自动还原为标准 XML Plist' : '已由二进制 AXML 反编译为标准 XML',
-    };
-  }
-
-  const rawBytes = extractZipEntry(pkg.archive, entry, 12 * 1024 * 1024);
 
   // Images (with automatic CgBI PNG restoration for iOS)
   if (/\.(png|jpe?g|webp|gif|svg|bmp)$/i.test(lower)) {
@@ -792,6 +1166,68 @@ export function readAppPackageEntryPreview(
     hexDump: formatHexDump(rawBytes, 256),
     size: rawBytes.length,
   };
+}
+
+/**
+ * On-demand single-entry previewer for Source Mode's package file browser.
+ * Automatically decodes bplist00, Android Binary XML (AXML), Apple CgBI PNGs,
+ * plain text/JSON/XML files, and provides hex/magic inspection for binary payloads.
+ */
+export function readAppPackageEntryPreview(
+  pkg: AppPackageParsedResult,
+  entry: ZipEntryMeta
+): AppEntryPreview {
+  if (entry.name === pkg.manifestPath) {
+    return {
+      kind: 'text',
+      language: 'xml',
+      text: pkg.manifestSource,
+      truncated: false,
+      note: pkg.platform === 'ios' ? '已自动还原为标准 XML Plist' : '已由二进制 AXML 反编译为标准 XML',
+    };
+  }
+
+  const rawBytes = extractZipEntry(pkg.archive, entry, 12 * 1024 * 1024);
+  return decodeEntryBytesToPreview(pkg, entry, rawBytes);
+}
+
+/**
+ * Async on-demand single-entry previewer supporting random-access disk/Blob sources.
+ * For huge uncompressed binary entries (e.g. 100MB .so / .tflite), reads only the
+ * first 256 bytes to display magic label & hex header instantly without loading the full payload.
+ */
+export async function readAppPackageEntryPreviewAsync(
+  pkg: AppPackageParsedResult,
+  entry: ZipEntryMeta
+): Promise<AppEntryPreview> {
+  if (entry.name === pkg.manifestPath) {
+    return {
+      kind: 'text',
+      language: 'xml',
+      text: pkg.manifestSource,
+      truncated: false,
+      note: pkg.platform === 'ios' ? '已自动还原为标准 XML Plist' : '已由二进制 AXML 反编译为标准 XML',
+    };
+  }
+
+  const MAX_FULL_ENTRY_BYTES = 12 * 1024 * 1024;
+  if (entry.uncompressedSize > MAX_FULL_ENTRY_BYTES) {
+    const headBytes = await readZipEntryHeadBytesAsync(pkg.archive, entry, 256);
+    if (headBytes && headBytes.length > 0) {
+      return {
+        kind: 'binary',
+        magicLabel: detectBinaryMagicLabel(headBytes),
+        hexDump: formatHexDump(headBytes, 256),
+        size: entry.uncompressedSize,
+      };
+    }
+    throw new Error(
+      `条目体积过大（${(entry.uncompressedSize / (1024 * 1024)).toFixed(1)} MB），已跳过完整解压预览`
+    );
+  }
+
+  const rawBytes = await extractZipEntryAsync(pkg.archive, entry, MAX_FULL_ENTRY_BYTES);
+  return decodeEntryBytesToPreview(pkg, entry, rawBytes);
 }
 
 export function formatPackageBytes(bytes: number): string {

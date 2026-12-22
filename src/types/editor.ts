@@ -104,6 +104,8 @@ export interface EditorSettings {
   githubRepo: string;
   autoCheckUpdates: boolean;
   closeToTray?: boolean;
+  quickLauncherHotkey?: string;
+  quickLauncherHotkeyEnabled?: boolean;
   customImageDir: string;
   imagePathStyle?: ImagePathStyle;
   imageHostEnabled?: boolean;

@@ -11,16 +11,29 @@ import {
   Lock,
   Search,
 } from './ThemedIcons';
-import { loadAppPackageBytesForDoc } from '../utils/docBinaryStore';
+import {
+  loadAppPackageBytesForDoc,
+  loadAppPackageFileForDoc,
+} from '../utils/docBinaryStore';
 import {
   buildAppPackageMarkdownReport,
   formatPackageBytes,
   parseAppPackageBytes,
-  readAppPackageEntryPreview,
+  parseAppPackageSource,
+  readAppPackageEntryPreviewAsync,
   type AppEntryPreview,
   type AppPackageParsedResult,
 } from '../utils/appPackageParser';
-import type { ZipEntryMeta } from '../utils/appPackageZip';
+import {
+  createBlobZipSource,
+  type ZipByteSource,
+  type ZipEntryMeta,
+} from '../utils/appPackageZip';
+import {
+  getLocalFileSizeNative,
+  isTauriNativeClient,
+  readLocalFileRangeNative,
+} from '../utils/localFileBridge';
 
 export interface AppPackageViewerProps {
   docId: string;
@@ -133,6 +146,7 @@ export const AppPackageViewer: React.FC<AppPackageViewerProps> = ({
   const [entryFilter, setEntryFilter] = useState('');
   const [sourceQuery, setSourceQuery] = useState('');
   const [entryPreview, setEntryPreview] = useState<AppEntryPreview | null>(null);
+  const [entryLoading, setEntryLoading] = useState(false);
   const [entryError, setEntryError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -143,17 +157,50 @@ export const AppPackageViewer: React.FC<AppPackageViewerProps> = ({
 
     void (async () => {
       try {
-        const bytes = await loadAppPackageBytesForDoc(docId);
-        if (cancelled) return;
-        if (!bytes) {
-          setError(
-            '当前会话未找到该安装包二进制缓存，请重新从菜单「打开文件」或拖拽载入 .ipa / .apk 文件'
-          );
-          setLoading(false);
-          return;
-        }
         const rawName = (filePath || title || 'app.apk').split(/[\\/]/).pop() || title;
-        const res = parseAppPackageBytes(bytes, rawName);
+        let res: AppPackageParsedResult | null = null;
+
+        // Fast streaming path on Tauri desktop: read only ZIP directory + manifest/resources on demand
+        if (filePath && isTauriNativeClient()) {
+          const nativeSize = await getLocalFileSizeNative(filePath);
+          if (cancelled) return;
+          if (nativeSize !== null) {
+            const nativeSource: ZipByteSource = {
+              byteLength: nativeSize,
+              async readSlice(offset: number, length: number): Promise<Uint8Array> {
+                const chunk = await readLocalFileRangeNative(filePath, offset, length);
+                if (!chunk) {
+                  throw new Error('按需读取本地安装包区间失败');
+                }
+                return chunk;
+              },
+            };
+            res = await parseAppPackageSource(nativeSource, rawName);
+          }
+        }
+
+        // Fast streaming path in browser: Blob.slice() avoids loading 300MB+ File into RAM
+        if (!res) {
+          const browserFile = loadAppPackageFileForDoc(docId);
+          if (browserFile) {
+            res = await parseAppPackageSource(createBlobZipSource(browserFile), rawName);
+          }
+        }
+
+        // Fallback in-memory / IndexedDB bytes path
+        if (!res) {
+          const bytes = await loadAppPackageBytesForDoc(docId);
+          if (cancelled) return;
+          if (!bytes) {
+            setError(
+              '当前会话未找到该安装包二进制缓存，请重新从菜单「打开文件」或拖拽载入 .ipa / .apk 文件'
+            );
+            setLoading(false);
+            return;
+          }
+          res = parseAppPackageBytes(bytes, rawName);
+        }
+
         if (cancelled) return;
         setParsed(res);
         setSelectedEntryPath(res.manifestPath);
@@ -173,6 +220,7 @@ export const AppPackageViewer: React.FC<AppPackageViewerProps> = ({
   // Load selected entry preview on demand when in source mode
   useEffect(() => {
     if (!parsed || viewMode !== 'source') return;
+    let cancelled = false;
     const targetPath = selectedEntryPath || parsed.manifestPath;
     const entry = parsed.entries.find((e) => e.name === targetPath);
     if (!entry) {
@@ -183,17 +231,29 @@ export const AppPackageViewer: React.FC<AppPackageViewerProps> = ({
         truncated: false,
       });
       setEntryError(null);
+      setEntryLoading(false);
       return;
     }
 
-    try {
-      const preview = readAppPackageEntryPreview(parsed, entry);
-      setEntryPreview(preview);
-      setEntryError(null);
-    } catch (err) {
-      setEntryPreview(null);
-      setEntryError(err instanceof Error ? err.message : '读取该条目失败');
-    }
+    setEntryLoading(true);
+    setEntryError(null);
+    void readAppPackageEntryPreviewAsync(parsed, entry)
+      .then((preview) => {
+        if (cancelled) return;
+        setEntryPreview(preview);
+        setEntryError(null);
+        setEntryLoading(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setEntryPreview(null);
+        setEntryError(err instanceof Error ? err.message : '读取该条目失败');
+        setEntryLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [parsed, viewMode, selectedEntryPath]);
 
   const fileEntries = useMemo(() => {
@@ -433,13 +493,20 @@ export const AppPackageViewer: React.FC<AppPackageViewerProps> = ({
           </div>
 
           <div className="flex-1 min-h-0 overflow-auto">
-            {entryError && (
+            {entryLoading && (
+              <div className="p-6 flex items-center gap-2 text-xs text-ink-muted">
+                <div className="w-3.5 h-3.5 rounded-full border-2 border-accent/30 border-t-accent animate-spin" />
+                <span>正在按需读取条目内容…</span>
+              </div>
+            )}
+
+            {!entryLoading && entryError && (
               <div className="p-6 text-xs text-rose-600 dark:text-rose-400">
                 {entryError}
               </div>
             )}
 
-            {!entryError && entryPreview?.kind === 'text' && (
+            {!entryLoading && !entryError && entryPreview?.kind === 'text' && (
               <div className="font-mono text-xs leading-6 py-3">
                 {visibleLines.length === 0 ? (
                   <div className="px-6 py-8 text-ink-muted text-center">
@@ -470,7 +537,7 @@ export const AppPackageViewer: React.FC<AppPackageViewerProps> = ({
               </div>
             )}
 
-            {!entryError && entryPreview?.kind === 'image' && (
+            {!entryLoading && !entryError && entryPreview?.kind === 'image' && (
               <div className="h-full flex flex-col items-center justify-center p-8 gap-4">
                 <div className="p-6 rounded-2xl border border-hairline bg-surface shadow-xs flex items-center justify-center max-w-full">
                   <img
@@ -494,7 +561,7 @@ export const AppPackageViewer: React.FC<AppPackageViewerProps> = ({
               </div>
             )}
 
-            {!entryError && entryPreview?.kind === 'binary' && (
+            {!entryLoading && !entryError && entryPreview?.kind === 'binary' && (
               <div className="p-6 max-w-3xl space-y-4">
                 <div className="rounded-xl border border-hairline bg-surface p-4 space-y-1.5">
                   <div className="text-xs font-semibold text-ink">

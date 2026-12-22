@@ -4,7 +4,7 @@
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 #[cfg(windows)]
 use std::io::{BufRead, BufReader};
 #[cfg(not(windows))]
@@ -31,6 +31,27 @@ const WARM_IMAGE_VIEWER_LABEL: &str = "img-viewer-1";
 const WARM_QUICK_LAUNCHER_LABEL: &str = "quick-launcher";
 const QUICK_LAUNCHER_SHOW_EVENT: &str = "marklite-quick-launcher-show";
 const QUICK_APPEND_TODO_EVENT: &str = "marklite-quick-append-todo";
+const NATIVE_DRAG_DROP_EVENT: &str = "marklite-native-drag-drop";
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeDragDropPayload {
+    phase: String,
+    paths: Vec<String>,
+    dirs: Vec<String>,
+    x: f64,
+    y: f64,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GlobalHotkeyStatus {
+    shortcut: String,
+    registered: bool,
+    supported: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,7 +98,20 @@ const MAX_TEXT_STREAM_BYTES: u64 = 2 * 1024 * 1024;
 
 fn read_bytes_for_doc(path: &Path) -> std::io::Result<Vec<u8>> {
     let doc_kind = infer_doc_kind_from_path(path);
-    if matches!(doc_kind, "docx" | "pdf" | "image" | "epub" | "app" | "sheet" | "zip") {
+    // Mobile app packages (.apk / .ipa) can be 200MB-1GB+; never read the whole
+    // archive into memory or Base64-encode it over IPC. Verify readability and
+    // let the viewer stream ZIP directory + required entries via range reads.
+    if doc_kind == "app" {
+        let meta = fs::metadata(path)?;
+        if !meta.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "目标不是有效文件",
+            ));
+        }
+        return Ok(Vec::new());
+    }
+    if matches!(doc_kind, "docx" | "pdf" | "image" | "epub" | "sheet" | "zip") {
         return fs::read(path);
     }
     let file = fs::File::open(path)?;
@@ -225,8 +259,8 @@ fn ensure_main_window(app: &tauri::AppHandle) -> (Option<tauri::WebviewWindow>, 
 
     if let Some(ref win) = built {
         let app_handle = app.clone();
-        win.on_window_event(move |event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        win.on_window_event(move |event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
                 let life = app_handle.state::<AppLifecycleState>();
                 if !life.is_quitting.load(Ordering::Relaxed)
                     && life.close_to_tray.load(Ordering::Relaxed)
@@ -246,6 +280,65 @@ fn ensure_main_window(app: &tauri::AppHandle) -> (Option<tauri::WebviewWindow>, 
                     }
                 }
             }
+            tauri::WindowEvent::DragDrop(drag_event) => {
+                let scale = app_handle
+                    .get_webview_window("main")
+                    .and_then(|w| w.scale_factor().ok())
+                    .filter(|s| *s > 0.0)
+                    .unwrap_or(1.0);
+                match drag_event {
+                    tauri::DragDropEvent::Enter { position, .. }
+                    | tauri::DragDropEvent::Over { position } => {
+                        let _ = app_handle.emit(
+                            NATIVE_DRAG_DROP_EVENT,
+                            NativeDragDropPayload {
+                                phase: "over".to_string(),
+                                paths: Vec::new(),
+                                dirs: Vec::new(),
+                                x: position.x / scale,
+                                y: position.y / scale,
+                            },
+                        );
+                    }
+                    tauri::DragDropEvent::Leave => {
+                        let _ = app_handle.emit(
+                            NATIVE_DRAG_DROP_EVENT,
+                            NativeDragDropPayload {
+                                phase: "leave".to_string(),
+                                paths: Vec::new(),
+                                dirs: Vec::new(),
+                                x: 0.0,
+                                y: 0.0,
+                            },
+                        );
+                    }
+                    tauri::DragDropEvent::Drop { paths, position } => {
+                        let mut files = Vec::new();
+                        let mut dirs = Vec::new();
+                        for p in paths {
+                            let canonical = fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+                            let display = clean_display_path(&canonical);
+                            if canonical.is_dir() {
+                                dirs.push(display);
+                            } else if canonical.is_file() {
+                                files.push(display);
+                            }
+                        }
+                        let _ = app_handle.emit(
+                            NATIVE_DRAG_DROP_EVENT,
+                            NativeDragDropPayload {
+                                phase: "drop".to_string(),
+                                paths: files,
+                                dirs,
+                                x: position.x / scale,
+                                y: position.y / scale,
+                            },
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
         });
     }
 
@@ -519,6 +612,400 @@ fn hide_quick_launcher(app: tauri::AppHandle) {
     if let Some(win) = app.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
         let _ = win.hide();
     }
+}
+
+#[cfg(windows)]
+mod win_global_hotkey {
+    use super::{ensure_or_toggle_quick_launcher_window, GlobalHotkeyStatus};
+    use std::sync::{mpsc, Arc, Mutex};
+    use std::thread;
+
+    const MOD_ALT: u32 = 0x0001;
+    const MOD_CONTROL: u32 = 0x0002;
+    const MOD_SHIFT: u32 = 0x0004;
+    const MOD_WIN: u32 = 0x0008;
+    const MOD_NOREPEAT: u32 = 0x4000;
+    const WM_HOTKEY: u32 = 0x0312;
+    const WM_APP_UPDATE_HOTKEY: u32 = 0x8001;
+    const PM_NOREMOVE: u32 = 0x0000;
+    const HOTKEY_ID: i32 = 0x4D4C;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct WinPoint {
+        x: i32,
+        y: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct WinMsg {
+        hwnd: isize,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        time: u32,
+        pt: WinPoint,
+        lprivate: u32,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn RegisterHotKey(hwnd: isize, id: i32, fs_modifiers: u32, vk: u32) -> i32;
+        fn UnregisterHotKey(hwnd: isize, id: i32) -> i32;
+        fn PeekMessageW(
+            lp_msg: *mut WinMsg,
+            hwnd: isize,
+            msg_min: u32,
+            msg_max: u32,
+            remove_msg: u32,
+        ) -> i32;
+        fn GetMessageW(lp_msg: *mut WinMsg, hwnd: isize, msg_min: u32, msg_max: u32) -> i32;
+        fn PostThreadMessageW(
+            thread_id: u32,
+            msg: u32,
+            wparam: usize,
+            lparam: isize,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+
+    struct HotkeyRequest {
+        shortcut: String,
+        reply: mpsc::Sender<GlobalHotkeyStatus>,
+    }
+
+    pub struct GlobalHotkeyState {
+        thread_id: u32,
+        pending: Arc<Mutex<Option<HotkeyRequest>>>,
+        status: Arc<Mutex<GlobalHotkeyStatus>>,
+    }
+
+    fn parse_hotkey_spec(raw: &str) -> Result<(u32, u32, String), String> {
+        let trimmed = raw.trim();
+        let mut mods: u32 = 0;
+        let mut mod_labels: Vec<&'static str> = Vec::new();
+        let mut vk: Option<u32> = None;
+        let mut key_label: Option<String> = None;
+
+        for part in trimmed.split('+').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            let lower = part.to_ascii_lowercase();
+            match lower.as_str() {
+                "ctrl" | "control" | "cmdorctrl" => {
+                    if (mods & MOD_CONTROL) == 0 {
+                        mods |= MOD_CONTROL;
+                        mod_labels.push("Ctrl");
+                    }
+                }
+                "alt" | "option" => {
+                    if (mods & MOD_ALT) == 0 {
+                        mods |= MOD_ALT;
+                        mod_labels.push("Alt");
+                    }
+                }
+                "shift" => {
+                    if (mods & MOD_SHIFT) == 0 {
+                        mods |= MOD_SHIFT;
+                        mod_labels.push("Shift");
+                    }
+                }
+                "win" | "meta" | "super" | "cmd" => {
+                    if (mods & MOD_WIN) == 0 {
+                        mods |= MOD_WIN;
+                        mod_labels.push("Win");
+                    }
+                }
+                "space" | "spacebar" => {
+                    vk = Some(0x20);
+                    key_label = Some("Space".to_string());
+                }
+                "tab" => {
+                    vk = Some(0x09);
+                    key_label = Some("Tab".to_string());
+                }
+                "enter" | "return" => {
+                    vk = Some(0x0D);
+                    key_label = Some("Enter".to_string());
+                }
+                "backquote" | "`" | "~" => {
+                    vk = Some(0xC0);
+                    key_label = Some("`".to_string());
+                }
+                "slash" | "/" => {
+                    vk = Some(0xBF);
+                    key_label = Some("/".to_string());
+                }
+                "backslash" | "\\" => {
+                    vk = Some(0xDC);
+                    key_label = Some("\\".to_string());
+                }
+                "minus" | "-" => {
+                    vk = Some(0xBD);
+                    key_label = Some("-".to_string());
+                }
+                "equal" | "=" => {
+                    vk = Some(0xBB);
+                    key_label = Some("=".to_string());
+                }
+                other => {
+                    if other.len() == 1 {
+                        let b = other.as_bytes()[0];
+                        if b.is_ascii_alphabetic() {
+                            let up = b.to_ascii_uppercase();
+                            vk = Some(up as u32);
+                            key_label = Some((up as char).to_string());
+                        } else if b.is_ascii_digit() {
+                            vk = Some(b as u32);
+                            key_label = Some((b as char).to_string());
+                        } else {
+                            return Err(format!("不支持的按键：{part}"));
+                        }
+                    } else if let Some(rest) = other.strip_prefix('f') {
+                        if let Ok(num) = rest.parse::<u32>() {
+                            if (1..=12).contains(&num) {
+                                vk = Some(0x6F + num);
+                                key_label = Some(format!("F{num}"));
+                            } else {
+                                return Err(format!("不支持的功能键：{part}"));
+                            }
+                        } else {
+                            return Err(format!("不支持的按键：{part}"));
+                        }
+                    } else {
+                        return Err(format!("不支持的按键：{part}"));
+                    }
+                }
+            }
+        }
+
+        if mods == 0 {
+            return Err("全局热键至少需要包含 Ctrl、Alt、Shift 或 Win 修饰键".to_string());
+        }
+        let (final_vk, final_key) = match (vk, key_label) {
+            (Some(v), Some(k)) => (v, k),
+            _ => return Err("请按下一个主键（例如 Space、Q、K、F1~F12）".to_string()),
+        };
+
+        let mut canonical = mod_labels.join("+");
+        canonical.push('+');
+        canonical.push_str(&final_key);
+        Ok((mods, final_vk, canonical))
+    }
+
+    impl GlobalHotkeyState {
+        pub fn new(app: tauri::AppHandle) -> Self {
+            let pending: Arc<Mutex<Option<HotkeyRequest>>> = Arc::new(Mutex::new(None));
+            let status = Arc::new(Mutex::new(GlobalHotkeyStatus {
+                shortcut: String::new(),
+                registered: false,
+                supported: true,
+                error: None,
+            }));
+
+            let (tid_tx, tid_rx) = mpsc::channel::<u32>();
+            let pending_bg = Arc::clone(&pending);
+            let status_bg = Arc::clone(&status);
+
+            thread::spawn(move || {
+                let mut msg = WinMsg::default();
+                unsafe {
+                    // Force message queue creation before sending thread id back
+                    PeekMessageW(&mut msg, 0, 0, 0, PM_NOREMOVE);
+                    let tid = GetCurrentThreadId();
+                    let _ = tid_tx.send(tid);
+                }
+
+                let mut is_registered = false;
+                loop {
+                    let ret = unsafe { GetMessageW(&mut msg, 0, 0, 0) };
+                    if ret <= 0 {
+                        break;
+                    }
+                    if msg.message == WM_HOTKEY && msg.wparam == (HOTKEY_ID as usize) {
+                        let app_for_ui = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            ensure_or_toggle_quick_launcher_window(&app_for_ui, false);
+                        });
+                    } else if msg.message == WM_APP_UPDATE_HOTKEY {
+                        let req_opt = pending_bg.lock().ok().and_then(|mut g| g.take());
+                        if let Some(req) = req_opt {
+                            if is_registered {
+                                unsafe {
+                                    UnregisterHotKey(0, HOTKEY_ID);
+                                }
+                                is_registered = false;
+                            }
+
+                            let trimmed = req.shortcut.trim();
+                            let next_status = if trimmed.is_empty() {
+                                GlobalHotkeyStatus {
+                                    shortcut: String::new(),
+                                    registered: false,
+                                    supported: true,
+                                    error: None,
+                                }
+                            } else {
+                                match parse_hotkey_spec(trimmed) {
+                                    Ok((mods, vk, canonical)) => {
+                                        let ok = unsafe {
+                                            RegisterHotKey(0, HOTKEY_ID, mods | MOD_NOREPEAT, vk)
+                                                != 0
+                                        };
+                                        if ok {
+                                            is_registered = true;
+                                            GlobalHotkeyStatus {
+                                                shortcut: canonical,
+                                                registered: true,
+                                                supported: true,
+                                                error: None,
+                                            }
+                                        } else {
+                                            GlobalHotkeyStatus {
+                                                shortcut: canonical.clone(),
+                                                registered: false,
+                                                supported: true,
+                                                error: Some(format!(
+                                                    "热键「{canonical}」已被系统或其他软件占用，请换一个组合键"
+                                                )),
+                                            }
+                                        }
+                                    }
+                                    Err(err_msg) => GlobalHotkeyStatus {
+                                        shortcut: trimmed.to_string(),
+                                        registered: false,
+                                        supported: true,
+                                        error: Some(err_msg),
+                                    },
+                                }
+                            };
+
+                            if let Ok(mut guard) = status_bg.lock() {
+                                *guard = next_status.clone();
+                            }
+                            let _ = req.reply.send(next_status);
+                        }
+                    }
+                }
+
+                if is_registered {
+                    unsafe {
+                        UnregisterHotKey(0, HOTKEY_ID);
+                    }
+                }
+            });
+
+            let thread_id = tid_rx.recv().unwrap_or(0);
+            Self {
+                thread_id,
+                pending,
+                status,
+            }
+        }
+
+        pub fn set_shortcut(&self, shortcut: String) -> GlobalHotkeyStatus {
+            if self.thread_id == 0 {
+                return GlobalHotkeyStatus {
+                    shortcut,
+                    registered: false,
+                    supported: false,
+                    error: Some("全局热键线程未就绪".to_string()),
+                };
+            }
+            let (tx, rx) = mpsc::channel();
+            if let Ok(mut guard) = self.pending.lock() {
+                *guard = Some(HotkeyRequest {
+                    shortcut: shortcut.clone(),
+                    reply: tx,
+                });
+            }
+            unsafe {
+                PostThreadMessageW(self.thread_id, WM_APP_UPDATE_HOTKEY, 0, 0);
+            }
+            rx.recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap_or_else(|_| self.get_status())
+        }
+
+        pub fn get_status(&self) -> GlobalHotkeyStatus {
+            self.status
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or(GlobalHotkeyStatus {
+                    shortcut: String::new(),
+                    registered: false,
+                    supported: true,
+                    error: None,
+                })
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod win_global_hotkey {
+    use super::GlobalHotkeyStatus;
+    use std::sync::Mutex;
+
+    pub struct GlobalHotkeyState {
+        status: Mutex<GlobalHotkeyStatus>,
+    }
+
+    impl GlobalHotkeyState {
+        pub fn new(_app: tauri::AppHandle) -> Self {
+            Self {
+                status: Mutex::new(GlobalHotkeyStatus {
+                    shortcut: String::new(),
+                    registered: false,
+                    supported: false,
+                    error: None,
+                }),
+            }
+        }
+
+        pub fn set_shortcut(&self, shortcut: String) -> GlobalHotkeyStatus {
+            let next = GlobalHotkeyStatus {
+                shortcut,
+                registered: false,
+                supported: false,
+                error: Some("当前系统暂未启用系统级全局热键，可使用托盘菜单或窗口内快捷键".to_string()),
+            };
+            if let Ok(mut g) = self.status.lock() {
+                *g = next.clone();
+            }
+            next
+        }
+
+        pub fn get_status(&self) -> GlobalHotkeyStatus {
+            self.status
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or(GlobalHotkeyStatus {
+                    shortcut: String::new(),
+                    registered: false,
+                    supported: false,
+                    error: None,
+                })
+        }
+    }
+}
+
+use win_global_hotkey::GlobalHotkeyState;
+
+#[tauri::command]
+fn set_quick_launcher_hotkey(
+    shortcut: String,
+    state: tauri::State<'_, GlobalHotkeyState>,
+) -> GlobalHotkeyStatus {
+    state.set_shortcut(shortcut)
+}
+
+#[tauri::command]
+fn get_quick_launcher_hotkey_status(
+    state: tauri::State<'_, GlobalHotkeyState>,
+) -> GlobalHotkeyStatus {
+    state.get_status()
 }
 
 #[tauri::command]
@@ -1161,7 +1648,17 @@ fn build_local_file_payload(display_path: String, path: &Path, bytes: Vec<u8>) -
         .and_then(|s| s.to_str())
         .unwrap_or("无标题")
         .to_string();
-    if matches!(doc_kind, "docx" | "pdf" | "image" | "epub" | "app" | "dxf" | "sheet" | "zip") {
+    if doc_kind == "app" {
+        return LocalFilePayload {
+            path: display_path,
+            name,
+            content: String::new(),
+            doc_kind: Some(doc_kind.to_string()),
+            encoding: None,
+            base64_data: None,
+        };
+    }
+    if matches!(doc_kind, "docx" | "pdf" | "image" | "epub" | "dxf" | "sheet" | "zip") {
         return LocalFilePayload {
             path: display_path,
             name,
@@ -1706,9 +2203,55 @@ fn read_local_binary_file(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn read_local_binary_raw(path: String) -> Result<tauri::ipc::Response, String> {
-    let bytes = fs::read(path.trim()).map_err(|e| format!("读取文件失败: {e}"))?;
-    Ok(tauri::ipc::Response::new(bytes))
+async fn read_local_binary_raw(path: String) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = fs::read(path.trim()).map_err(|e| format!("读取文件失败: {e}"))?;
+        Ok(tauri::ipc::Response::new(bytes))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_local_file_size(path: String) -> Result<u64, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let meta = fs::metadata(path.trim()).map_err(|e| format!("读取文件信息失败: {e}"))?;
+        if !meta.is_file() {
+            return Err("目标路径不是有效文件".to_string());
+        }
+        Ok(meta.len())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn read_local_file_range(
+    path: String,
+    offset: u64,
+    length: u64,
+) -> Result<tauri::ipc::Response, String> {
+    const MAX_RANGE_READ_BYTES: u64 = 64 * 1024 * 1024;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut file = fs::File::open(path.trim()).map_err(|e| format!("打开文件失败: {e}"))?;
+        let file_len = file
+            .metadata()
+            .map_err(|e| format!("读取文件信息失败: {e}"))?
+            .len();
+        if offset >= file_len || length == 0 {
+            return Ok(tauri::ipc::Response::new(Vec::new()));
+        }
+        let capped = length.min(MAX_RANGE_READ_BYTES).min(file_len - offset);
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|e| format!("定位文件偏移失败: {e}"))?;
+        let mut buf = Vec::with_capacity(capped as usize);
+        file.take(capped)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("读取文件区间失败: {e}"))?;
+        Ok(tauri::ipc::Response::new(buf))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -5806,13 +6349,15 @@ fn main() {
             app.manage(AppLifecycleState::default());
             app.manage(Mutex::new(StandaloneImageWindows::default()));
             app.manage(Arc::new(DiskFileIndexState::new()));
+            let hotkey_state = GlobalHotkeyState::new(app.handle().clone());
+            app.manage(hotkey_state);
 
             #[cfg(desktop)]
             {
                 use tauri::menu::{Menu, MenuItem};
                 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
                 if let (Ok(quick_item), Ok(show_item), Ok(quit_item)) = (
-                    MenuItem::with_id(app, "quick_launcher", "超级面板 (Ctrl+P)", true, None::<&str>),
+                    MenuItem::with_id(app, "quick_launcher", "打开超级面板", true, None::<&str>),
                     MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>),
                     MenuItem::with_id(app, "quit", "退出 MarkLite", true, None::<&str>),
                 ) {
@@ -5903,6 +6448,8 @@ fn main() {
             write_local_binary_file,
             read_local_binary_file,
             read_local_binary_raw,
+            get_local_file_size,
+            read_local_file_range,
             pick_image_directory,
             save_local_image,
             read_local_image,
@@ -5941,6 +6488,8 @@ fn main() {
             webdav_get_binary,
             toggle_quick_launcher,
             hide_quick_launcher,
+            set_quick_launcher_hotkey,
+            get_quick_launcher_hotkey_status,
             quick_launcher_open_file,
             quick_launcher_append_todo,
             list_installed_apps,

@@ -83,6 +83,7 @@ export const MAX_IN_MEMORY_BINARIES_PER_KIND = 4;
 const memoryPdfBytes = new LruBinaryCache<Uint8Array>(MAX_IN_MEMORY_BINARIES_PER_KIND);
 const memoryEpubBytes = new LruBinaryCache<Uint8Array>(MAX_IN_MEMORY_BINARIES_PER_KIND);
 const memoryAppPackageBytes = new LruBinaryCache<Uint8Array>(2);
+const memoryAppPackageFiles = new LruBinaryCache<File>(4);
 const memoryDxfBytes = new LruBinaryCache<Uint8Array>(MAX_IN_MEMORY_BINARIES_PER_KIND);
 const memoryImageBytes = new LruBinaryCache<StoredImageBinary>(MAX_IN_MEMORY_BINARIES_PER_KIND);
 const memoryDocxPreserved = new LruBinaryCache<DocxPreservedContext>(MAX_IN_MEMORY_BINARIES_PER_KIND);
@@ -259,6 +260,14 @@ export async function loadImageBytesForDoc(
   return null;
 }
 
+export function saveAppPackageFileForDoc(docId: string, file: File): void {
+  memoryAppPackageFiles.set(docId, file);
+}
+
+export function loadAppPackageFileForDoc(docId: string): File | null {
+  return memoryAppPackageFiles.get(docId) ?? null;
+}
+
 export async function saveAppPackageBytesForDoc(
   docId: string,
   bytes: Uint8Array
@@ -310,6 +319,7 @@ export async function removeBinaryAssetsForDoc(docId: string): Promise<void> {
   memoryPdfBytes.delete(docId);
   memoryEpubBytes.delete(docId);
   memoryAppPackageBytes.delete(docId);
+  memoryAppPackageFiles.delete(docId);
   memoryDxfBytes.delete(docId);
   memoryImageBytes.delete(docId);
   memoryDocxPreserved.delete(docId);
@@ -386,6 +396,7 @@ export function clearInMemoryBinaryCache(): void {
   memoryPdfBytes.clear();
   memoryEpubBytes.clear();
   memoryAppPackageBytes.clear();
+  memoryAppPackageFiles.clear();
   memoryDxfBytes.clear();
   memoryImageBytes.clear();
   memoryDocxPreserved.clear();
