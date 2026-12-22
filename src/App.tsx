@@ -104,6 +104,7 @@ import type {
 import {
   loadDocumentsSnapshotFromIdb,
   loadDocxPreservedContext,
+  releaseInactiveBinaryCaches,
   removeBinaryAssetsForDoc,
   saveAppPackageBytesForDoc,
   saveAppPackageFileForDoc,
@@ -1650,9 +1651,8 @@ export default function App() {
     void setQuickLauncherHotkeyNative(shortcut);
   }, [settings.quickLauncherHotkey, settings.quickLauncherHotkeyEnabled]);
 
-  const updateActiveContent = useCallback(
-    (nextContent: string) => {
-      const targetId = activeDocIdRef.current;
+  const updateDocumentContent = useCallback(
+    (targetId: string, nextContent: string) => {
       const now = Date.now();
       const nextDocs = documentsRef.current.map((doc) =>
         doc.id === targetId
@@ -1663,6 +1663,13 @@ export default function App() {
       setDocuments(nextDocs);
     },
     []
+  );
+
+  const updateActiveContent = useCallback(
+    (nextContent: string) => {
+      updateDocumentContent(activeDocIdRef.current, nextContent);
+    },
+    [updateDocumentContent]
   );
 
   const syncRenamedPathInSidebar = useCallback(
@@ -2615,6 +2622,17 @@ export default function App() {
       triggerBinaryDownload,
       triggerDownload,
     ]
+  );
+
+  // Defer blur-triggered auto-save by one macrotask so `mousedown` on Sidebar file rows
+  // or TopHeader tabs completes `mouseup` -> `click` before auto-save mutates state / recentFiles.
+  const scheduleEditorBlurAutoSave = useCallback(
+    (docId: string) => {
+      window.setTimeout(() => {
+        void handleAutoSaveDoc(docId);
+      }, 0);
+    },
+    [handleAutoSaveDoc]
   );
 
   // Debounced auto-save when saveMode === 'auto'
@@ -3898,7 +3916,41 @@ export default function App() {
       }
     ) => {
       if (entry.isDir || (!entry.handle && !entry.fullPath)) return;
+
+      // Fast-path: if this workspace file is already open in `documents`, switch to it
+      // synchronously in 0ms on the first click without waiting for async disk/handle I/O!
+      const candidatePath = entry.fullPath || entry.relativePath;
+      if (candidatePath) {
+        const normTarget = candidatePath.replace(/\\/g, '/').toLowerCase();
+        const existing = documentsRef.current.find(
+          (d) => d.filePath && d.filePath.replace(/\\/g, '/').toLowerCase() === normTarget
+        );
+        if (existing) {
+          const prevActiveId = activeDocIdRef.current;
+          if (existing.id !== prevActiveId) {
+            void handleAutoSaveDoc(prevActiveId, { quiet: true });
+          }
+          setActiveDocId(existing.id);
+          if (existing.filePath) {
+            recordRecentFile(existing.title || entry.name, existing.filePath);
+          }
+          if (options?.pin && !existing.isPinned) {
+            handleTogglePinDoc(existing.id);
+          }
+          if (options?.action === 'export-html') {
+            await handleExportHtml(existing);
+          } else if (options?.action === 'copy-rich') {
+            await handleCopyRichText(existing);
+          } else if (options?.action === 'print-pdf') {
+            window.setTimeout(() => window.print(), 100);
+          }
+          return;
+        }
+      }
+
       try {
+        const prevActiveId = activeDocIdRef.current;
+        void handleAutoSaveDoc(prevActiveId, { quiet: true });
         const opened = await openWorkspaceFileHandle(entry);
         if (!opened) return;
         const targetDoc = openDocumentPayload({
@@ -3928,7 +3980,15 @@ export default function App() {
         showToast(err instanceof Error ? err.message : '打开文稿失败');
       }
     },
-    [handleCopyRichText, handleExportHtml, openDocumentPayload, showToast]
+    [
+      handleAutoSaveDoc,
+      handleCopyRichText,
+      handleExportHtml,
+      handleTogglePinDoc,
+      openDocumentPayload,
+      recordRecentFile,
+      showToast,
+    ]
   );
 
   const handleOpenRecentFile = useCallback(
@@ -6528,9 +6588,9 @@ export default function App() {
                     ref={wordEditorRef}
                     docId={activeDoc.id}
                     html={activeDoc.content}
-                    onChange={updateActiveContent}
+                    onChange={(next) => updateDocumentContent(activeDoc.id, next)}
                     onEditorBlur={() => {
-                      void handleAutoSaveDoc(activeDoc.id);
+                      scheduleEditorBlurAutoSave(activeDoc.id);
                     }}
                     onNotify={showToast}
                   />
@@ -6869,7 +6929,7 @@ export default function App() {
                     readOnly={activeDoc.readOnly}
                     viewMode={todoViewMode}
                     onViewModeChange={handleTodoViewModeChange}
-                    onChange={updateActiveContent}
+                    onChange={(next) => updateDocumentContent(activeDoc.id, next)}
                     onPersistImages={persistImagesForActiveDoc}
                     onConvertToMarkdown={handleOpenConvertedMarkdown}
                     onNotify={showToast}
@@ -6928,12 +6988,13 @@ export default function App() {
                       return (
                         <div className="print-canvas flex-1 min-w-0 min-h-0">
                           <DirectPreview
+                            key={activeDoc.id}
                             ref={directPreviewRef}
                             markdown={activeDoc.content}
-                            onChange={updateActiveContent}
+                            onChange={(next) => updateDocumentContent(activeDoc.id, next)}
                             onPasteImages={persistImagesForActiveDoc}
                             onEditorBlur={() => {
-                              void handleAutoSaveDoc(activeDoc.id);
+                              scheduleEditorBlurAutoSave(activeDoc.id);
                             }}
                             onContextMenu={
                               canShowMarkdownBodyMenu
@@ -6971,10 +7032,10 @@ export default function App() {
                               docId={activeDoc.id}
                               language={structuredLang}
                               value={activeDoc.content}
-                              onChange={updateActiveContent}
+                              onChange={(next) => updateDocumentContent(activeDoc.id, next)}
                               onPasteImages={handleUploadImages}
                               onEditorBlur={() => {
-                                void handleAutoSaveDoc(activeDoc.id);
+                                scheduleEditorBlurAutoSave(activeDoc.id);
                               }}
                               onContextMenu={
                                 canShowMarkdownBodyMenu
@@ -6993,8 +7054,9 @@ export default function App() {
                           </div>
                           <div className="hidden print:block w-full">
                             <DirectPreview
+                              key={`print-${activeDoc.id}`}
                               markdown={printableContent}
-                              onChange={updateActiveContent}
+                              onChange={(next) => updateDocumentContent(activeDoc.id, next)}
                               imageAssets={imageAssets}
                               docFilePath={activeDoc.filePath}
                               interactive={false}
@@ -7025,10 +7087,10 @@ export default function App() {
                             docId={activeDoc.id}
                             language={structuredLang}
                             value={activeDoc.content}
-                            onChange={updateActiveContent}
+                            onChange={(next) => updateDocumentContent(activeDoc.id, next)}
                             onPasteImages={handleUploadImages}
                             onEditorBlur={() => {
-                              void handleAutoSaveDoc(activeDoc.id);
+                              scheduleEditorBlurAutoSave(activeDoc.id);
                             }}
                             onContextMenu={
                               canShowMarkdownBodyMenu
@@ -7548,6 +7610,17 @@ export default function App() {
             }}
             onRemoveDiskSearchCustomDir={handleRemoveDiskSearchCustomDir}
             updateController={updateController}
+            documents={documents}
+            imageAssets={imageAssets}
+            onReleaseIdleCaches={() => {
+              const keepIds = [
+                activeDoc.id,
+                ...(secondaryDocId ? [secondaryDocId] : []),
+              ];
+              const releasedBinary = releaseInactiveBinaryCaches(keepIds);
+              clearDocumentSearchTextCache();
+              return { releasedBinaryEntries: releasedBinary.releasedEntries };
+            }}
           />
         </Suspense>
       )}

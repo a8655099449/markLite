@@ -43,6 +43,7 @@ import {
   collectSiblingNamesInTree,
   serializeSidebarDragPayload,
   setActiveSidebarDragPayload,
+  startClickSafeDragSession,
   type SidebarDragOpenPayload,
 } from '../utils/workspaceDragDrop';
 import { DocContextMenu } from './DocContextMenu';
@@ -208,11 +209,15 @@ interface CreatingInFolderState {
   relativeSubDir?: string;
 }
 
+let activeSidebarDragFinisher: (() => void) | null = null;
+
 function startSidebarOpenDrag(
   e: React.DragEvent,
   payload: SidebarDragOpenPayload,
+  onRecoverClick: () => void,
   nativeMoveFilePath?: string
 ): void {
+  activeSidebarDragFinisher?.();
   setActiveSidebarDragPayload(payload);
   e.dataTransfer.setData(
     WORKSPACE_OPEN_MIME,
@@ -224,6 +229,18 @@ function startSidebarOpenDrag(
   } else {
     e.dataTransfer.effectAllowed = 'copy';
   }
+  activeSidebarDragFinisher = startClickSafeDragSession(
+    e.clientX,
+    e.clientY,
+    onRecoverClick
+  );
+}
+
+function finishSidebarOpenDrag(): void {
+  setActiveSidebarDragPayload(null);
+  const finisher = activeSidebarDragFinisher;
+  activeSidebarDragFinisher = null;
+  finisher?.();
 }
 
 interface WorkspaceTreeListProps {
@@ -558,10 +575,11 @@ const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
                         fullPath: entry.fullPath,
                         name: entry.name,
                       },
+                      () => onOpenEntry(entry),
                       canDragMove && entry.fullPath ? entry.fullPath : undefined
                     );
                   }}
-                  onDragEnd={() => setActiveSidebarDragPayload(null)}
+                  onDragEnd={finishSidebarOpenDrag}
                   onClick={() => onOpenEntry(entry)}
                   onContextMenu={(e) => onContextMenuEntry(e, folderId, entry)}
                   title={tr(
@@ -1141,13 +1159,17 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                           type="button"
                           draggable
                           onDragStart={(e) =>
-                            startSidebarOpenDrag(e, {
-                              kind: 'open-doc',
-                              docId: doc.id,
-                              title: docTitle,
-                            })
+                            startSidebarOpenDrag(
+                              e,
+                              {
+                                kind: 'open-doc',
+                                docId: doc.id,
+                                title: docTitle,
+                              },
+                              () => onSelectDoc(doc.id)
+                            )
                           }
-                          onDragEnd={() => setActiveSidebarDragPayload(null)}
+                          onDragEnd={finishSidebarOpenDrag}
                           onClick={(e) => {
                             e.stopPropagation();
                             onSelectDoc(doc.id);
@@ -1281,13 +1303,17 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                           type="button"
                           draggable
                           onDragStart={(e) =>
-                            startSidebarOpenDrag(e, {
-                              kind: 'open-doc',
-                              docId: doc.id,
-                              title: draftTitle,
-                            })
+                            startSidebarOpenDrag(
+                              e,
+                              {
+                                kind: 'open-doc',
+                                docId: doc.id,
+                                title: draftTitle,
+                              },
+                              () => onSelectDoc(doc.id)
+                            )
                           }
-                          onDragEnd={() => setActiveSidebarDragPayload(null)}
+                          onDragEnd={finishSidebarOpenDrag}
                           onClick={(e) => {
                             e.stopPropagation();
                             onSelectDoc(doc.id);
@@ -1933,13 +1959,17 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                             type="button"
                             draggable
                             onDragStart={(e) =>
-                              startSidebarOpenDrag(e, {
-                                kind: 'recent-file',
-                                filePath: entry.filePath,
-                                title: recentTitle,
-                              })
+                              startSidebarOpenDrag(
+                                e,
+                                {
+                                  kind: 'recent-file',
+                                  filePath: entry.filePath,
+                                  title: recentTitle,
+                                },
+                                () => onOpenRecentFile(entry)
+                              )
                             }
-                            onDragEnd={() => setActiveSidebarDragPayload(null)}
+                            onDragEnd={finishSidebarOpenDrag}
                             onClick={() => onOpenRecentFile(entry)}
                             onContextMenu={(e) => {
                               e.preventDefault();

@@ -33,16 +33,20 @@ import {
 } from '../utils/localFileBridge';
 import {
   MAX_OUTLINE_DEPTH,
+  PRIMARY_TODO_SPLIT_ID,
+  addBoardSplitPane,
   addInlineTagToText,
+  computeBoardAggregateStats,
   computeCollapsedState,
   computeTodoStats,
   createInitialTodoBoard,
   createTodoId,
   createTodoOutlineItem,
+  extractBoardAggregateMetadata,
   extractCleanTaskTitle,
   extractKanbanCards,
-  extractOutlineMetadata,
   filterOutlineItems,
+  getBoardSplitPanes,
   getItemTaskStatus,
   getSubtreeRange,
   getTaskChildProgress,
@@ -56,7 +60,9 @@ import {
   parseInlineTokens,
   parseMultiLinePaste,
   parseTodoJson,
+  removeBoardSplitPane,
   removeInlineTagFromText,
+  renameBoardSplitPane,
   replaceCleanTaskTitle,
   serializeTodoBoard,
   setInlineDueInText,
@@ -64,11 +70,14 @@ import {
   setOutlineItemStatus,
   todoBoardToMarkdown,
   todoItemsToMarkdown,
+  todoSplitsToMarkdown,
+  updateBoardSplitItems,
   type KanbanCardProjection,
   type TodoBoardDocument,
   type TodoCardImage,
   type TodoInlinePriority,
   type TodoOutlineItem,
+  type TodoSplitPane,
   type TodoTaskStatus,
   type TodoViewMode,
 } from '../utils/todoCodec';
@@ -100,6 +109,7 @@ interface PendingFocusRequest {
 }
 
 interface DropIndicatorState {
+  splitId: string;
   targetIndex: number;
   position: 'before' | 'after';
 }
@@ -163,6 +173,39 @@ const SixDotGripSvg: React.FC = () => (
     <circle cx="8.5" cy="8" r="1.2" />
     <circle cx="3.5" cy="12.5" r="1.2" />
     <circle cx="8.5" cy="12.5" r="1.2" />
+  </svg>
+);
+
+const OutdentStepSvg: React.FC<{ className?: string }> = ({ className = 'w-3.5 h-3.5' }) => (
+  <svg
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.6"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    aria-hidden="true"
+  >
+    <path d="M6.5 4.5L3 8l3.5 3.5" />
+    <path d="M3.5 8h7.5" />
+    <path d="M13 3.5v9" />
+  </svg>
+);
+
+const SplitColumnsSvg: React.FC<{ className?: string }> = ({ className = 'w-3 h-3' }) => (
+  <svg
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.5"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    aria-hidden="true"
+  >
+    <rect x="2" y="2.5" width="12" height="11" rx="2" />
+    <path d="M8 2.5v11" />
   </svg>
 );
 
@@ -296,12 +339,27 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
       [onChange, parsed.parseError, readOnly]
     );
 
-    // Filter & Search state
-    const [statusFilter, setStatusFilter] = useState<TodoStatusFilter>('all');
+    const commitSplitItems = useCallback(
+      (
+        splitId: string,
+        updater: (prevItems: TodoOutlineItem[]) => TodoOutlineItem[]
+      ) => {
+        commitBoard((prev) => updateBoardSplitItems(prev, splitId, updater));
+      },
+      [commitBoard]
+    );
+
+    // Filter & Search state — `.todo` defaults to showing Incomplete ('todo' / 未完成)
+    const [statusFilter, setStatusFilter] = useState<TodoStatusFilter>('todo');
     const [activeTag, setActiveTag] = useState<string | null>(null);
     const [highPriorityOnly, setHighPriorityOnly] = useState<boolean>(false);
     const [searchOpen, setSearchOpen] = useState<boolean>(false);
     const [searchQuery, setSearchQuery] = useState<string>('');
+
+    // Multi-Split Workspace state
+    const [activeSplitId, setActiveSplitId] = useState<string>(PRIMARY_TODO_SPLIT_ID);
+    const [copiedSplitId, setCopiedSplitId] = useState<string | null>(null);
+    const [confirmCloseSplitId, setConfirmCloseSplitId] = useState<string | null>(null);
 
     // Outline Focus & Inline Edit state
     const [focusedId, setFocusedId] = useState<string | null>(null);
@@ -336,7 +394,10 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
     const [localResolvedImages, setLocalResolvedImages] = useState<Record<string, string>>({});
 
     // Outline Drag & Drop state
-    const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
+    const [draggingRow, setDraggingRow] = useState<{
+      splitId: string;
+      index: number;
+    } | null>(null);
     const [dropIndicator, setDropIndicator] = useState<DropIndicatorState | null>(null);
     const [imageDropOverId, setImageDropOverId] = useState<string | null>(null);
 
@@ -435,22 +496,42 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
       noteTextareaRefs.current.forEach((el) => {
         autoResizeTextarea(el, 20);
       });
-    }, [board.items, focusedId, noteFocusedId, activeViewMode]);
+    }, [board.items, board.splits, focusedId, noteFocusedId, activeViewMode]);
 
-    // Resolve local relative/custom-dir images referenced in `.todo` items on desktop (mirrors Markdown behavior)
+    const splitPanes = useMemo(
+      () => getBoardSplitPanes(board, tr('分栏 1', 'Split 1')),
+      [board, tr]
+    );
+    const isMultiSplit = splitPanes.length > 1;
+    const resolvedActiveSplitId = useMemo(
+      () =>
+        splitPanes.some((p) => p.id === activeSplitId)
+          ? activeSplitId
+          : PRIMARY_TODO_SPLIT_ID,
+      [activeSplitId, splitPanes]
+    );
+    const activeKanbanPane = useMemo(
+      () =>
+        splitPanes.find((p) => p.id === resolvedActiveSplitId) || splitPanes[0],
+      [resolvedActiveSplitId, splitPanes]
+    );
+
+    // Resolve local relative/custom-dir images referenced across ALL splits on desktop
     useEffect(() => {
       if (!isTauriNativeClient()) return;
       const allSrcs = new Set<string>();
-      for (const item of board.items) {
-        for (const img of item.images) {
-          const s = (img.src || '').trim();
-          if (
-            !s ||
-            /^(?:https?:|data:|blob:|asset:\/\/)/i.test(s)
-          ) {
-            continue;
+      for (const pane of splitPanes) {
+        for (const item of pane.items) {
+          for (const img of item.images) {
+            const s = (img.src || '').trim();
+            if (
+              !s ||
+              /^(?:https?:|data:|blob:|asset:\/\/)/i.test(s)
+            ) {
+              continue;
+            }
+            allSrcs.add(s);
           }
-          allSrcs.add(s);
         }
       }
       for (const rawSrc of allSrcs) {
@@ -472,7 +553,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
           }
         });
       }
-    }, [board.items, docFilePath, imageAssets, localResolvedImages]);
+    }, [docFilePath, imageAssets, localResolvedImages, splitPanes]);
 
     const resolveTodoImgSrc = useCallback(
       (rawSrc: string): string => {
@@ -502,12 +583,12 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
       return () => window.removeEventListener('keydown', onKey);
     }, [editingCardId, lightboxImage]);
 
-    // Derived outline metadata, stats, collapse state, and filtered visibility
-    const stats = useMemo(() => computeTodoStats(board.items), [board.items]);
+    // Derived aggregate metadata, stats, collapse state, and per-split filtered visibility
+    const stats = useMemo(() => computeBoardAggregateStats(board), [board]);
 
     const outlineMeta = useMemo(
-      () => extractOutlineMetadata(board.items),
-      [board.items]
+      () => extractBoardAggregateMetadata(board),
+      [board]
     );
 
     useEffect(() => {
@@ -519,60 +600,78 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
       }
     }, [activeTag, outlineMeta.tags]);
 
-    const collapsedState = useMemo(
-      () => computeCollapsedState(board.items),
-      [board.items]
-    );
-
-    const hasActiveOutlineFilter =
-      statusFilter !== 'all' ||
+    const hasNarrowingSearchFilter =
       activeTag !== null ||
       highPriorityOnly ||
       searchQuery.trim().length > 0;
 
-    const hasActiveBoardFilter =
-      activeTag !== null || highPriorityOnly || searchQuery.trim().length > 0;
+    const hasActiveOutlineFilter =
+      statusFilter !== 'all' || hasNarrowingSearchFilter;
 
-    const filterMatchedSet = useMemo(
-      () =>
-        filterOutlineItems(board.items, {
+    const hasActiveBoardFilter = hasNarrowingSearchFilter;
+
+    const splitPaneViews = useMemo(() => {
+      return splitPanes.map((pane) => {
+        const paneStats = computeTodoStats(pane.items);
+        const paneCollapsed = computeCollapsedState(pane.items);
+        const matchedSet = filterOutlineItems(pane.items, {
           status: statusFilter,
           tag: activeTag,
           highPriorityOnly,
           query: searchQuery,
-        }),
-      [activeTag, board.items, highPriorityOnly, searchQuery, statusFilter]
-    );
-
-    const visibleIndices = useMemo(() => {
-      const list: number[] = [];
-      for (let i = 0; i < board.items.length; i++) {
-        if (!filterMatchedSet.has(i)) continue;
-        if (!hasActiveOutlineFilter && collapsedState.hiddenIndices.has(i)) continue;
-        list.push(i);
-      }
-      return list;
+        });
+        const visIndices: number[] = [];
+        for (let i = 0; i < pane.items.length; i++) {
+          if (!matchedSet.has(i)) continue;
+          if (!hasNarrowingSearchFilter && paneCollapsed.hiddenIndices.has(i)) {
+            continue;
+          }
+          visIndices.push(i);
+        }
+        return {
+          pane,
+          paneStats,
+          paneCollapsed,
+          matchedSet,
+          visibleIndices: visIndices,
+        };
+      });
     }, [
-      board.items.length,
-      collapsedState.hiddenIndices,
-      filterMatchedSet,
-      hasActiveOutlineFilter,
+      activeTag,
+      hasNarrowingSearchFilter,
+      highPriorityOnly,
+      searchQuery,
+      splitPanes,
+      statusFilter,
     ]);
 
-    // Kanban cards projection
+    const aggregateCollapsibleInfo = useMemo(() => {
+      let collapsibleCount = 0;
+      let anyCollapsed = false;
+      for (const view of splitPaneViews) {
+        collapsibleCount += view.paneCollapsed.collapsibleCount;
+        if (view.paneCollapsed.anyCollapsed) anyCollapsed = true;
+      }
+      return { collapsibleCount, anyCollapsed };
+    }, [splitPaneViews]);
+
+    const primaryPaneVisibleIndices =
+      splitPaneViews[0]?.visibleIndices || [];
+
+    // Kanban cards projection (scoped to active split pane when multi-split)
     const kanbanCards = useMemo(
       () =>
-        extractKanbanCards(board.items, {
+        extractKanbanCards(activeKanbanPane.items, {
           tag: activeTag,
           highPriorityOnly,
           query: searchQuery,
         }),
-      [activeTag, board.items, highPriorityOnly, searchQuery]
+      [activeKanbanPane.items, activeTag, highPriorityOnly, searchQuery]
     );
 
     const allUnfilteredKanbanCards = useMemo(
-      () => extractKanbanCards(board.items),
-      [board.items]
+      () => extractKanbanCards(activeKanbanPane.items),
+      [activeKanbanPane.items]
     );
 
     const editingCardProjection = useMemo<KanbanCardProjection | null>(
@@ -583,6 +682,12 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
       [allUnfilteredKanbanCards, editingCardId]
     );
 
+    const clearNarrowingFilters = useCallback(() => {
+      setActiveTag(null);
+      setHighPriorityOnly(false);
+      setSearchQuery('');
+    }, []);
+
     const clearAllFilters = useCallback(() => {
       setStatusFilter('all');
       setActiveTag(null);
@@ -591,18 +696,81 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
     }, []);
 
     const handleToggleAllCollapse = useCallback(() => {
-      const shouldCollapse = !collapsedState.anyCollapsed;
-      commitBoard((prev) => ({
-        ...prev,
-        items: prev.items.map((item, idx) => {
-          const { end } = getSubtreeRange(prev.items, idx);
+      const shouldCollapse = !aggregateCollapsibleInfo.anyCollapsed;
+      const collapseItemsList = (list: readonly TodoOutlineItem[]) =>
+        list.map((item, idx) => {
+          const { end } = getSubtreeRange(list, idx);
           if (end > idx) {
             return { ...item, collapsed: shouldCollapse ? true : undefined };
           }
           return item.collapsed ? { ...item, collapsed: undefined } : item;
-        }),
+        });
+
+      commitBoard((prev) => ({
+        ...prev,
+        items: collapseItemsList(prev.items),
+        splits: prev.splits?.map((sp) => ({
+          ...sp,
+          items: collapseItemsList(sp.items),
+        })),
       }));
-    }, [collapsedState.anyCollapsed, commitBoard]);
+    }, [aggregateCollapsibleInfo.anyCollapsed, commitBoard]);
+
+    const handleCreateNewSplit = useCallback(() => {
+      if (readOnly || parsed.parseError) return;
+      if (activeViewMode !== 'outline') {
+        handleSwitchViewMode('outline');
+      }
+      const { board: nextBoard, createdSplit } = addBoardSplitPane(
+        localBoardRef.current,
+        undefined,
+        tr('分栏 1', 'Split 1')
+      );
+      const serialized = serializeTodoBoard(nextBoard);
+      localBoardRef.current = nextBoard;
+      lastEmittedContentRef.current = serialized;
+      setLocalBoard(nextBoard);
+      onChange(serialized);
+      setActiveSplitId(createdSplit.id);
+      setConfirmCloseSplitId(null);
+      if (createdSplit.items[0]) {
+        requestItemFocus(createdSplit.items[0].id, 'main', 0);
+      }
+      onNotify?.(
+        tr(
+          `已新建「${createdSplit.title}」`,
+          `Created "${createdSplit.title}"`
+        )
+      );
+    }, [
+      activeViewMode,
+      handleSwitchViewMode,
+      onChange,
+      onNotify,
+      parsed.parseError,
+      readOnly,
+      requestItemFocus,
+      tr,
+    ]);
+
+    const handleCloseSplit = useCallback(
+      (splitId: string, mode: 'discard' | 'merge') => {
+        if (readOnly || parsed.parseError) return;
+        const { board: nextBoard, nextActiveSplitId } = removeBoardSplitPane(
+          localBoardRef.current,
+          splitId,
+          mode
+        );
+        const serialized = serializeTodoBoard(nextBoard);
+        localBoardRef.current = nextBoard;
+        lastEmittedContentRef.current = serialized;
+        setLocalBoard(nextBoard);
+        onChange(serialized);
+        setActiveSplitId(nextActiveSplitId);
+        setConfirmCloseSplitId(null);
+      },
+      [onChange, parsed.parseError, readOnly]
+    );
 
     const persistTodoImages = useCallback(
       async (files: File[]): Promise<TodoCardImage[]> => {
@@ -644,13 +812,19 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
         try {
           const added = await persistTodoImages(imageFiles);
           if (added.length > 0) {
-            commitBoard((prev) => ({
-              ...prev,
-              items: prev.items.map((it) =>
+            const appendImgs = (list: readonly TodoOutlineItem[]) =>
+              list.map((it) =>
                 it.id === itemId
                   ? { ...it, images: [...it.images, ...added], updatedAt: Date.now() }
                   : it
-              ),
+              );
+            commitBoard((prev) => ({
+              ...prev,
+              items: appendImgs(prev.items),
+              splits: prev.splits?.map((sp) => ({
+                ...sp,
+                items: appendImgs(sp.items),
+              })),
             }));
             if (!onPersistImages) {
               onNotify?.(
@@ -668,8 +842,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
       [commitBoard, onNotify, onPersistImages, persistTodoImages, readOnly, tr]
     );
 
-    // One-click copy currently filtered todo items as clean Markdown for AI prompts
-    const handleCopyFilteredMarkdown = useCallback(async () => {
+    const buildCurrentFilterSummary = useCallback((): string | undefined => {
       const filterParts: string[] = [];
       if (activeViewMode === 'outline' && statusFilter !== 'all') {
         const statusLabel =
@@ -689,29 +862,109 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
       if (searchQuery.trim()) {
         filterParts.push(`"${searchQuery.trim()}"`);
       }
+      return filterParts.length > 0 ? filterParts.join(' · ') : undefined;
+    }, [activeTag, activeViewMode, highPriorityOnly, searchQuery, statusFilter, tr]);
 
-      let selectedItems: TodoOutlineItem[];
+    // One-click copy a SINGLE Split pane's filtered tasks as Markdown
+    const handleCopySingleSplitMarkdown = useCallback(
+      async (pane: TodoSplitPane, matchedSet: Set<number>) => {
+        const selectedItems = pane.items.filter((_, idx) => matchedSet.has(idx));
+        const taskCount = selectedItems.filter(
+          (it) => it.kind === 'task' && !isBlankPlaceholderBoard([it])
+        ).length;
+        if (taskCount === 0) {
+          onNotify?.(
+            tr(
+              `「${pane.title}」当前筛选下暂无可复制的待办`,
+              `No matching tasks to copy in "${pane.title}"`
+            )
+          );
+          return;
+        }
+        const headingTitle =
+          pane.title?.trim() || board.title?.trim() || fallbackTitle;
+        const markdown = todoItemsToMarkdown(headingTitle, selectedItems, {
+          filterSummary: buildCurrentFilterSummary(),
+        });
+        const ok = await copyTodoMarkdownSafe(markdown);
+        if (ok) {
+          setCopiedSplitId(pane.id);
+          window.setTimeout(() => {
+            setCopiedSplitId((cur) => (cur === pane.id ? null : cur));
+          }, 1600);
+          onNotify?.(
+            tr(
+              `已复制「${pane.title}」中 ${taskCount} 条待办`,
+              `Copied ${taskCount} task(s) from "${pane.title}"`
+            )
+          );
+        } else {
+          onNotify?.(tr('复制失败，请检查剪贴板权限', 'Failed to copy to clipboard'));
+        }
+      },
+      [board.title, buildCurrentFilterSummary, fallbackTitle, onNotify, tr]
+    );
+
+    // One-click copy currently filtered todo items across the document as clean Markdown
+    const handleCopyFilteredMarkdown = useCallback(async () => {
+      const filterSummary = buildCurrentFilterSummary();
+      let markdown = '';
+      let taskCount = 0;
+
       if (activeViewMode === 'board') {
-        selectedItems = [];
+        const selectedItems: TodoOutlineItem[] = [];
         for (const card of kanbanCards) {
           selectedItems.push(card.item);
           for (const sub of card.subtasks) {
             selectedItems.push(sub.item);
           }
         }
+        taskCount = selectedItems.filter((it) => it.kind === 'task').length;
+        if (taskCount === 0) {
+          onNotify?.(tr('当前筛选结果为空，暂无可复制的待办', 'No filtered tasks to copy'));
+          return;
+        }
+        const targetTitle = isMultiSplit
+          ? `${board.title || fallbackTitle} · ${activeKanbanPane.title}`
+          : board.title || fallbackTitle;
+        markdown = todoItemsToMarkdown(targetTitle, selectedItems, {
+          filterSummary,
+        });
+      } else if (!isMultiSplit) {
+        const primaryView = splitPaneViews[0];
+        const selectedItems = primaryView
+          ? primaryView.pane.items.filter((_, idx) => primaryView.matchedSet.has(idx))
+          : [];
+        taskCount = selectedItems.filter(
+          (it) => it.kind === 'task' && !isBlankPlaceholderBoard(selectedItems)
+        ).length;
+        if (taskCount === 0) {
+          onNotify?.(tr('当前筛选结果为空，暂无可复制的待办', 'No filtered tasks to copy'));
+          return;
+        }
+        markdown = todoItemsToMarkdown(board.title || fallbackTitle, selectedItems, {
+          filterSummary,
+        });
       } else {
-        selectedItems = board.items.filter((_, idx) => filterMatchedSet.has(idx));
+        const entries: Array<{ title: string; items: TodoOutlineItem[] }> = [];
+        for (const view of splitPaneViews) {
+          const subset = view.pane.items.filter((_, idx) => view.matchedSet.has(idx));
+          const count = subset.filter(
+            (it) => it.kind === 'task' && !isBlankPlaceholderBoard(subset)
+          ).length;
+          if (count > 0) {
+            taskCount += count;
+            entries.push({ title: view.pane.title, items: subset });
+          }
+        }
+        if (taskCount === 0) {
+          onNotify?.(tr('当前筛选结果为空，暂无可复制的待办', 'No filtered tasks to copy'));
+          return;
+        }
+        markdown = todoSplitsToMarkdown(board.title || fallbackTitle, entries, {
+          filterSummary,
+        });
       }
-
-      const taskCount = selectedItems.filter((it) => it.kind === 'task').length;
-      if (taskCount === 0) {
-        onNotify?.(tr('当前筛选结果为空，暂无可复制的待办', 'No filtered tasks to copy'));
-        return;
-      }
-
-      const markdown = todoItemsToMarkdown(board.title || fallbackTitle, selectedItems, {
-        filterSummary: filterParts.length > 0 ? filterParts.join(' · ') : undefined,
-      });
 
       const ok = await copyTodoMarkdownSafe(markdown);
       if (ok) {
@@ -719,25 +972,23 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
         window.setTimeout(() => setCopiedFilteredMd(false), 1600);
         onNotify?.(
           tr(
-            `已复制 ${taskCount} 条待办为 Markdown（可直接粘贴给 AI）`,
-            `Copied ${taskCount} task(s) as Markdown for AI`
+            `已复制 ${taskCount} 条待办为 Markdown`,
+            `Copied ${taskCount} task(s) as Markdown`
           )
         );
       } else {
         onNotify?.(tr('复制失败，请检查剪贴板权限', 'Failed to copy to clipboard'));
       }
     }, [
-      activeTag,
+      activeKanbanPane.title,
       activeViewMode,
-      board.items,
       board.title,
+      buildCurrentFilterSummary,
       fallbackTitle,
-      filterMatchedSet,
-      highPriorityOnly,
+      isMultiSplit,
       kanbanCards,
       onNotify,
-      searchQuery,
-      statusFilter,
+      splitPaneViews,
       tr,
     ]);
 
@@ -758,6 +1009,12 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
         const startY = e.clientY;
         const cardRect = e.currentTarget.getBoundingClientRect();
         const cardTitle = card.cleanTitle || tr('未命名待办', 'Untitled task');
+        const targetSplitId = resolvedActiveSplitId;
+        const getLatestSplitItems = () => {
+          const panes = getBoardSplitPanes(localBoardRef.current);
+          return (panes.find((p) => p.id === targetSplitId) || panes[0]).items;
+        };
+
         let dragStarted = false;
         let latestColumn: TodoTaskStatus | null = null;
         let latestBeforeItemIndex: number | null = null;
@@ -805,7 +1062,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
               const beforeIdx =
                 pos === 'before'
                   ? targetCard.itemIndex
-                  : getSubtreeRange(localBoardRef.current.items, targetCard.itemIndex).end + 1;
+                  : getSubtreeRange(getLatestSplitItems(), targetCard.itemIndex).end + 1;
               latestBeforeItemIndex = beforeIdx;
               setKanbanDropCardTarget({
                 cardId: targetCardId,
@@ -842,19 +1099,18 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
           }, 160);
 
           if (!dropCol) return;
-          const latestCards = extractKanbanCards(localBoardRef.current.items);
+          const latestCards = extractKanbanCards(getLatestSplitItems());
           const freshCard = latestCards.find((c) => c.item.id === card.item.id);
           if (!freshCard) return;
           if (freshCard.status === dropCol && dropBefore === null) return;
-          commitBoard((prev) => ({
-            ...prev,
-            items: moveKanbanCardSubtree(
-              prev.items,
+          commitSplitItems(targetSplitId, (prevItems) =>
+            moveKanbanCardSubtree(
+              prevItems,
               freshCard.itemIndex,
               dropCol,
               dropBefore
-            ),
-          }));
+            )
+          );
         };
 
         const onPointerCancel = () => {
@@ -865,23 +1121,36 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
         window.addEventListener('pointerup', onPointerUp);
         window.addEventListener('pointercancel', onPointerCancel);
       },
-      [allUnfilteredKanbanCards, commitBoard, readOnly, tr]
+      [allUnfilteredKanbanCards, commitSplitItems, readOnly, resolvedActiveSplitId, tr]
     );
 
-    // Pointer-event Outline six-dot grip drag & drop (works natively in Tauri WebView2)
+    // Pointer-event Outline six-dot grip drag & drop (scoped to its Split pane)
     const startOutlineRowPointerDrag = useCallback(
-      (e: React.PointerEvent<HTMLSpanElement>, fromIndex: number) => {
+      (
+        e: React.PointerEvent<HTMLSpanElement>,
+        splitId: string,
+        fromIndex: number
+      ) => {
         if (readOnly || e.button !== 0) return;
         e.preventDefault();
         e.stopPropagation();
 
-        setDraggingIndex(fromIndex);
+        setActiveSplitId(splitId);
+        setDraggingRow({ splitId, index: fromIndex });
         let latestDrop: DropIndicatorState | null = null;
+
+        const getPaneItems = () => {
+          const panes = getBoardSplitPanes(localBoardRef.current);
+          return (panes.find((p) => p.id === splitId) || panes[0]).items;
+        };
 
         const onPointerMove = (ev: PointerEvent) => {
           const hitEls = document.elementsFromPoint(ev.clientX, ev.clientY);
           const rowEl = hitEls.find(
-            (el) => el instanceof HTMLElement && el.dataset.outlineIndex !== undefined
+            (el) =>
+              el instanceof HTMLElement &&
+              el.dataset.outlineIndex !== undefined &&
+              el.dataset.outlineSplitId === splitId
           ) as HTMLElement | undefined;
           if (!rowEl) {
             latestDrop = null;
@@ -890,7 +1159,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
           }
           const targetIdx = Number(rowEl.dataset.outlineIndex);
           if (!Number.isFinite(targetIdx)) return;
-          const dragRange = getSubtreeRange(localBoardRef.current.items, fromIndex);
+          const dragRange = getSubtreeRange(getPaneItems(), fromIndex);
           if (targetIdx >= dragRange.start && targetIdx <= dragRange.end) {
             latestDrop = null;
             setDropIndicator(null);
@@ -899,7 +1168,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
           const rect = rowEl.getBoundingClientRect();
           const pos: 'before' | 'after' =
             ev.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-          latestDrop = { targetIndex: targetIdx, position: pos };
+          latestDrop = { splitId, targetIndex: targetIdx, position: pos };
           setDropIndicator(latestDrop);
         };
 
@@ -907,22 +1176,21 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
           window.removeEventListener('pointermove', onPointerMove);
           window.removeEventListener('pointerup', onPointerUp);
           window.removeEventListener('pointercancel', onPointerCancel);
-          setDraggingIndex(null);
+          setDraggingRow(null);
           setDropIndicator(null);
         };
 
         const onPointerUp = () => {
           const drop = latestDrop;
           cleanup();
-          if (!drop) return;
+          if (!drop || drop.splitId !== splitId) return;
           const slot =
             drop.position === 'before'
               ? drop.targetIndex
-              : getSubtreeRange(localBoardRef.current.items, drop.targetIndex).end + 1;
-          commitBoard((prev) => ({
-            ...prev,
-            items: moveItemSubtreeToIndex(prev.items, fromIndex, slot),
-          }));
+              : getSubtreeRange(getPaneItems(), drop.targetIndex).end + 1;
+          commitSplitItems(splitId, (prevItems) =>
+            moveItemSubtreeToIndex(prevItems, fromIndex, slot)
+          );
         };
 
         const onPointerCancel = () => {
@@ -933,20 +1201,19 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
         window.addEventListener('pointerup', onPointerUp);
         window.addEventListener('pointercancel', onPointerCancel);
       },
-      [commitBoard, readOnly]
+      [commitSplitItems, readOnly]
     );
 
     const handleUpdateItemText = useCallback(
-      (item: TodoOutlineItem, rawNextText: string) => {
+      (splitId: string, item: TodoOutlineItem, rawNextText: string) => {
         if (
           !composingRef.current &&
           item.kind === 'task' &&
           /^#{1,2}\s/.test(rawNextText)
         ) {
           const stripped = rawNextText.replace(/^#{1,2}\s+/, '');
-          commitBoard((prev) => ({
-            ...prev,
-            items: prev.items.map((it) =>
+          commitSplitItems(splitId, (prevItems) =>
+            prevItems.map((it) =>
               it.id === item.id
                 ? {
                     ...it,
@@ -958,75 +1225,73 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                     updatedAt: Date.now(),
                   }
                 : it
-            ),
-          }));
+            )
+          );
           requestItemFocus(item.id, 'main', 0);
           return;
         }
 
-        commitBoard((prev) => ({
-          ...prev,
-          items: prev.items.map((it) =>
+        commitSplitItems(splitId, (prevItems) =>
+          prevItems.map((it) =>
             it.id === item.id
               ? { ...it, text: rawNextText, updatedAt: Date.now() }
               : it
-          ),
-        }));
+          )
+        );
       },
-      [commitBoard, requestItemFocus]
+      [commitSplitItems, requestItemFocus]
     );
 
     const handleDeleteItem = useCallback(
-      (index: number, focusPrevious = false) => {
+      (
+        splitId: string,
+        paneItems: readonly TodoOutlineItem[],
+        paneVisibleIndices: readonly number[],
+        index: number,
+        focusPrevious = false
+      ) => {
         if (readOnly) return;
-        const target = board.items[index];
+        const target = paneItems[index];
         if (!target) return;
 
-        if (board.items.length <= 1) {
+        if (paneItems.length <= 1) {
           const fresh = createTodoOutlineItem({ text: '' });
-          commitBoard((prev) => ({
-            ...prev,
-            items: [fresh],
-          }));
+          commitSplitItems(splitId, () => [fresh]);
           if (focusPrevious) {
             requestItemFocus(fresh.id, 'main', 0);
           }
           return;
         }
 
-        const visPos = visibleIndices.indexOf(index);
+        const visPos = paneVisibleIndices.indexOf(index);
         const prevVisibleIdx =
-          visPos > 0 ? visibleIndices[visPos - 1] : index > 0 ? index - 1 : 1;
-        const nextFocusId = board.items[prevVisibleIdx]?.id || null;
+          visPos > 0 ? paneVisibleIndices[visPos - 1] : index > 0 ? index - 1 : 1;
+        const nextFocusId = paneItems[prevVisibleIdx]?.id || null;
 
-        commitBoard((prev) => ({
-          ...prev,
-          items: prev.items.filter((_, idx) => idx !== index),
-        }));
+        commitSplitItems(splitId, (prevItems) =>
+          prevItems.filter((_, idx) => idx !== index)
+        );
 
         if (focusPrevious && nextFocusId) {
           requestItemFocus(nextFocusId, 'main', 'end');
         }
       },
-      [board.items, commitBoard, readOnly, requestItemFocus, visibleIndices]
+      [commitSplitItems, readOnly, requestItemFocus]
     );
 
     const handleDeleteKanbanCard = useCallback(
       (card: KanbanCardProjection) => {
         if (readOnly) return;
-        const { start, end } = getSubtreeRange(board.items, card.itemIndex);
+        const { start, end } = getSubtreeRange(activeKanbanPane.items, card.itemIndex);
         if (editingCardId === card.item.id) {
           setEditingCardId(null);
         }
-        commitBoard((prev) => {
-          const remaining = prev.items.filter((_, idx) => idx < start || idx > end);
-          return {
-            ...prev,
-            items: remaining.length > 0 ? remaining : [createTodoOutlineItem({ text: '' })],
-          };
+        commitSplitItems(resolvedActiveSplitId, (prevItems) => {
+          const remaining = prevItems.filter((_, idx) => idx < start || idx > end);
+          return remaining.length > 0 ? remaining : [createTodoOutlineItem({ text: '' })];
         });
       },
-      [board.items, commitBoard, editingCardId, readOnly]
+      [activeKanbanPane.items, commitSplitItems, editingCardId, readOnly, resolvedActiveSplitId]
     );
 
     const handleCreateKanbanCardInColumn = useCallback(
@@ -1044,59 +1309,73 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
           images: initialImages || [],
         });
 
-        commitBoard((prev) => ({
-          ...prev,
-          items: isBlankPlaceholderBoard(prev.items)
-            ? [created]
-            : [...prev.items, created],
-        }));
+        commitSplitItems(resolvedActiveSplitId, (prevItems) =>
+          isBlankPlaceholderBoard(prevItems) ? [created] : [...prevItems, created]
+        );
 
         if (rawTitle === undefined) {
           setColumnDrafts((prev) => ({ ...prev, [columnStatus]: '' }));
         }
       },
-      [columnDrafts, commitBoard, parsed.parseError, readOnly, tr]
+      [columnDrafts, commitSplitItems, parsed.parseError, readOnly, resolvedActiveSplitId, tr]
     );
 
-    const handleAppendBottomTask = useCallback(() => {
-      if (readOnly || parsed.parseError) return;
-      if (hasActiveOutlineFilter) {
-        clearAllFilters();
-      }
-      const last = board.items[board.items.length - 1];
-      if (
-        last &&
-        last.kind === 'task' &&
-        last.text === '' &&
-        !last.note &&
-        last.images.length === 0
-      ) {
-        requestItemFocus(last.id, 'main', 0);
-        return;
-      }
-      const created = createTodoOutlineItem({
-        kind: 'task',
-        text: '',
-        depth: 0,
-      });
-      commitBoard((prev) => ({
-        ...prev,
-        items: [...prev.items, created],
-      }));
-      requestItemFocus(created.id, 'main', 0);
-    }, [
-      board.items,
-      clearAllFilters,
-      commitBoard,
-      hasActiveOutlineFilter,
-      parsed.parseError,
-      readOnly,
-      requestItemFocus,
-    ]);
+    const handleAppendBottomTask = useCallback(
+      (targetSplitId?: string) => {
+        if (readOnly || parsed.parseError) return;
+        const splitId = targetSplitId || resolvedActiveSplitId;
+        setActiveSplitId(splitId);
+
+        // Keep 'todo' (未完成) filter intact! Only clear filters that would hide a brand-new blank task.
+        if (statusFilter === 'done' || statusFilter === 'doing') {
+          setStatusFilter('todo');
+        }
+        if (hasNarrowingSearchFilter) {
+          clearNarrowingFilters();
+        }
+
+        const pane =
+          splitPanes.find((p) => p.id === splitId) || splitPanes[0];
+        const last = pane.items[pane.items.length - 1];
+        if (
+          last &&
+          last.kind === 'task' &&
+          last.text === '' &&
+          !last.done &&
+          last.status !== 'doing' &&
+          !last.note &&
+          last.images.length === 0
+        ) {
+          requestItemFocus(last.id, 'main', 0);
+          return;
+        }
+        const created = createTodoOutlineItem({
+          kind: 'task',
+          text: '',
+          depth: 0,
+        });
+        commitSplitItems(splitId, (prevItems) => [...prevItems, created]);
+        requestItemFocus(created.id, 'main', 0);
+      },
+      [
+        clearNarrowingFilters,
+        commitSplitItems,
+        hasNarrowingSearchFilter,
+        parsed.parseError,
+        readOnly,
+        requestItemFocus,
+        resolvedActiveSplitId,
+        splitPanes,
+        statusFilter,
+      ]
+    );
 
     const handleRowKeyDown = useCallback(
       (
         e: React.KeyboardEvent<HTMLTextAreaElement>,
+        splitId: string,
+        paneItems: readonly TodoOutlineItem[],
+        paneVisibleIndices: readonly number[],
         item: TodoOutlineItem,
         index: number
       ) => {
@@ -1118,10 +1397,9 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
           if (item.kind === 'task') {
             e.preventDefault();
             const nextStatus: TodoTaskStatus = item.done ? 'todo' : 'done';
-            commitBoard((prev) => ({
-              ...prev,
-              items: setOutlineItemStatus(prev.items, index, nextStatus),
-            }));
+            commitSplitItems(splitId, (prevItems) =>
+              setOutlineItemStatus(prevItems, index, nextStatus)
+            );
             requestItemFocus(item.id, 'main', selStart);
           }
           return;
@@ -1146,17 +1424,17 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
               text: afterText,
               depth: 0,
             });
-            commitBoard((prev) => {
-              const next = [...prev.items];
+            commitSplitItems(splitId, (prevItems) => {
+              const next = [...prevItems];
               next[index] = { ...item, text: beforeText, updatedAt: Date.now() };
               next.splice(index + 1, 0, newTask);
-              return { ...prev, items: next };
+              return next;
             });
             requestItemFocus(newTask.id, 'main', 0);
             return;
           }
 
-          const { end: subtreeEnd } = getSubtreeRange(board.items, index);
+          const { end: subtreeEnd } = getSubtreeRange(paneItems, index);
           const hasChildren = subtreeEnd > index;
           const atLineEnd = selStart === item.text.length && selEnd === item.text.length;
 
@@ -1179,11 +1457,11 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
             depth: nextDepth,
           });
 
-          commitBoard((prev) => {
-            const next = [...prev.items];
+          commitSplitItems(splitId, (prevItems) => {
+            const next = [...prevItems];
             next[index] = { ...item, text: beforeText, updatedAt: Date.now() };
             next.splice(insertAt, 0, newTask);
-            return { ...prev, items: next };
+            return next;
           });
           requestItemFocus(newTask.id, 'main', 0);
           return;
@@ -1193,12 +1471,11 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
         if (e.key === 'Tab' && !isMod && !e.altKey) {
           e.preventDefault();
           if (item.kind !== 'task') return;
-          commitBoard((prev) => ({
-            ...prev,
-            items: e.shiftKey
-              ? outdentItemSubtree(prev.items, index)
-              : indentItemSubtree(prev.items, index),
-          }));
+          commitSplitItems(splitId, (prevItems) =>
+            e.shiftKey
+              ? outdentItemSubtree(prevItems, index)
+              : indentItemSubtree(prevItems, index)
+          );
           requestItemFocus(item.id, 'main', selStart);
           return;
         }
@@ -1212,15 +1489,14 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
         ) {
           e.preventDefault();
           const dir = e.key === 'ArrowUp' ? 'up' : 'down';
-          commitBoard((prev) => ({
-            ...prev,
-            items: moveItemSubtree(prev.items, index, dir),
-          }));
+          commitSplitItems(splitId, (prevItems) =>
+            moveItemSubtree(prevItems, index, dir)
+          );
           requestItemFocus(item.id, 'main', selStart);
           return;
         }
 
-        // ArrowUp / ArrowDown -> navigate across currently visible rows when on boundary line
+        // ArrowUp / ArrowDown -> navigate across currently visible rows in this split
         if (
           (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
           !e.altKey &&
@@ -1236,14 +1512,16 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
             (e.key === 'ArrowUp' ? atStart : atEnd);
           if (!shouldJumpRow) return;
 
-          const visPos = visibleIndices.indexOf(index);
+          const visPos = paneVisibleIndices.indexOf(index);
           if (visPos === -1) return;
           const targetVisIdx =
-            e.key === 'ArrowUp' ? visibleIndices[visPos - 1] : visibleIndices[visPos + 1];
-          if (targetVisIdx !== undefined && board.items[targetVisIdx]) {
+            e.key === 'ArrowUp'
+              ? paneVisibleIndices[visPos - 1]
+              : paneVisibleIndices[visPos + 1];
+          if (targetVisIdx !== undefined && paneItems[targetVisIdx]) {
             e.preventDefault();
             requestItemFocus(
-              board.items[targetVisIdx].id,
+              paneItems[targetVisIdx].id,
               'main',
               e.key === 'ArrowUp' ? 'end' : 'start'
             );
@@ -1251,18 +1529,29 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
           return;
         }
 
-        // Backspace at column 0
+        // Backspace at column 0:
+        //  1) If indented subtask (`depth > 0`), outdent by 1 level FIRST instead of deleting/merging!
+        //  2) If empty section header, convert back to top-level task.
+        //  3) Otherwise delete empty row or merge with previous visible task.
         if (e.key === 'Backspace' && !isMod && !e.altKey && selStart === 0 && selEnd === 0) {
+          if (item.kind === 'task' && item.depth > 0) {
+            e.preventDefault();
+            commitSplitItems(splitId, (prevItems) =>
+              outdentItemSubtree(prevItems, index)
+            );
+            requestItemFocus(item.id, 'main', 0);
+            return;
+          }
+
           if (item.kind === 'section' && item.text.length === 0) {
             e.preventDefault();
-            commitBoard((prev) => ({
-              ...prev,
-              items: prev.items.map((it) =>
+            commitSplitItems(splitId, (prevItems) =>
+              prevItems.map((it) =>
                 it.id === item.id
                   ? { ...it, kind: 'task', depth: 0, updatedAt: Date.now() }
                   : it
-              ),
-            }));
+              )
+            );
             requestItemFocus(item.id, 'main', 0);
             return;
           }
@@ -1271,16 +1560,16 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
           const hasImages = item.images.length > 0;
 
           if (item.text.length === 0 && !hasNote && !hasImages) {
-            if (board.items.length > 1) {
+            if (paneItems.length > 1) {
               e.preventDefault();
-              handleDeleteItem(index, true);
+              handleDeleteItem(splitId, paneItems, paneVisibleIndices, index, true);
             }
             return;
           }
 
-          const visPos = visibleIndices.indexOf(index);
-          const prevIdx = visPos > 0 ? visibleIndices[visPos - 1] : index - 1;
-          const prevItem = prevIdx >= 0 ? board.items[prevIdx] : undefined;
+          const visPos = paneVisibleIndices.indexOf(index);
+          const prevIdx = visPos > 0 ? paneVisibleIndices[visPos - 1] : index - 1;
+          const prevItem = prevIdx >= 0 ? paneItems[prevIdx] : undefined;
           if (item.kind === 'task' && prevItem && prevItem.kind === 'task') {
             e.preventDefault();
             const joinOffset = prevItem.text.length;
@@ -1291,9 +1580,8 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                 .join('\n') || undefined;
             const mergedImages = [...prevItem.images, ...item.images];
 
-            commitBoard((prev) => ({
-              ...prev,
-              items: prev.items
+            commitSplitItems(splitId, (prevItems) =>
+              prevItems
                 .map((it, idx) =>
                   idx === prevIdx
                     ? {
@@ -1305,24 +1593,19 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                       }
                     : it
                 )
-                .filter((_, idx) => idx !== index),
-            }));
+                .filter((_, idx) => idx !== index)
+            );
             requestItemFocus(prevItem.id, 'main', joinOffset);
           }
         }
       },
-      [
-        board.items,
-        commitBoard,
-        handleDeleteItem,
-        requestItemFocus,
-        visibleIndices,
-      ]
+      [commitSplitItems, handleDeleteItem, requestItemFocus]
     );
 
     const handleRowPaste = useCallback(
       (
         e: React.ClipboardEvent<HTMLTextAreaElement>,
+        splitId: string,
         item: TodoOutlineItem,
         index: number
       ) => {
@@ -1352,14 +1635,14 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
           !item.note?.trim() &&
           item.images.length === 0;
 
-        commitBoard((prev) => {
-          const next = [...prev.items];
+        commitSplitItems(splitId, (prevItems) => {
+          const next = [...prevItems];
           if (isCurrentEmpty) {
             next.splice(index, 1, ...parsedItems);
           } else {
             next.splice(index + 1, 0, ...parsedItems);
           }
-          return { ...prev, items: next };
+          return next;
         });
 
         const lastInserted = parsedItems[parsedItems.length - 1];
@@ -1371,7 +1654,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
           )
         );
       },
-      [attachImagesToItem, commitBoard, onNotify, readOnly, requestItemFocus, tr]
+      [attachImagesToItem, commitSplitItems, onNotify, readOnly, requestItemFocus, tr]
     );
 
     const renderInlineRichSegments = (item: TodoOutlineItem) => {
@@ -1526,10 +1809,10 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                 if (
                   activeViewMode === 'outline' &&
                   (e.key === 'Enter' || e.key === 'ArrowDown') &&
-                  visibleIndices.length > 0
+                  primaryPaneVisibleIndices.length > 0
                 ) {
                   e.preventDefault();
-                  const firstVisible = board.items[visibleIndices[0]];
+                  const firstVisible = board.items[primaryPaneVisibleIndices[0]];
                   if (firstVisible) {
                     requestItemFocus(firstVisible.id, 'main', 'end');
                   }
@@ -1675,17 +1958,17 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
               )}
 
               {/* Expand All / Collapse All (Outline mode only) */}
-              {activeViewMode === 'outline' && collapsedState.collapsibleCount > 0 && (
+              {activeViewMode === 'outline' && aggregateCollapsibleInfo.collapsibleCount > 0 && (
                 <button
                   type="button"
                   onClick={handleToggleAllCollapse}
                   aria-label={
-                    collapsedState.anyCollapsed
+                    aggregateCollapsibleInfo.anyCollapsed
                       ? tr('全部展开', 'Expand all')
                       : tr('全部折叠', 'Collapse all')
                   }
                   title={
-                    collapsedState.anyCollapsed
+                    aggregateCollapsibleInfo.anyCollapsed
                       ? tr('全部展开', 'Expand all')
                       : tr('全部折叠', 'Collapse all')
                   }
@@ -1818,21 +2101,37 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
             })}
 
             <div className="ml-auto flex items-center gap-1.5 shrink-0">
-              {hasAnyFilter && (
+              {hasNarrowingSearchFilter && (
                 <button
                   type="button"
-                  onClick={clearAllFilters}
+                  onClick={clearNarrowingFilters}
                   className="px-1.5 py-0.5 rounded text-[11px] text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
                   {tr('清除筛选', 'Clear filters')}
                 </button>
               )}
+
+              {!readOnly && !parsed.parseError && (
+                <button
+                  type="button"
+                  onClick={handleCreateNewSplit}
+                  title={tr(
+                    '在当前待办中新建一个独立分栏（Split），可并排编辑或单独复制',
+                    'Add a new side-by-side Split pane to edit and copy independently'
+                  )}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-hairline bg-surface text-ink-secondary hover:text-ink hover:border-accent/50 text-[11px] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <SplitColumnsSvg className="w-3 h-3 shrink-0" />
+                  <span>{tr('新建分栏', 'New Split')}</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => void handleCopyFilteredMarkdown()}
                 title={tr(
-                  '将当前筛选结果一键复制为 Markdown，可直接发给 AI',
-                  'Copy currently filtered tasks as Markdown for AI'
+                  '将当前筛选结果一键复制为 Markdown',
+                  'Copy currently filtered tasks as Markdown'
                 )}
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   copiedFilteredMd
@@ -1843,16 +2142,12 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                 {copiedFilteredMd ? (
                   <>
                     <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
-                    <span>{tr('已复制 MD', 'Copied MD')}</span>
+                    <span>{tr('已复制', 'Copied')}</span>
                   </>
                 ) : (
                   <>
                     <Copy className="w-3 h-3 shrink-0" aria-hidden="true" />
-                    <span>
-                      {hasAnyFilter
-                        ? tr('复制筛选给 AI', 'Copy Filtered MD')
-                        : tr('复制 MD 给 AI', 'Copy MD for AI')}
-                    </span>
+                    <span>{tr('复制', 'Copy')}</span>
                   </>
                 )}
               </button>
@@ -1866,8 +2161,40 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
       if (parsed.parseError) return null;
 
       return (
-        <div className="mt-5 grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
-          {KANBAN_COLUMNS.map((col) => {
+        <div className="mt-5 space-y-3">
+          {isMultiSplit && (
+            <div
+              role="tablist"
+              aria-label={tr('切换看板分栏', 'Select Split for Board View')}
+              className="flex flex-wrap items-center gap-1.5 text-xs"
+            >
+              {splitPaneViews.map((view) => {
+                const isSelected = view.pane.id === resolvedActiveSplitId;
+                return (
+                  <button
+                    key={view.pane.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    onClick={() => setActiveSplitId(view.pane.id)}
+                    className={`px-2.5 py-1 rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      isSelected
+                        ? 'border-accent/50 bg-accent-soft/60 text-ink font-medium'
+                        : 'border-hairline bg-canvas text-ink-muted hover:text-ink hover:bg-subtle'
+                    }`}
+                  >
+                    <span>{view.pane.title}</span>
+                    <span className="ml-1.5 font-mono tabular-nums text-[11px] text-ink-muted">
+                      {view.paneStats.remaining}/{view.paneStats.total}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
+            {KANBAN_COLUMNS.map((col) => {
             const colCards = kanbanCards.filter((c) => c.status === col.id);
             const isColDragTarget = kanbanDragOverColumn === col.id;
 
@@ -2073,14 +2400,13 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                               e.stopPropagation();
                               const nextSt: TodoTaskStatus =
                                 card.status === 'done' ? 'todo' : 'done';
-                              commitBoard((prev) => ({
-                                ...prev,
-                                items: setOutlineItemStatus(
-                                  prev.items,
+                              commitSplitItems(resolvedActiveSplitId, (prevItems) =>
+                                setOutlineItemStatus(
+                                  prevItems,
                                   card.itemIndex,
                                   nextSt
-                                ),
-                              }));
+                                )
+                              );
                             }}
                             className={`mt-0.5 w-4 h-4 rounded-[5px] border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
                               card.status === 'done'
@@ -2108,14 +2434,15 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    commitBoard((prev) => ({
-                                      ...prev,
-                                      items: setOutlineItemStatus(
-                                        prev.items,
-                                        card.itemIndex,
-                                        'doing'
-                                      ),
-                                    }));
+                                    commitSplitItems(
+                                      resolvedActiveSplitId,
+                                      (prevItems) =>
+                                        setOutlineItemStatus(
+                                          prevItems,
+                                          card.itemIndex,
+                                          'doing'
+                                        )
+                                    );
                                   }}
                                   title={tr('移至进行中', 'Move to In Progress')}
                                   aria-label={tr('移至进行中', 'Move to In Progress')}
@@ -2184,14 +2511,15 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   if (readOnly) return;
-                                  commitBoard((prev) => ({
-                                    ...prev,
-                                    items: setOutlineItemStatus(
-                                      prev.items,
-                                      sub.itemIndex,
-                                      sub.item.done ? 'todo' : 'done'
-                                    ),
-                                  }));
+                                  commitSplitItems(
+                                    resolvedActiveSplitId,
+                                    (prevItems) =>
+                                      setOutlineItemStatus(
+                                        prevItems,
+                                        sub.itemIndex,
+                                        sub.item.done ? 'todo' : 'done'
+                                      )
+                                  );
                                 }}
                                 className="flex items-center gap-1.5 text-xs text-ink-secondary hover:text-ink"
                               >
@@ -2310,6 +2638,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
               </section>
             );
           })}
+          </div>
         </div>
       );
     };
@@ -2352,9 +2681,8 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                 onChange={(e) => {
                   const nextTitle = e.target.value.replace(/\r?\n/g, ' ');
                   autoResizeTextarea(e.currentTarget, 28);
-                  commitBoard((prev) => ({
-                    ...prev,
-                    items: prev.items.map((it) =>
+                  commitSplitItems(resolvedActiveSplitId, (prevItems) =>
+                    prevItems.map((it) =>
                       it.id === card.item.id
                         ? {
                             ...it,
@@ -2362,8 +2690,8 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                             updatedAt: Date.now(),
                           }
                         : it
-                    ),
-                  }));
+                    )
+                  );
                 }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
@@ -2396,14 +2724,13 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                         type="button"
                         disabled={readOnly}
                         onClick={() =>
-                          commitBoard((prev) => ({
-                            ...prev,
-                            items: setOutlineItemStatus(
-                              prev.items,
+                          commitSplitItems(resolvedActiveSplitId, (prevItems) =>
+                            setOutlineItemStatus(
+                              prevItems,
                               card.itemIndex,
                               st.id
-                            ),
-                          }))
+                            )
+                          )
                         }
                         className={`flex-1 py-1 rounded-md font-medium transition-colors cursor-pointer whitespace-nowrap ${
                           active
@@ -2439,9 +2766,8 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                         type="button"
                         disabled={readOnly}
                         onClick={() =>
-                          commitBoard((prev) => ({
-                            ...prev,
-                            items: prev.items.map((it) =>
+                          commitSplitItems(resolvedActiveSplitId, (prevItems) =>
+                            prevItems.map((it) =>
                               it.id === card.item.id
                                 ? {
                                     ...it,
@@ -2453,8 +2779,8 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                     updatedAt: Date.now(),
                                   }
                                 : it
-                            ),
-                          }))
+                            )
+                          )
                         }
                         className={`flex-1 py-1 rounded-md font-medium transition-colors cursor-pointer whitespace-nowrap ${
                           active
@@ -2488,9 +2814,8 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                       type="button"
                       disabled={readOnly}
                       onClick={() =>
-                        commitBoard((prev) => ({
-                          ...prev,
-                          items: prev.items.map((it) =>
+                        commitSplitItems(resolvedActiveSplitId, (prevItems) =>
+                          prevItems.map((it) =>
                             it.id === card.item.id
                               ? {
                                   ...it,
@@ -2501,8 +2826,8 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                   updatedAt: Date.now(),
                                 }
                               : it
-                          ),
-                        }))
+                          )
+                        )
                       }
                       className={`px-2.5 py-1 rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
                         active
@@ -2526,9 +2851,8 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                   }
                   onChange={(e) => {
                     const nextVal = e.target.value || null;
-                    commitBoard((prev) => ({
-                      ...prev,
-                      items: prev.items.map((it) =>
+                    commitSplitItems(resolvedActiveSplitId, (prevItems) =>
+                      prevItems.map((it) =>
                         it.id === card.item.id
                           ? {
                               ...it,
@@ -2536,8 +2860,8 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                               updatedAt: Date.now(),
                             }
                           : it
-                      ),
-                    }));
+                      )
+                    );
                   }}
                   className="h-7 px-2 rounded-md border border-hairline bg-subtle/50 text-xs text-ink tabular-nums outline-none focus:border-accent"
                 />
@@ -2546,9 +2870,8 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                   <button
                     type="button"
                     onClick={() =>
-                      commitBoard((prev) => ({
-                        ...prev,
-                        items: prev.items.map((it) =>
+                      commitSplitItems(resolvedActiveSplitId, (prevItems) =>
+                        prevItems.map((it) =>
                           it.id === card.item.id
                             ? {
                                 ...it,
@@ -2556,8 +2879,8 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                 updatedAt: Date.now(),
                               }
                             : it
-                        ),
-                      }))
+                        )
+                      )
                     }
                     className="px-2 py-1 rounded-md text-ink-muted hover:text-ink hover:bg-subtle cursor-pointer"
                   >
@@ -2582,9 +2905,8 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                         type="button"
                         aria-label={tr(`移除标签 ${tag}`, `Remove tag ${tag}`)}
                         onClick={() =>
-                          commitBoard((prev) => ({
-                            ...prev,
-                            items: prev.items.map((it) =>
+                          commitSplitItems(resolvedActiveSplitId, (prevItems) =>
+                            prevItems.map((it) =>
                               it.id === card.item.id
                                 ? {
                                     ...it,
@@ -2592,8 +2914,8 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                     updatedAt: Date.now(),
                                   }
                                 : it
-                            ),
-                          }))
+                            )
+                          )
                         }
                         className="hover:opacity-75 cursor-pointer"
                       >
@@ -2628,9 +2950,8 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                         e.preventDefault();
                         const toAdd = modalTagDraft.trim();
                         setModalTagDraft('');
-                        commitBoard((prev) => ({
-                          ...prev,
-                          items: prev.items.map((it) =>
+                        commitSplitItems(resolvedActiveSplitId, (prevItems) =>
+                          prevItems.map((it) =>
                             it.id === card.item.id
                               ? {
                                   ...it,
@@ -2638,8 +2959,8 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                   updatedAt: Date.now(),
                                 }
                               : it
-                          ),
-                        }));
+                          )
+                        );
                       }
                     }}
                     className="h-6 w-28 px-2 rounded-md border border-hairline bg-subtle/40 text-xs text-ink placeholder:text-ink-muted/60 outline-none focus:border-accent"
@@ -2661,9 +2982,8 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                 )}
                 onChange={(e) => {
                   const nextNote = e.target.value;
-                  commitBoard((prev) => ({
-                    ...prev,
-                    items: prev.items.map((it) =>
+                  commitSplitItems(resolvedActiveSplitId, (prevItems) =>
+                    prevItems.map((it) =>
                       it.id === card.item.id
                         ? {
                             ...it,
@@ -2671,8 +2991,8 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                             updatedAt: Date.now(),
                           }
                         : it
-                    ),
-                  }));
+                    )
+                  );
                 }}
                 className="w-full rounded-lg border border-hairline bg-subtle/35 p-2.5 text-xs text-ink leading-relaxed resize-y outline-none focus:border-accent"
               />
@@ -2698,14 +3018,13 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                       aria-checked={sub.item.done}
                       disabled={readOnly}
                       onClick={() =>
-                        commitBoard((prev) => ({
-                          ...prev,
-                          items: setOutlineItemStatus(
-                            prev.items,
+                        commitSplitItems(resolvedActiveSplitId, (prevItems) =>
+                          setOutlineItemStatus(
+                            prevItems,
                             sub.itemIndex,
                             sub.item.done ? 'todo' : 'done'
-                          ),
-                        }))
+                          )
+                        )
                       }
                       className={`w-4 h-4 rounded-[4px] border flex items-center justify-center shrink-0 cursor-pointer ${
                         sub.item.done
@@ -2721,14 +3040,13 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                       value={sub.item.text}
                       onChange={(e) => {
                         const val = e.target.value;
-                        commitBoard((prev) => ({
-                          ...prev,
-                          items: prev.items.map((it) =>
+                        commitSplitItems(resolvedActiveSplitId, (prevItems) =>
+                          prevItems.map((it) =>
                             it.id === sub.item.id
                               ? { ...it, text: val, updatedAt: Date.now() }
                               : it
-                          ),
-                        }));
+                          )
+                        );
                       }}
                       className={`flex-1 min-w-0 bg-transparent outline-none py-0.5 ${
                         sub.item.done ? 'line-through text-ink-muted' : 'text-ink'
@@ -2739,10 +3057,9 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                         type="button"
                         aria-label={tr('删除子任务', 'Delete subtask')}
                         onClick={() =>
-                          commitBoard((prev) => ({
-                            ...prev,
-                            items: prev.items.filter((it) => it.id !== sub.item.id),
-                          }))
+                          commitSplitItems(resolvedActiveSplitId, (prevItems) =>
+                            prevItems.filter((it) => it.id !== sub.item.id)
+                          )
                         }
                         className="opacity-0 group-hover/sub:opacity-100 text-ink-muted hover:text-red-500 cursor-pointer"
                       >
@@ -2784,14 +3101,14 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                             text: subText,
                             depth: 1,
                           });
-                          commitBoard((prev) => {
+                          commitSplitItems(resolvedActiveSplitId, (prevItems) => {
                             const { end } = getSubtreeRange(
-                              prev.items,
+                              prevItems,
                               card.itemIndex
                             );
-                            const next = [...prev.items];
+                            const next = [...prevItems];
                             next.splice(end + 1, 0, newSub);
-                            return { ...prev, items: next };
+                            return next;
                           });
                         }
                       }}
@@ -2846,9 +3163,8 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                           type="button"
                           aria-label={tr('移除图片', 'Remove image')}
                           onClick={() =>
-                            commitBoard((prev) => ({
-                              ...prev,
-                              items: prev.items.map((it) =>
+                            commitSplitItems(resolvedActiveSplitId, (prevItems) =>
+                              prevItems.map((it) =>
                                 it.id === card.item.id
                                   ? {
                                       ...it,
@@ -2856,8 +3172,8 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                       updatedAt: Date.now(),
                                     }
                                   : it
-                              ),
-                            }))
+                              )
+                            )
                           }
                           className="absolute top-1 right-1 w-4 h-4 rounded-full bg-black/65 text-white flex items-center justify-center opacity-0 group-hover/mimg:opacity-100 cursor-pointer"
                         >
@@ -2899,11 +3215,12 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
           onClick={(e) => {
             if (
               activeViewMode === 'outline' &&
+              !isMultiSplit &&
               e.target === e.currentTarget &&
               !readOnly &&
               !parsed.parseError
             ) {
-              handleAppendBottomTask();
+              handleAppendBottomTask(PRIMARY_TODO_SPLIT_ID);
             }
           }}
         >
@@ -2911,7 +3228,9 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
             className={
               activeViewMode === 'board'
                 ? 'max-w-6xl w-full mx-auto px-6 pt-7 pb-16'
-                : 'max-w-3xl w-full mx-auto px-6 sm:px-10 pt-8 pb-24'
+                : isMultiSplit
+                  ? 'max-w-7xl w-full mx-auto px-6 pt-7 pb-20'
+                  : 'max-w-3xl w-full mx-auto px-6 sm:px-10 pt-8 pb-24'
             }
           >
             {renderSharedHeaderAndFilters()}
@@ -2919,581 +3238,939 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
             {/* Mode 2: Three-Column Kanban Board */}
             {activeViewMode === 'board' && renderKanbanBoardView()}
 
-            {/* Mode 1: Minimalist Paper Outline Stream */}
+            {/* Mode 1: Minimalist Paper Outline Stream (Single Pane or Multi-Split Side-by-Side) */}
             {activeViewMode === 'outline' && !parsed.parseError && (
-              <div role="list" className="mt-3 space-y-0.5">
-                {visibleIndices.map((index) => {
-                  const item = board.items[index];
-                  if (!item) return null;
-
-                  const isSection = item.kind === 'section';
-                  const itemStatus = getItemTaskStatus(item);
-                  const isDoing = !isSection && itemStatus === 'doing';
-                  const isEditing = !readOnly && focusedId === item.id;
-                  const isNoteOpen =
-                    Boolean(item.note && item.note.length > 0) ||
-                    (!readOnly && noteFocusedId === item.id);
-
-                  const subtreeRange = getSubtreeRange(board.items, index);
-                  const hasChildren = subtreeRange.end > index;
-                  const childProgress = hasChildren
-                    ? getTaskChildProgress(board.items, index)
-                    : { total: 0, done: 0 };
-                  const hiddenCount =
-                    !hasActiveOutlineFilter
-                      ? collapsedState.hiddenCountByIndex.get(index) || 0
-                      : 0;
-
-                  const showDropBefore =
-                    dropIndicator?.targetIndex === index &&
-                    dropIndicator.position === 'before';
-                  const showDropAfter =
-                    dropIndicator?.targetIndex === index &&
-                    dropIndicator.position === 'after';
-
-                  const placeholderText = isSection
-                    ? tr('输入分组标题…', 'Section heading…')
-                    : index === 0 && board.items.length === 1
-                      ? tr(
-                          '直接输入待办…（Enter 换行 · Tab 缩进 · ## 分组 · #标签 · !高优 · @今天 · Ctrl+V 贴图）',
-                          'Type a task… (Enter new line · Tab indent · ## section · #tag · !high · @today · Ctrl+V image)'
-                        )
-                      : tr('输入待办内容…', 'Type a task…');
+              <div
+                className={
+                  isMultiSplit
+                    ? splitPaneViews.length >= 3
+                      ? 'mt-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-start'
+                      : 'mt-4 grid grid-cols-1 lg:grid-cols-2 gap-4 items-start'
+                    : 'mt-3'
+                }
+              >
+                {splitPaneViews.map((view) => {
+                  const {
+                    pane,
+                    paneStats,
+                    paneCollapsed,
+                    matchedSet,
+                    visibleIndices: paneVisibleIndices,
+                  } = view;
+                  const splitId = pane.id;
+                  const isActivePane = resolvedActiveSplitId === splitId;
+                  const isThisSplitCopied = copiedSplitId === splitId;
+                  const isConfirmingClose = confirmCloseSplitId === splitId;
+                  const isSplitBlank = isBlankPlaceholderBoard(pane.items);
 
                   return (
-                    <div
-                      key={item.id}
-                      role="listitem"
-                      data-outline-index={index}
-                      onDragOver={(e) => {
-                        if (readOnly) return;
-                        const hasFiles = Array.from(
-                          e.dataTransfer?.types || []
-                        ).includes('Files');
-                        if (hasFiles) {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          if (imageDropOverId !== item.id) {
-                            setImageDropOverId(item.id);
-                          }
+                    <section
+                      key={splitId}
+                      data-testid={`todo-split-pane-${splitId}`}
+                      aria-label={
+                        isMultiSplit
+                          ? `${tr('分栏', 'Split')}: ${pane.title}`
+                          : board.title || fallbackTitle
+                      }
+                      onFocusCapture={() => {
+                        if (resolvedActiveSplitId !== splitId) {
+                          setActiveSplitId(splitId);
                         }
                       }}
-                      onDragLeave={(e) => {
+                      onClick={(e) => {
+                        if (resolvedActiveSplitId !== splitId) {
+                          setActiveSplitId(splitId);
+                        }
                         if (
-                          !e.relatedTarget ||
-                          !e.currentTarget.contains(e.relatedTarget as Node)
+                          isMultiSplit &&
+                          e.target === e.currentTarget &&
+                          !readOnly
                         ) {
-                          if (imageDropOverId === item.id) {
-                            setImageDropOverId(null);
-                          }
+                          handleAppendBottomTask(splitId);
                         }
                       }}
-                      onDrop={(e) => {
-                        if (readOnly) return;
-                        setImageDropOverId(null);
-                        const droppedImages = Array.from(
-                          e.dataTransfer?.files || []
-                        ).filter((f) => f.type.startsWith('image/'));
-                        if (droppedImages.length > 0) {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          void attachImagesToItem(item.id, droppedImages);
-                        }
-                      }}
-                      className={`group relative rounded-md transition-colors ${
-                        DEPTH_PAD_CLASSES[item.depth] || 'pl-0'
-                      } ${
-                        isSection ? 'mt-4 first:mt-1' : ''
-                      } ${
-                        imageDropOverId === item.id
-                          ? 'ring-1 ring-accent bg-accent/5'
-                          : 'hover:bg-subtle/40'
-                      } ${draggingIndex === index ? 'opacity-45' : ''}`}
+                      className={
+                        isMultiSplit
+                          ? `rounded-xl border p-4 min-h-[320px] flex flex-col transition-colors ${
+                              isActivePane
+                                ? 'border-accent/45 bg-surface'
+                                : 'border-hairline bg-canvas/70 hover:border-hairline'
+                            }`
+                          : ''
+                      }
                     >
-                      {showDropBefore && (
-                        <div
-                          aria-hidden="true"
-                          className="pointer-events-none absolute left-0 right-0 top-0 h-0.5 bg-accent rounded-full z-10"
-                        />
-                      )}
-                      {showDropAfter && (
-                        <div
-                          aria-hidden="true"
-                          className="pointer-events-none absolute left-0 right-0 bottom-0 h-0.5 bg-accent rounded-full z-10"
-                        />
-                      )}
-
-                      {item.depth > 0 &&
-                        Array.from({ length: item.depth }).map((_, lvl) => (
-                          <span
-                            key={`${item.id}-guide-${lvl}`}
-                            aria-hidden="true"
-                            className={`pointer-events-none absolute top-0 bottom-0 w-px bg-hairline/60 ${
-                              GUIDE_LEFT_CLASSES[lvl] || 'left-6'
-                            }`}
-                          />
-                        ))}
-
-                      {/* Primary Row */}
-                      <div className="flex items-start gap-1 min-h-[30px] py-0.5 pr-1">
-                        {!readOnly ? (
-                          <span
-                            role="button"
-                            tabIndex={-1}
-                            aria-label={tr('拖拽排序', 'Drag to reorder')}
-                            title={tr('按住上下拖拽排序', 'Drag to reorder')}
-                            onPointerDown={(e) => startOutlineRowPointerDrag(e, index)}
-                            className="mt-1 w-4 h-5 flex items-center justify-center text-ink-muted opacity-0 group-hover:opacity-60 hover:!opacity-100 cursor-grab active:cursor-grabbing shrink-0 select-none"
-                          >
-                            <SixDotGripSvg />
-                          </span>
-                        ) : (
-                          <span className="w-4 shrink-0" aria-hidden="true" />
-                        )}
-
-                        {hasChildren && !hasActiveOutlineFilter ? (
-                          <button
-                            type="button"
-                            aria-label={
-                              item.collapsed
-                                ? tr('展开子项', 'Expand children')
-                                : tr('折叠子项', 'Collapse children')
-                            }
-                            aria-expanded={!item.collapsed}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              commitBoard((prev) => ({
-                                ...prev,
-                                items: prev.items.map((it) =>
-                                  it.id === item.id
-                                    ? {
-                                        ...it,
-                                        collapsed: it.collapsed ? undefined : true,
-                                      }
-                                    : it
-                                ),
-                              }));
-                            }}
-                            className="mt-1 w-4 h-5 rounded flex items-center justify-center text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer shrink-0"
-                          >
-                            {item.collapsed ? (
-                              <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-                            ) : (
-                              <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
-                            )}
-                          </button>
-                        ) : (
-                          <span className="w-4 shrink-0" aria-hidden="true" />
-                        )}
-
-                        {!isSection && (
-                          <button
-                            type="button"
-                            role="checkbox"
-                            aria-checked={item.done}
-                            disabled={readOnly}
-                            aria-label={
-                              item.done
-                                ? tr(
-                                    `标记「${item.text || '待办'}」为未完成`,
-                                    `Mark "${item.text || 'task'}" incomplete`
-                                  )
-                                : tr(
-                                    `完成「${item.text || '待办'}」`,
-                                    `Complete "${item.text || 'task'}"`
-                                  )
-                            }
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              const nextSt: TodoTaskStatus = item.done ? 'todo' : 'done';
-                              commitBoard((prev) => ({
-                                ...prev,
-                                items: setOutlineItemStatus(prev.items, index, nextSt),
-                              }));
-                            }}
-                            className={`mt-1.5 mr-1.5 w-4 h-4 rounded-[5px] border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
-                              item.done
-                                ? 'bg-accent border-accent text-accent-fg'
-                                : isDoing
-                                  ? 'border-accent bg-accent/12 text-accent'
-                                  : 'border-ink-muted/45 hover:border-accent bg-transparent text-transparent'
-                            }`}
-                          >
-                            {item.done ? (
-                              <Check className="w-3 h-3" aria-hidden="true" />
-                            ) : isDoing ? (
-                              <span className="w-1.5 h-1.5 rounded-full bg-accent" aria-hidden="true" />
-                            ) : (
-                              <Check className="w-3 h-3" aria-hidden="true" />
-                            )}
-                          </button>
-                        )}
-
-                        {/* Text Area (Auto-wrapping multiline textarea with zero scrollbars) */}
-                        <div className="min-w-0 flex-1 flex items-start gap-1.5 pt-0.5">
-                          {isEditing ? (
-                            <textarea
-                              ref={(el) => {
-                                if (el) {
-                                  mainInputRefs.current.set(item.id, el);
-                                  autoResizeTextarea(el, 24);
-                                } else {
-                                  mainInputRefs.current.delete(item.id);
-                                }
-                              }}
-                              rows={1}
-                              value={item.text}
-                              placeholder={placeholderText}
-                              aria-label={
-                                isSection
-                                  ? tr('分组标题', 'Section heading')
-                                  : tr('待办内容', 'Task text')
-                              }
-                              onCompositionStart={() => {
-                                composingRef.current = true;
-                              }}
-                              onCompositionEnd={(e) => {
-                                composingRef.current = false;
-                                const val = e.currentTarget.value;
-                                autoResizeTextarea(e.currentTarget, 24);
-                                if (item.kind === 'task' && /^#{1,2}\s/.test(val)) {
-                                  handleUpdateItemText(item, val);
-                                }
-                              }}
-                              onChange={(e) => {
-                                autoResizeTextarea(e.currentTarget, 24);
-                                handleUpdateItemText(item, e.target.value);
-                              }}
-                              onKeyDown={(e) => handleRowKeyDown(e, item, index)}
-                              onPaste={(e) => handleRowPaste(e, item, index)}
-                              onBlur={() => {
-                                setFocusedId((cur) => (cur === item.id ? null : cur));
-                              }}
-                              className={`w-full bg-transparent outline-none resize-none overflow-hidden break-words [overflow-wrap:anywhere] placeholder:text-ink-muted/45 ${
-                                isSection
-                                  ? 'text-sm font-semibold leading-6 tracking-tight text-ink'
-                                  : item.done
-                                    ? 'text-[14px] leading-6 text-ink-muted line-through'
-                                    : 'text-[14px] leading-6 text-ink'
-                              }`}
-                            />
-                          ) : (
-                            <div
-                              onClick={() => {
-                                if (!readOnly) {
-                                  requestItemFocus(item.id, 'main', 'end');
-                                }
-                              }}
-                              className={`min-w-0 flex-1 break-words [overflow-wrap:anywhere] whitespace-pre-wrap cursor-text ${
-                                isSection
-                                  ? 'text-sm font-semibold leading-6 tracking-tight text-ink'
-                                  : 'text-[14px] leading-6'
-                              }`}
-                            >
-                              {renderInlineRichSegments(item)}
-                            </div>
-                          )}
-
-                          {isDoing && (
-                            <span className="text-[11px] leading-4 font-medium text-accent whitespace-nowrap shrink-0 select-none">
-                              {tr('进行中', 'Doing')}
-                            </span>
-                          )}
-
-                          {childProgress.total > 0 && (
-                            <span className="text-[11px] text-ink-muted tabular-nums whitespace-nowrap shrink-0 select-none">
-                              {childProgress.done}/{childProgress.total}
-                            </span>
-                          )}
-
-                          {hiddenCount > 0 && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                commitBoard((prev) => ({
-                                  ...prev,
-                                  items: prev.items.map((it) =>
-                                    it.id === item.id
-                                      ? { ...it, collapsed: undefined }
-                                      : it
-                                  ),
-                                }));
-                              }}
-                              title={tr(
-                                `点击展开隐藏的 ${hiddenCount} 项`,
-                                `Expand ${hiddenCount} hidden item(s)`
+                      {/* Individual Split Header (shown when 2+ splits exist) */}
+                      {isMultiSplit && (
+                        <div className="pb-2.5 mb-2 border-b border-hairline/70 flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <input
+                              type="text"
+                              value={pane.title}
+                              disabled={readOnly}
+                              aria-label={tr(
+                                `分栏标题 ${pane.title}`,
+                                `Split title ${pane.title}`
                               )}
-                              className="px-1.5 py-0.5 rounded bg-subtle text-ink-muted hover:text-ink text-[10px] tabular-nums whitespace-nowrap shrink-0 cursor-pointer"
-                            >
-                              +{hiddenCount}
-                            </button>
-                          )}
-                        </div>
+                              placeholder={tr('分栏名称…', 'Split title…')}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                commitBoard((prev) =>
+                                  renameBoardSplitPane(prev, splitId, val)
+                                );
+                              }}
+                              onKeyDown={(e) => {
+                                if (
+                                  e.key === 'Enter' &&
+                                  !e.nativeEvent.isComposing &&
+                                  paneVisibleIndices.length > 0
+                                ) {
+                                  e.preventDefault();
+                                  const firstItem =
+                                    pane.items[paneVisibleIndices[0]];
+                                  if (firstItem) {
+                                    requestItemFocus(firstItem.id, 'main', 'end');
+                                  }
+                                }
+                              }}
+                              className="min-w-0 flex-1 text-sm font-semibold text-ink bg-transparent outline-none truncate focus:underline underline-offset-4 placeholder:text-ink-muted/50"
+                            />
+                            <span className="text-[11px] text-ink-muted font-mono tabular-nums whitespace-nowrap shrink-0">
+                              {tr(
+                                `未完成 ${paneStats.remaining}/${paneStats.total}`,
+                                `${paneStats.remaining}/${paneStats.total}`
+                              )}
+                            </span>
+                          </div>
 
-                        {/* Right Hover Micro-Actions (1-click Doing, Note, Image, Delete) */}
-                        {!readOnly && (
-                          <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-0.5 shrink-0">
-                            {!isSection && !item.done && (
-                              <button
-                                type="button"
-                                tabIndex={-1}
-                                onMouseDown={(e) => e.preventDefault()}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  commitBoard((prev) => ({
-                                    ...prev,
-                                    items: setOutlineItemStatus(
-                                      prev.items,
-                                      index,
-                                      isDoing ? 'todo' : 'doing'
-                                    ),
-                                  }));
-                                }}
-                                aria-label={
-                                  isDoing
-                                    ? tr('取消进行中', 'Unset In Progress')
-                                    : tr('标记为进行中', 'Mark In Progress')
-                                }
-                                title={
-                                  isDoing
-                                    ? tr('取消进行中状态', 'Move back to To Do')
-                                    : tr('标记为进行中', 'Mark as In Progress')
-                                }
-                                className={`w-6 h-6 rounded flex items-center justify-center cursor-pointer ${
-                                  isDoing
-                                    ? 'text-accent bg-accent-soft'
-                                    : 'text-ink-muted hover:text-ink hover:bg-subtle'
-                                }`}
-                              >
-                                <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-                              </button>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {isConfirmingClose ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleCloseSplit(splitId, 'merge');
+                                  }}
+                                  className="px-2 py-0.5 rounded-md bg-accent-soft text-accent text-[11px] font-medium hover:opacity-85 transition-opacity cursor-pointer whitespace-nowrap shrink-0"
+                                >
+                                  {tr('合并关闭', 'Merge & Close')}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleCloseSplit(splitId, 'discard');
+                                  }}
+                                  className="px-2 py-0.5 rounded-md bg-red-500/10 text-red-600 dark:text-red-400 text-[11px] font-medium hover:bg-red-500/18 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                >
+                                  {tr('删除分栏', 'Delete Split')}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setConfirmCloseSplitId(null);
+                                  }}
+                                  className="px-1.5 py-0.5 rounded-md text-[11px] text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                >
+                                  {tr('取消', 'Cancel')}
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleCopySingleSplitMarkdown(
+                                      pane,
+                                      matchedSet
+                                    );
+                                  }}
+                                  aria-label={tr(
+                                    `复制「${pane.title}」内容`,
+                                    `Copy "${pane.title}"`
+                                  )}
+                                  title={tr(
+                                    `仅复制「${pane.title}」当前筛选的待办内容`,
+                                    `Copy filtered tasks from "${pane.title}" only`
+                                  )}
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                                    isThisSplitCopied
+                                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-medium'
+                                      : 'border-hairline bg-canvas text-ink-secondary hover:text-ink hover:border-accent/50'
+                                  }`}
+                                >
+                                  {isThisSplitCopied ? (
+                                    <>
+                                      <Check
+                                        className="w-3 h-3 shrink-0"
+                                        aria-hidden="true"
+                                      />
+                                      <span>{tr('已复制', 'Copied')}</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy
+                                        className="w-3 h-3 shrink-0"
+                                        aria-hidden="true"
+                                      />
+                                      <span>{tr('复制', 'Copy')}</span>
+                                    </>
+                                  )}
+                                </button>
+
+                                {!readOnly && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (isSplitBlank) {
+                                        handleCloseSplit(splitId, 'discard');
+                                      } else {
+                                        setConfirmCloseSplitId(splitId);
+                                      }
+                                    }}
+                                    aria-label={tr(
+                                      `关闭分栏 ${pane.title}`,
+                                      `Close split ${pane.title}`
+                                    )}
+                                    title={tr('关闭分栏', 'Close split')}
+                                    className="w-6 h-6 rounded-md text-ink-muted hover:text-ink hover:bg-subtle flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                                  >
+                                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                                  </button>
+                                )}
+                              </>
                             )}
+                          </div>
+                        </div>
+                      )}
+
+                      <div role="list" className="space-y-0.5">
+                        {paneVisibleIndices.map((index) => {
+                          const item = pane.items[index];
+                          if (!item) return null;
+
+                          const isSection = item.kind === 'section';
+                          const itemStatus = getItemTaskStatus(item);
+                          const isDoing = !isSection && itemStatus === 'doing';
+                          const isEditing =
+                            !readOnly &&
+                            (focusedId === item.id || item.text.length === 0);
+                          const isNoteOpen =
+                            Boolean(item.note && item.note.length > 0) ||
+                            (!readOnly && noteFocusedId === item.id);
+
+                          const subtreeRange = getSubtreeRange(pane.items, index);
+                          const hasChildren = subtreeRange.end > index;
+                          const childProgress = hasChildren
+                            ? getTaskChildProgress(pane.items, index)
+                            : { total: 0, done: 0 };
+                          const hiddenCount = !hasNarrowingSearchFilter
+                            ? paneCollapsed.hiddenCountByIndex.get(index) || 0
+                            : 0;
+
+                          const showDropBefore =
+                            dropIndicator?.splitId === splitId &&
+                            dropIndicator.targetIndex === index &&
+                            dropIndicator.position === 'before';
+                          const showDropAfter =
+                            dropIndicator?.splitId === splitId &&
+                            dropIndicator.targetIndex === index &&
+                            dropIndicator.position === 'after';
+
+                          const placeholderText = isSection
+                            ? tr('输入分组标题…', 'Section heading…')
+                            : item.depth > 0
+                              ? tr(
+                                  '输入子任务…（Shift+Tab 或行首 Backspace 退回上级）',
+                                  'Type subtask… (Shift+Tab or Backspace at start to outdent)'
+                                )
+                              : index === 0 && pane.items.length === 1 && !isMultiSplit
+                                ? tr(
+                                    '直接输入待办…（Enter 换行 · Tab 缩进 · Shift+Tab 退回上级 · ## 分组 · #标签 · !高优）',
+                                    'Type a task… (Enter new line · Tab indent · Shift+Tab outdent · ## section · #tag)'
+                                  )
+                                : tr('输入待办内容…', 'Type a task…');
+
+                          return (
+                            <div
+                              key={item.id}
+                              role="listitem"
+                              data-outline-split-id={splitId}
+                              data-outline-index={index}
+                              data-outline-depth={item.depth}
+                              onDragOver={(e) => {
+                                if (readOnly) return;
+                                const hasFiles = Array.from(
+                                  e.dataTransfer?.types || []
+                                ).includes('Files');
+                                if (hasFiles) {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  if (imageDropOverId !== item.id) {
+                                    setImageDropOverId(item.id);
+                                  }
+                                }
+                              }}
+                              onDragLeave={(e) => {
+                                if (
+                                  !e.relatedTarget ||
+                                  !e.currentTarget.contains(e.relatedTarget as Node)
+                                ) {
+                                  if (imageDropOverId === item.id) {
+                                    setImageDropOverId(null);
+                                  }
+                                }
+                              }}
+                              onDrop={(e) => {
+                                if (readOnly) return;
+                                setImageDropOverId(null);
+                                const droppedImages = Array.from(
+                                  e.dataTransfer?.files || []
+                                ).filter((f) => f.type.startsWith('image/'));
+                                if (droppedImages.length > 0) {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  void attachImagesToItem(item.id, droppedImages);
+                                }
+                              }}
+                              className={`group relative rounded-md transition-colors ${
+                                DEPTH_PAD_CLASSES[item.depth] || 'pl-0'
+                              } ${
+                                isSection ? 'mt-4 first:mt-1' : ''
+                              } ${
+                                imageDropOverId === item.id
+                                  ? 'ring-1 ring-accent bg-accent/5'
+                                  : 'hover:bg-subtle/40'
+                              } ${
+                                draggingRow?.splitId === splitId &&
+                                draggingRow.index === index
+                                  ? 'opacity-45'
+                                  : ''
+                              }`}
+                            >
+                              {showDropBefore && (
+                                <div
+                                  aria-hidden="true"
+                                  className="pointer-events-none absolute left-0 right-0 top-0 h-0.5 bg-accent rounded-full z-10"
+                                />
+                              )}
+                              {showDropAfter && (
+                                <div
+                                  aria-hidden="true"
+                                  className="pointer-events-none absolute left-0 right-0 bottom-0 h-0.5 bg-accent rounded-full z-10"
+                                />
+                              )}
+
+                              {item.depth > 0 &&
+                                Array.from({ length: item.depth }).map((_, lvl) => (
+                                  <span
+                                    key={`${item.id}-guide-${lvl}`}
+                                    aria-hidden="true"
+                                    className={`pointer-events-none absolute top-0 bottom-0 w-px bg-hairline/60 ${
+                                      GUIDE_LEFT_CLASSES[lvl] || 'left-6'
+                                    }`}
+                                  />
+                                ))}
+
+                              {/* Primary Row */}
+                              <div className="flex items-start gap-1 min-h-[30px] py-0.5 pr-1">
+                                {!readOnly ? (
+                                  <span
+                                    role="button"
+                                    tabIndex={-1}
+                                    aria-label={tr('拖拽排序', 'Drag to reorder')}
+                                    title={tr('按住上下拖拽排序', 'Drag to reorder')}
+                                    onPointerDown={(e) =>
+                                      startOutlineRowPointerDrag(e, splitId, index)
+                                    }
+                                    className="mt-1 w-4 h-5 flex items-center justify-center text-ink-muted opacity-0 group-hover:opacity-60 hover:!opacity-100 cursor-grab active:cursor-grabbing shrink-0 select-none"
+                                  >
+                                    <SixDotGripSvg />
+                                  </span>
+                                ) : (
+                                  <span className="w-4 shrink-0" aria-hidden="true" />
+                                )}
+
+                                {hasChildren && !hasNarrowingSearchFilter ? (
+                                  <button
+                                    type="button"
+                                    aria-label={
+                                      item.collapsed
+                                        ? tr('展开子项', 'Expand children')
+                                        : tr('折叠子项', 'Collapse children')
+                                    }
+                                    aria-expanded={!item.collapsed}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      commitSplitItems(splitId, (prevItems) =>
+                                        prevItems.map((it) =>
+                                          it.id === item.id
+                                            ? {
+                                                ...it,
+                                                collapsed: it.collapsed
+                                                  ? undefined
+                                                  : true,
+                                              }
+                                            : it
+                                        )
+                                      );
+                                    }}
+                                    className="mt-1 w-4 h-5 rounded flex items-center justify-center text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer shrink-0"
+                                  >
+                                    {item.collapsed ? (
+                                      <ChevronRight
+                                        className="w-3.5 h-3.5"
+                                        aria-hidden="true"
+                                      />
+                                    ) : (
+                                      <ChevronDown
+                                        className="w-3.5 h-3.5"
+                                        aria-hidden="true"
+                                      />
+                                    )}
+                                  </button>
+                                ) : (
+                                  <span className="w-4 shrink-0" aria-hidden="true" />
+                                )}
+
+                                {!isSection && (
+                                  <button
+                                    type="button"
+                                    role="checkbox"
+                                    aria-checked={item.done}
+                                    disabled={readOnly}
+                                    aria-label={
+                                      item.done
+                                        ? tr(
+                                            `标记「${item.text || '待办'}」为未完成`,
+                                            `Mark "${item.text || 'task'}" incomplete`
+                                          )
+                                        : tr(
+                                            `完成「${item.text || '待办'}」`,
+                                            `Complete "${item.text || 'task'}"`
+                                          )
+                                    }
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      const nextSt: TodoTaskStatus = item.done
+                                        ? 'todo'
+                                        : 'done';
+                                      commitSplitItems(splitId, (prevItems) =>
+                                        setOutlineItemStatus(prevItems, index, nextSt)
+                                      );
+                                    }}
+                                    className={`mt-1.5 mr-1.5 w-4 h-4 rounded-[5px] border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                                      item.done
+                                        ? 'bg-accent border-accent text-accent-fg'
+                                        : isDoing
+                                          ? 'border-accent bg-accent/12 text-accent'
+                                          : 'border-ink-muted/45 hover:border-accent bg-transparent text-transparent'
+                                    }`}
+                                  >
+                                    {item.done ? (
+                                      <Check className="w-3 h-3" aria-hidden="true" />
+                                    ) : isDoing ? (
+                                      <span
+                                        className="w-1.5 h-1.5 rounded-full bg-accent"
+                                        aria-hidden="true"
+                                      />
+                                    ) : (
+                                      <Check className="w-3 h-3" aria-hidden="true" />
+                                    )}
+                                  </button>
+                                )}
+
+                                {/* Text Area (Auto-wrapping multiline textarea with zero scrollbars) */}
+                                <div className="min-w-0 flex-1 flex items-start gap-1.5 pt-0.5">
+                                  {isEditing ? (
+                                    <textarea
+                                      ref={(el) => {
+                                        if (el) {
+                                          mainInputRefs.current.set(item.id, el);
+                                          autoResizeTextarea(el, 24);
+                                        } else {
+                                          mainInputRefs.current.delete(item.id);
+                                        }
+                                      }}
+                                      rows={1}
+                                      value={item.text}
+                                      placeholder={placeholderText}
+                                      aria-label={
+                                        isSection
+                                          ? tr('分组标题', 'Section heading')
+                                          : tr('待办内容', 'Task text')
+                                      }
+                                      onFocus={() => {
+                                        setActiveSplitId(splitId);
+                                        setFocusedId(item.id);
+                                      }}
+                                      onCompositionStart={() => {
+                                        composingRef.current = true;
+                                      }}
+                                      onCompositionEnd={(e) => {
+                                        composingRef.current = false;
+                                        const val = e.currentTarget.value;
+                                        autoResizeTextarea(e.currentTarget, 24);
+                                        if (
+                                          item.kind === 'task' &&
+                                          /^#{1,2}\s/.test(val)
+                                        ) {
+                                          handleUpdateItemText(splitId, item, val);
+                                        }
+                                      }}
+                                      onChange={(e) => {
+                                        autoResizeTextarea(e.currentTarget, 24);
+                                        handleUpdateItemText(
+                                          splitId,
+                                          item,
+                                          e.target.value
+                                        );
+                                      }}
+                                      onKeyDown={(e) =>
+                                        handleRowKeyDown(
+                                          e,
+                                          splitId,
+                                          pane.items,
+                                          paneVisibleIndices,
+                                          item,
+                                          index
+                                        )
+                                      }
+                                      onPaste={(e) =>
+                                        handleRowPaste(e, splitId, item, index)
+                                      }
+                                      onBlur={() => {
+                                        setFocusedId((cur) =>
+                                          cur === item.id ? null : cur
+                                        );
+                                      }}
+                                      className={`w-full bg-transparent outline-none resize-none overflow-hidden break-words [overflow-wrap:anywhere] placeholder:text-ink-muted/45 ${
+                                        isSection
+                                          ? 'text-sm font-semibold leading-6 tracking-tight text-ink'
+                                          : item.done
+                                            ? 'text-[14px] leading-6 text-ink-muted line-through'
+                                            : 'text-[14px] leading-6 text-ink'
+                                      }`}
+                                    />
+                                  ) : (
+                                    <div
+                                      onClick={() => {
+                                        if (!readOnly) {
+                                          setActiveSplitId(splitId);
+                                          requestItemFocus(item.id, 'main', 'end');
+                                        }
+                                      }}
+                                      className={`min-w-0 flex-1 break-words [overflow-wrap:anywhere] whitespace-pre-wrap cursor-text ${
+                                        isSection
+                                          ? 'text-sm font-semibold leading-6 tracking-tight text-ink'
+                                          : 'text-[14px] leading-6'
+                                      }`}
+                                    >
+                                      {renderInlineRichSegments(item)}
+                                    </div>
+                                  )}
+
+                                  {isDoing && (
+                                    <span className="text-[11px] leading-4 font-medium text-accent whitespace-nowrap shrink-0 select-none">
+                                      {tr('进行中', 'Doing')}
+                                    </span>
+                                  )}
+
+                                  {childProgress.total > 0 && (
+                                    <span className="text-[11px] text-ink-muted tabular-nums whitespace-nowrap shrink-0 select-none">
+                                      {childProgress.done}/{childProgress.total}
+                                    </span>
+                                  )}
+
+                                  {hiddenCount > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        commitSplitItems(splitId, (prevItems) =>
+                                          prevItems.map((it) =>
+                                            it.id === item.id
+                                              ? { ...it, collapsed: undefined }
+                                              : it
+                                          )
+                                        );
+                                      }}
+                                      title={tr(
+                                        `点击展开隐藏的 ${hiddenCount} 项`,
+                                        `Expand ${hiddenCount} hidden item(s)`
+                                      )}
+                                      className="px-1.5 py-0.5 rounded bg-subtle text-ink-muted hover:text-ink text-[10px] tabular-nums whitespace-nowrap shrink-0 cursor-pointer"
+                                    >
+                                      +{hiddenCount}
+                                    </button>
+                                  )}
+                                </div>
+
+                                {/* Right Hover Micro-Actions (Outdent for subtasks, Doing, Note, Image, Delete) */}
+                                {!readOnly && (
+                                  <div className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-0.5 shrink-0">
+                                    {!isSection && item.depth > 0 && (
+                                      <button
+                                        type="button"
+                                        tabIndex={-1}
+                                        onMouseDown={(e) => e.preventDefault()}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          commitSplitItems(splitId, (prevItems) =>
+                                            outdentItemSubtree(prevItems, index)
+                                          );
+                                        }}
+                                        aria-label={tr(
+                                          '退回上级 (Shift+Tab)',
+                                          'Outdent subtask (Shift+Tab)'
+                                        )}
+                                        title={tr(
+                                          '退回上级任务 (Shift+Tab 或行首 Backspace)',
+                                          'Outdent to parent level (Shift+Tab or Backspace at start)'
+                                        )}
+                                        className="w-6 h-6 rounded text-ink-muted hover:text-ink hover:bg-subtle flex items-center justify-center cursor-pointer"
+                                      >
+                                        <OutdentStepSvg />
+                                      </button>
+                                    )}
+                                    {!isSection && !item.done && (
+                                      <button
+                                        type="button"
+                                        tabIndex={-1}
+                                        onMouseDown={(e) => e.preventDefault()}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          commitSplitItems(splitId, (prevItems) =>
+                                            setOutlineItemStatus(
+                                              prevItems,
+                                              index,
+                                              isDoing ? 'todo' : 'doing'
+                                            )
+                                          );
+                                        }}
+                                        aria-label={
+                                          isDoing
+                                            ? tr('取消进行中', 'Unset In Progress')
+                                            : tr('标记为进行中', 'Mark In Progress')
+                                        }
+                                        title={
+                                          isDoing
+                                            ? tr('取消进行中状态', 'Move back to To Do')
+                                            : tr('标记为进行中', 'Mark as In Progress')
+                                        }
+                                        className={`w-6 h-6 rounded flex items-center justify-center cursor-pointer ${
+                                          isDoing
+                                            ? 'text-accent bg-accent-soft'
+                                            : 'text-ink-muted hover:text-ink hover:bg-subtle'
+                                        }`}
+                                      >
+                                        <Clock
+                                          className="w-3.5 h-3.5"
+                                          aria-hidden="true"
+                                        />
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      tabIndex={-1}
+                                      onMouseDown={(e) => e.preventDefault()}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        requestItemFocus(item.id, 'note', 'end');
+                                      }}
+                                      aria-label={tr('编辑行内备注', 'Edit inline note')}
+                                      title={tr(
+                                        '备注 (Shift+Enter)',
+                                        'Note (Shift+Enter)'
+                                      )}
+                                      className="w-6 h-6 rounded text-ink-muted hover:text-ink hover:bg-subtle flex items-center justify-center cursor-pointer"
+                                    >
+                                      <FileText
+                                        className="w-3.5 h-3.5"
+                                        aria-hidden="true"
+                                      />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      tabIndex={-1}
+                                      onMouseDown={(e) => e.preventDefault()}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setImageTargetItemId(item.id);
+                                        fileInputRef.current?.click();
+                                      }}
+                                      aria-label={tr('插入图片附件', 'Attach image')}
+                                      title={tr(
+                                        '贴图 / 插图 (Ctrl+V)',
+                                        'Attach image (Ctrl+V)'
+                                      )}
+                                      className="w-6 h-6 rounded text-ink-muted hover:text-ink hover:bg-subtle flex items-center justify-center cursor-pointer"
+                                    >
+                                      <Image
+                                        className="w-3.5 h-3.5"
+                                        aria-hidden="true"
+                                      />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      tabIndex={-1}
+                                      onMouseDown={(e) => e.preventDefault()}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleDeleteItem(
+                                          splitId,
+                                          pane.items,
+                                          paneVisibleIndices,
+                                          index,
+                                          false
+                                        );
+                                      }}
+                                      aria-label={tr('删除当前行', 'Delete row')}
+                                      title={tr('删除该行', 'Delete row')}
+                                      className="w-6 h-6 rounded text-ink-muted hover:text-red-500 hover:bg-subtle flex items-center justify-center cursor-pointer"
+                                    >
+                                      <Trash2
+                                        className="w-3.5 h-3.5"
+                                        aria-hidden="true"
+                                      />
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* Inline Note Block */}
+                              {isNoteOpen && (
+                                <div
+                                  className={`${
+                                    isSection ? 'ml-9' : 'ml-[62px]'
+                                  } mr-2 rounded-md bg-subtle/40 px-2.5 py-1 mt-0.5 mb-1`}
+                                >
+                                  <textarea
+                                    ref={(el) => {
+                                      if (el) {
+                                        noteTextareaRefs.current.set(item.id, el);
+                                        autoResizeTextarea(el, 20);
+                                      } else {
+                                        noteTextareaRefs.current.delete(item.id);
+                                      }
+                                    }}
+                                    rows={1}
+                                    disabled={readOnly}
+                                    value={item.note || ''}
+                                    aria-label={tr('行内补充说明', 'Inline note')}
+                                    placeholder={tr(
+                                      '添加补充说明…（Esc 返回任务，空内容按 Backspace 收起）',
+                                      'Add note… (Esc to return to task, Backspace when empty to hide)'
+                                    )}
+                                    onCompositionStart={() => {
+                                      composingRef.current = true;
+                                    }}
+                                    onCompositionEnd={() => {
+                                      composingRef.current = false;
+                                    }}
+                                    onChange={(e) => {
+                                      const nextNote = e.target.value;
+                                      autoResizeTextarea(e.currentTarget, 20);
+                                      commitSplitItems(splitId, (prevItems) =>
+                                        prevItems.map((it) =>
+                                          it.id === item.id
+                                            ? {
+                                                ...it,
+                                                note:
+                                                  nextNote.length > 0
+                                                    ? nextNote
+                                                    : undefined,
+                                                updatedAt: Date.now(),
+                                              }
+                                            : it
+                                        )
+                                      );
+                                    }}
+                                    onKeyDown={(e) => {
+                                      if (
+                                        e.nativeEvent.isComposing ||
+                                        composingRef.current ||
+                                        e.keyCode === 229
+                                      ) {
+                                        return;
+                                      }
+                                      if (e.key === 'Escape') {
+                                        e.preventDefault();
+                                        requestItemFocus(item.id, 'main', 'end');
+                                        return;
+                                      }
+                                      if (
+                                        e.key === 'Backspace' &&
+                                        (item.note || '').length === 0
+                                      ) {
+                                        e.preventDefault();
+                                        requestItemFocus(item.id, 'main', 'end');
+                                      }
+                                    }}
+                                    onPaste={(e) => {
+                                      if (readOnly) return;
+                                      const imageFiles = extractClipboardImageFiles(
+                                        e.clipboardData
+                                      );
+                                      if (imageFiles.length > 0) {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        void attachImagesToItem(item.id, imageFiles);
+                                      }
+                                    }}
+                                    onBlur={() => {
+                                      setNoteFocusedId((cur) =>
+                                        cur === item.id ? null : cur
+                                      );
+                                    }}
+                                    className="w-full text-xs text-ink-secondary leading-relaxed bg-transparent resize-none overflow-hidden break-words [overflow-wrap:anywhere] outline-none placeholder:text-ink-muted/45"
+                                  />
+                                </div>
+                              )}
+
+                              {/* Inline Attached Image Thumbnails */}
+                              {item.images.length > 0 && (
+                                <div
+                                  className={`${
+                                    isSection ? 'ml-9' : 'ml-[62px]'
+                                  } mt-1.5 mb-1.5 flex flex-wrap gap-2`}
+                                >
+                                  {item.images.map((img, imgIdx) => (
+                                    <div
+                                      key={img.id}
+                                      className="h-16 max-w-[140px] rounded-md overflow-hidden border border-hairline bg-subtle relative group/img shrink-0"
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setLightboxImage(img);
+                                        }}
+                                        aria-label={tr(
+                                          `查看图片 ${img.alt || img.name || imgIdx + 1}`,
+                                          `View image ${img.alt || img.name || imgIdx + 1}`
+                                        )}
+                                        className="h-full block cursor-pointer"
+                                      >
+                                        <img
+                                          src={resolveTodoImgSrc(img.src)}
+                                          alt={
+                                            img.alt ||
+                                            img.name ||
+                                            tr('待办附图', 'Task attachment')
+                                          }
+                                          referrerPolicy="no-referrer"
+                                          className="h-full w-auto max-w-[140px] object-cover transition-transform duration-150 group-hover/img:scale-[1.02]"
+                                        />
+                                      </button>
+                                      {!readOnly && (
+                                        <button
+                                          type="button"
+                                          aria-label={tr('移除图片', 'Remove image')}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            commitSplitItems(
+                                              splitId,
+                                              (prevItems) =>
+                                                prevItems.map((it) =>
+                                                  it.id === item.id
+                                                    ? {
+                                                        ...it,
+                                                        images: it.images.filter(
+                                                          (x) => x.id !== img.id
+                                                        ),
+                                                        updatedAt: Date.now(),
+                                                      }
+                                                    : it
+                                                )
+                                            );
+                                          }}
+                                          className="absolute top-1 right-1 w-4 h-4 rounded-full bg-black/65 text-white flex items-center justify-center opacity-0 group-hover/img:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+                                        >
+                                          <X
+                                            className="w-2.5 h-2.5"
+                                            aria-hidden="true"
+                                          />
+                                        </button>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+
+                        {hasActiveOutlineFilter && paneVisibleIndices.length === 0 && (
+                          <div className="py-8 text-center text-xs text-ink-muted space-y-2">
+                            {statusFilter === 'todo' &&
+                            !hasNarrowingSearchFilter &&
+                            paneStats.done > 0 ? (
+                              <>
+                                <p>
+                                  {tr(
+                                    `当前没有未完成待办（已完成 ${paneStats.done} 项）`,
+                                    `All ${paneStats.done} task(s) are completed`
+                                  )}
+                                </p>
+                                <div className="flex items-center justify-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setStatusFilter('all')}
+                                    className="px-2.5 py-1 rounded-md bg-subtle text-ink hover:opacity-85 transition-opacity cursor-pointer"
+                                  >
+                                    {tr('查看全部', 'Show all')}
+                                  </button>
+                                  {!readOnly && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleAppendBottomTask(splitId)}
+                                      className="px-2.5 py-1 rounded-md border border-hairline bg-canvas text-ink hover:bg-subtle transition-colors cursor-pointer"
+                                    >
+                                      {tr('+ 新建待办', '+ New task')}
+                                    </button>
+                                  )}
+                                </div>
+                              </>
+                            ) : (
+                              <>
+                                <p>
+                                  {tr(
+                                    '当前筛选条件下无匹配待办',
+                                    'No tasks match current filters'
+                                  )}
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={clearAllFilters}
+                                  className="px-2.5 py-1 rounded-md bg-subtle text-ink hover:opacity-85 transition-opacity cursor-pointer"
+                                >
+                                  {tr('显示全部', 'Show all')}
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        )}
+
+                        {!readOnly && (
+                          <div className="pt-2">
                             <button
                               type="button"
-                              tabIndex={-1}
-                              onMouseDown={(e) => e.preventDefault()}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                requestItemFocus(item.id, 'note', 'end');
-                              }}
-                              aria-label={tr('编辑行内备注', 'Edit inline note')}
-                              title={tr('备注 (Shift+Enter)', 'Note (Shift+Enter)')}
-                              className="w-6 h-6 rounded text-ink-muted hover:text-ink hover:bg-subtle flex items-center justify-center cursor-pointer"
+                              onClick={() => handleAppendBottomTask(splitId)}
+                              className="inline-flex items-center gap-1.5 text-xs text-ink-muted hover:text-ink py-2 px-1 transition-colors cursor-pointer whitespace-nowrap"
                             >
-                              <FileText className="w-3.5 h-3.5" aria-hidden="true" />
-                            </button>
-                            <button
-                              type="button"
-                              tabIndex={-1}
-                              onMouseDown={(e) => e.preventDefault()}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setImageTargetItemId(item.id);
-                                fileInputRef.current?.click();
-                              }}
-                              aria-label={tr('插入图片附件', 'Attach image')}
-                              title={tr('贴图 / 插图 (Ctrl+V)', 'Attach image (Ctrl+V)')}
-                              className="w-6 h-6 rounded text-ink-muted hover:text-ink hover:bg-subtle flex items-center justify-center cursor-pointer"
-                            >
-                              <Image className="w-3.5 h-3.5" aria-hidden="true" />
-                            </button>
-                            <button
-                              type="button"
-                              tabIndex={-1}
-                              onMouseDown={(e) => e.preventDefault()}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleDeleteItem(index, false);
-                              }}
-                              aria-label={tr('删除当前行', 'Delete row')}
-                              title={tr('删除该行', 'Delete row')}
-                              className="w-6 h-6 rounded text-ink-muted hover:text-red-500 hover:bg-subtle flex items-center justify-center cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>{tr('添加待办', 'Add task')}</span>
                             </button>
                           </div>
                         )}
                       </div>
-
-                      {/* Inline Note Block */}
-                      {isNoteOpen && (
-                        <div
-                          className={`${
-                            isSection ? 'ml-9' : 'ml-[62px]'
-                          } mr-2 rounded-md bg-subtle/40 px-2.5 py-1 mt-0.5 mb-1`}
-                        >
-                          <textarea
-                            ref={(el) => {
-                              if (el) {
-                                noteTextareaRefs.current.set(item.id, el);
-                                autoResizeTextarea(el, 20);
-                              } else {
-                                noteTextareaRefs.current.delete(item.id);
-                              }
-                            }}
-                            rows={1}
-                            disabled={readOnly}
-                            value={item.note || ''}
-                            aria-label={tr('行内补充说明', 'Inline note')}
-                            placeholder={tr(
-                              '添加补充说明…（Esc 返回任务，空内容按 Backspace 收起）',
-                              'Add note… (Esc to return to task, Backspace when empty to hide)'
-                            )}
-                            onCompositionStart={() => {
-                              composingRef.current = true;
-                            }}
-                            onCompositionEnd={() => {
-                              composingRef.current = false;
-                            }}
-                            onChange={(e) => {
-                              const nextNote = e.target.value;
-                              autoResizeTextarea(e.currentTarget, 20);
-                              commitBoard((prev) => ({
-                                ...prev,
-                                items: prev.items.map((it) =>
-                                  it.id === item.id
-                                    ? {
-                                        ...it,
-                                        note: nextNote.length > 0 ? nextNote : undefined,
-                                        updatedAt: Date.now(),
-                                      }
-                                    : it
-                                ),
-                              }));
-                            }}
-                            onKeyDown={(e) => {
-                              if (
-                                e.nativeEvent.isComposing ||
-                                composingRef.current ||
-                                e.keyCode === 229
-                              ) {
-                                return;
-                              }
-                              if (e.key === 'Escape') {
-                                e.preventDefault();
-                                requestItemFocus(item.id, 'main', 'end');
-                                return;
-                              }
-                              if (
-                                e.key === 'Backspace' &&
-                                (item.note || '').length === 0
-                              ) {
-                                e.preventDefault();
-                                requestItemFocus(item.id, 'main', 'end');
-                              }
-                            }}
-                            onPaste={(e) => {
-                              if (readOnly) return;
-                              const imageFiles = extractClipboardImageFiles(
-                                e.clipboardData
-                              );
-                              if (imageFiles.length > 0) {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                void attachImagesToItem(item.id, imageFiles);
-                              }
-                            }}
-                            onBlur={() => {
-                              setNoteFocusedId((cur) =>
-                                cur === item.id ? null : cur
-                              );
-                            }}
-                            className="w-full text-xs text-ink-secondary leading-relaxed bg-transparent resize-none overflow-hidden break-words [overflow-wrap:anywhere] outline-none placeholder:text-ink-muted/45"
-                          />
-                        </div>
-                      )}
-
-                      {/* Inline Attached Image Thumbnails */}
-                      {item.images.length > 0 && (
-                        <div
-                          className={`${
-                            isSection ? 'ml-9' : 'ml-[62px]'
-                          } mt-1.5 mb-1.5 flex flex-wrap gap-2`}
-                        >
-                          {item.images.map((img, imgIdx) => (
-                            <div
-                              key={img.id}
-                              className="h-16 max-w-[140px] rounded-md overflow-hidden border border-hairline bg-subtle relative group/img shrink-0"
-                            >
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setLightboxImage(img);
-                                }}
-                                aria-label={tr(
-                                  `查看图片 ${img.alt || img.name || imgIdx + 1}`,
-                                  `View image ${img.alt || img.name || imgIdx + 1}`
-                                )}
-                                className="h-full block cursor-pointer"
-                              >
-                                <img
-                                  src={resolveTodoImgSrc(img.src)}
-                                  alt={img.alt || img.name || tr('待办附图', 'Task attachment')}
-                                  referrerPolicy="no-referrer"
-                                  className="h-full w-auto max-w-[140px] object-cover transition-transform duration-150 group-hover/img:scale-[1.02]"
-                                />
-                              </button>
-                              {!readOnly && (
-                                <button
-                                  type="button"
-                                  aria-label={tr('移除图片', 'Remove image')}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    commitBoard((prev) => ({
-                                      ...prev,
-                                      items: prev.items.map((it) =>
-                                        it.id === item.id
-                                          ? {
-                                              ...it,
-                                              images: it.images.filter(
-                                                (x) => x.id !== img.id
-                                              ),
-                                              updatedAt: Date.now(),
-                                            }
-                                          : it
-                                      ),
-                                    }));
-                                  }}
-                                  className="absolute top-1 right-1 w-4 h-4 rounded-full bg-black/65 text-white flex items-center justify-center opacity-0 group-hover/img:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
-                                >
-                                  <X className="w-2.5 h-2.5" aria-hidden="true" />
-                                </button>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
+                    </section>
                   );
                 })}
-
-                {hasActiveOutlineFilter && visibleIndices.length === 0 && (
-                  <div className="py-10 text-center text-xs text-ink-muted space-y-2">
-                    <p>{tr('当前筛选条件下无匹配待办', 'No tasks match current filters')}</p>
-                    <button
-                      type="button"
-                      onClick={clearAllFilters}
-                      className="px-2.5 py-1 rounded-md bg-subtle text-ink hover:opacity-85 transition-opacity cursor-pointer"
-                    >
-                      {tr('清除筛选', 'Clear filters')}
-                    </button>
-                  </div>
-                )}
-
-                {!readOnly && (
-                  <div className="pt-2">
-                    <button
-                      type="button"
-                      onClick={handleAppendBottomTask}
-                      className="inline-flex items-center gap-1.5 text-xs text-ink-muted hover:text-ink py-2 px-1 transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>{tr('添加待办', 'Add task')}</span>
-                    </button>
-                  </div>
-                )}
               </div>
             )}
           </div>

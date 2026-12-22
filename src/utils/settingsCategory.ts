@@ -3,6 +3,7 @@ export type SettingsCategoryId =
   | 'editor'
   | 'storage'
   | 'sync'
+  | 'monitor'
   | 'about';
 
 export const DEFAULT_SETTINGS_CATEGORY: SettingsCategoryId = 'appearance';
@@ -12,6 +13,7 @@ const VALID_SETTINGS_CATEGORIES: ReadonlySet<SettingsCategoryId> = new Set([
   'editor',
   'storage',
   'sync',
+  'monitor',
   'about',
 ]);
 

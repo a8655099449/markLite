@@ -1,15 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  PRIMARY_TODO_SPLIT_ID,
+  addBoardSplitPane,
   addInlineTagToText,
+  computeBoardAggregateStats,
   computeCollapsedState,
   computeTodoStats,
   createInitialTodoBoard,
   createTodoOutlineItem,
+  extractBoardAggregateMetadata,
   extractCleanTaskTitle,
   extractKanbanCards,
   extractOutlineMetadata,
   filterOutlineItems,
+  getBoardSplitPanes,
   getItemTaskStatus,
   getSubtreeRange,
   getTaskChildProgress,
@@ -22,13 +27,18 @@ import {
   parseInlineTokens,
   parseMultiLinePaste,
   parseTodoJson,
+  removeBoardSplitPane,
   removeInlineTagFromText,
+  renameBoardSplitPane,
   replaceCleanTaskTitle,
   serializeTodoBoard,
   setInlineDueInText,
   setInlinePriorityInText,
   setOutlineItemStatus,
   todoBoardToMarkdown,
+  todoItemsToMarkdown,
+  todoSplitsToMarkdown,
+  updateBoardSplitItems,
 } from './todoCodec';
 
 test('createInitialTodoBoard generates version 2 outline with 1 empty task row and zero sample junk', () => {
@@ -389,5 +399,82 @@ test('bi-directional Outline <-> Kanban helpers synchronize clean titles, tags, 
   items = setOutlineItemStatus(items, card2Idx, 'done');
   assert.equal(items[card2Idx].done, true);
   assert.equal(getItemTaskStatus(items[card2Idx]), 'done');
+});
+
+test('multi-split .todo panes support independent editing, single-split Markdown copy, aggregate stats, round-trip JSON, and lossless merge/discard close', () => {
+  let board = createInitialTodoBoard('github');
+  board = updateBoardSplitItems(board, PRIMARY_TODO_SPLIT_ID, () => [
+    createTodoOutlineItem({ id: 'm1', kind: 'task', text: '修复切换文件双击 #核心', done: false }),
+    createTodoOutlineItem({ id: 'm2', kind: 'task', text: '旧任务归档', done: true }),
+  ]);
+
+  // Single-pane serialization omits `splits` for 100% backward compatibility
+  const singleJson = serializeTodoBoard(board);
+  assert.equal(singleJson.includes('"splits"'), false);
+
+  // Add a new Split pane
+  const added = addBoardSplitPane(board, '监控面板分栏', '核心修复');
+  board = added.board;
+  const split2Id = added.createdSplit.id;
+
+  board = updateBoardSplitItems(board, split2Id, () => [
+    createTodoOutlineItem({ id: 's1', kind: 'task', text: '设置页增加应用内存占用监控 !高优', done: false }),
+  ]);
+  board = renameBoardSplitPane(board, split2Id, '内存监控专项');
+
+  const panes = getBoardSplitPanes(board);
+  assert.equal(panes.length, 2);
+  assert.equal(panes[0].id, PRIMARY_TODO_SPLIT_ID);
+  assert.equal(panes[0].title, '核心修复');
+  assert.equal(panes[1].id, split2Id);
+  assert.equal(panes[1].title, '内存监控专项');
+
+  // Aggregate stats & metadata across all splits
+  const aggStats = computeBoardAggregateStats(board);
+  assert.equal(aggStats.total, 3);
+  assert.equal(aggStats.done, 1);
+  assert.equal(aggStats.remaining, 2);
+
+  const aggMeta = extractBoardAggregateMetadata(board);
+  assert.deepEqual(aggMeta.tags, ['核心']);
+  assert.equal(aggMeta.hasHighPriority, true);
+
+  // Copy SINGLE split content only (e.g. Split 2 filtered by 未完成)
+  const singleSplitMd = todoItemsToMarkdown(panes[1].title, panes[1].items, {
+    filterSummary: '未完成',
+  });
+  assert.ok(singleSplitMd.includes('# 内存监控专项'));
+  assert.ok(singleSplitMd.includes('> 筛选条件：未完成'));
+  assert.ok(singleSplitMd.includes('- [ ] 设置页增加应用内存占用监控 !高优'));
+  assert.equal(singleSplitMd.includes('修复切换文件双击'), false);
+
+  // Copy ALL splits filtered by 未完成
+  const multiSplitMd = todoSplitsToMarkdown(
+    board.title,
+    panes.map((p) => ({
+      title: p.title,
+      items: p.items.filter((it) => !it.done),
+    })),
+    { filterSummary: '未完成' }
+  );
+  assert.ok(multiSplitMd.includes('# github'));
+  assert.ok(multiSplitMd.includes('## 核心修复'));
+  assert.ok(multiSplitMd.includes('## 内存监控专项'));
+  assert.equal(multiSplitMd.includes('旧任务归档'), false);
+
+  // Round-trip JSON with splits
+  const multiJson = serializeTodoBoard(board);
+  assert.ok(multiJson.includes('"splits"'));
+  const reparsed = parseTodoJson(multiJson);
+  assert.equal(reparsed.parseError, null);
+  assert.equal(getBoardSplitPanes(reparsed.board).length, 2);
+  assert.equal(getBoardSplitPanes(reparsed.board)[1].title, '内存监控专项');
+
+  // Close Split 2 with 'merge' -> tasks merge into Split 1 and document collapses cleanly back to single-pane
+  const mergedClose = removeBoardSplitPane(reparsed.board, split2Id, 'merge');
+  assert.equal(mergedClose.nextActiveSplitId, PRIMARY_TODO_SPLIT_ID);
+  assert.equal(mergedClose.board.splits, undefined);
+  assert.equal(mergedClose.board.items.length, 3);
+  assert.ok(mergedClose.board.items.some((it) => it.text.includes('设置页增加应用内存占用监控')));
 });
 

@@ -142,6 +142,83 @@ export function extractSidebarDragPayload(
 }
 
 /**
+ * Pure predicate deciding whether an HTML5 `dragstart` -> `dragend` sequence on a
+ * `draggable` file row or tab was actually an intended click with tiny hand jitter
+ * (< thresholdPx movement and no drop target accepted it), which Chromium/WebView2
+ * otherwise swallows without firing `click`.
+ */
+export function shouldRecoverSwallowedDragClick(params: {
+  dropped: boolean;
+  maxDisplacementPx: number;
+  elapsedMs: number;
+  thresholdPx?: number;
+  maxElapsedMs?: number;
+}): boolean {
+  const threshold = params.thresholdPx ?? 10;
+  const maxElapsed = params.maxElapsedMs ?? 450;
+  if (params.dropped) return false;
+  if (params.elapsedMs > maxElapsed) return false;
+  return params.maxDisplacementPx < threshold;
+}
+
+/**
+ * Tracks a single HTML5 drag session starting at `(startX, startY)`.
+ * Returns a cleanup/finish callback to invoke inside `onDragEnd`: if the drag ended
+ * quickly without a drop and the pointer never moved beyond `thresholdPx`, invokes
+ * `onRecoverClick()` so micro-drag clicks on `draggable` file rows/tabs always switch files on the first click.
+ */
+export function startClickSafeDragSession(
+  startX: number,
+  startY: number,
+  onRecoverClick: () => void,
+  thresholdPx = 10
+): () => void {
+  if (typeof window === 'undefined') {
+    return () => {};
+  }
+  const startedAt = Date.now();
+  let maxDisplacementPx = 0;
+  let dropped = false;
+  let cleaned = false;
+
+  const updatePoint = (clientX: number, clientY: number) => {
+    if (clientX === 0 && clientY === 0) return;
+    const dist = Math.hypot(clientX - startX, clientY - startY);
+    if (dist > maxDisplacementPx) {
+      maxDisplacementPx = dist;
+    }
+  };
+
+  const onWindowDragOver = (ev: DragEvent) => {
+    updatePoint(ev.clientX, ev.clientY);
+  };
+  const onWindowDrop = () => {
+    dropped = true;
+  };
+
+  window.addEventListener('dragover', onWindowDragOver, true);
+  window.addEventListener('drop', onWindowDrop, true);
+
+  return () => {
+    if (cleaned) return;
+    cleaned = true;
+    window.removeEventListener('dragover', onWindowDragOver, true);
+    window.removeEventListener('drop', onWindowDrop, true);
+    const elapsedMs = Date.now() - startedAt;
+    if (
+      shouldRecoverSwallowedDragClick({
+        dropped,
+        maxDisplacementPx,
+        elapsedMs,
+        thresholdPx,
+      })
+    ) {
+      onRecoverClick();
+    }
+  };
+}
+
+/**
  * Determines whether dropping onto `<main>` should open in the primary editor
  * or open/replace the right-side split comparison pane (`SecondarySplitPane`).
  *

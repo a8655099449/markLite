@@ -3521,3 +3521,30 @@ export function subscribeNativeClipboardChanged(onChange: () => void): () => voi
   };
 }
 
+export interface NativeAppMemoryStatsPayload {
+  mainProcessBytes: number;
+  webviewProcessBytes: number;
+  totalWorkingSetBytes: number;
+  privateBytes: number;
+  systemTotalBytes: number;
+  systemAvailableBytes: number;
+}
+
+export async function getAppMemoryStatsNative(): Promise<NativeAppMemoryStatsPayload | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  try {
+    const res = await invoke<NativeAppMemoryStatsPayload>('get_app_memory_stats');
+    if (!res || typeof res !== 'object') return null;
+    return {
+      mainProcessBytes: Math.max(0, Number(res.mainProcessBytes) || 0),
+      webviewProcessBytes: Math.max(0, Number(res.webviewProcessBytes) || 0),
+      totalWorkingSetBytes: Math.max(0, Number(res.totalWorkingSetBytes) || 0),
+      privateBytes: Math.max(0, Number(res.privateBytes) || 0),
+      systemTotalBytes: Math.max(0, Number(res.systemTotalBytes) || 0),
+      systemAvailableBytes: Math.max(0, Number(res.systemAvailableBytes) || 0),
+    };
+  } catch {
+    return null;
+  }
+}

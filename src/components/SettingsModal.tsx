@@ -37,6 +37,7 @@ import type {
   CanvasWidthMode,
   DiskSearchScope,
   EditorSettings,
+  MarkdownDocument,
   SaveMode,
   ThemeCategory,
   ThemeConfig,
@@ -48,11 +49,22 @@ import {
   getDiskScopeLabel,
   type DiskIndexStatus,
 } from '../utils/diskSearch';
+import { getInMemoryBinaryCacheByteStats } from '../utils/docBinaryStore';
+import {
+  appendMemorySample,
+  buildAppMemorySnapshot,
+  buildMemorySparklineGeometry,
+  formatMemoryBytes as formatMonitorBytes,
+  readBrowserJsHeapStats,
+  type AppMemorySnapshot,
+  type MemoryTrendSample,
+} from '../utils/memoryMonitor';
 import {
   DEFAULT_QUICK_LAUNCHER_HOTKEY,
   QUICK_LAUNCHER_HOTKEY_PRESETS,
   formatHeldModifiers,
   formatKeyboardEventToHotkey,
+  getAppMemoryStatsNative,
   getAutoLaunchEnabledNative,
   getPdfRuntimeStatus,
   getQuickLauncherHotkeyStatusNative,
@@ -125,6 +137,9 @@ interface SettingsModalProps {
   onAddDiskSearchCustomDir?: () => void;
   onRemoveDiskSearchCustomDir?: (dir: string) => void;
   updateController: DesktopUpdateController;
+  documents?: readonly MarkdownDocument[];
+  imageAssets?: Record<string, string>;
+  onReleaseIdleCaches?: () => { releasedBinaryEntries: number };
 }
 
 const SETTINGS_CATEGORIES: ReadonlyArray<{
@@ -137,6 +152,7 @@ const SETTINGS_CATEGORIES: ReadonlyArray<{
   { id: 'editor', label: '编辑与书写', labelEn: 'Editor & Writing', iconName: 'editor' },
   { id: 'storage', label: '文件与图床', labelEn: 'Files & Search', iconName: 'storage' },
   { id: 'sync', label: '同步与备份', labelEn: 'Sync & Backup', iconName: 'sync' },
+  { id: 'monitor', label: '资源监控', labelEn: 'Memory Monitor', iconName: 'monitor' },
   { id: 'about', label: '系统与关于', labelEn: 'System & About', iconName: 'about' },
 ];
 
@@ -269,6 +285,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onAddDiskSearchCustomDir,
   onRemoveDiskSearchCustomDir,
   updateController,
+  documents = [],
+  imageAssets = {},
+  onReleaseIdleCaches,
 }) => {
   const { updateResult, checking: checkingUpdate, installer, check } =
     updateController;
@@ -314,6 +333,61 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [autoLaunchEnabled, setAutoLaunchEnabled] = useState(false);
   const [autoLaunchBusy, setAutoLaunchBusy] = useState(false);
   const [autoLaunchHint, setAutoLaunchHint] = useState<string | null>(null);
+  const [memSnapshot, setMemSnapshot] = useState<AppMemorySnapshot | null>(null);
+  const [memHistory, setMemHistory] = useState<MemoryTrendSample[]>([]);
+  const [monitorAutoRefresh, setMonitorAutoRefresh] = useState(true);
+  const [monitorSampling, setMonitorSampling] = useState(false);
+  const [monitorActionHint, setMonitorActionHint] = useState<string | null>(null);
+  const monitorInputsRef = useRef({
+    documents,
+    imageAssets,
+    diskIndexStatus,
+  });
+  monitorInputsRef.current = {
+    documents,
+    imageAssets,
+    diskIndexStatus,
+  };
+
+  const sampleMemoryNow = React.useCallback(async () => {
+    setMonitorSampling(true);
+    try {
+      const nativeStats = isNative ? await getAppMemoryStatsNative() : null;
+      const jsHeapStats = readBrowserJsHeapStats();
+      const binaryStats = getInMemoryBinaryCacheByteStats();
+      const latestInputs = monitorInputsRef.current;
+      const snap = buildAppMemorySnapshot({
+        nativeStats,
+        jsHeapStats,
+        documents: latestInputs.documents,
+        imageAssets: latestInputs.imageAssets,
+        binaryStats,
+        diskIndexStatus: latestInputs.diskIndexStatus,
+      });
+      setMemSnapshot(snap);
+      setMemHistory((prev) =>
+        appendMemorySample(prev, {
+          timestamp: snap.sampledAt,
+          bytes: snap.headlineBytes,
+        })
+      );
+    } finally {
+      setMonitorSampling(false);
+    }
+  }, [isNative]);
+
+  useEffect(() => {
+    if (!open || activeCategory !== 'monitor') return;
+    setMonitorActionHint(null);
+    void sampleMemoryNow();
+    if (!monitorAutoRefresh) return;
+    const timer = window.setInterval(() => {
+      void sampleMemoryNow();
+    }, 2000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [open, activeCategory, monitorAutoRefresh, sampleMemoryNow]);
 
   const primaryWorkspaceDir = workspaceRootPaths[0] || '';
 
@@ -1970,7 +2044,335 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             )}
 
-            {/* 5. 系统与关于 */}
+            {/* 5. 资源监控 */}
+            {activeCategory === 'monitor' && (() => {
+              const activeSnap =
+                memSnapshot ??
+                buildAppMemorySnapshot({
+                  nativeStats: null,
+                  jsHeapStats: readBrowserJsHeapStats(),
+                  documents,
+                  imageAssets,
+                  binaryStats: getInMemoryBinaryCacheByteStats(),
+                  diskIndexStatus,
+                });
+              const spark = buildMemorySparklineGeometry(memHistory, 360, 56);
+              const sourceLabel =
+                activeSnap.source === 'native'
+                  ? tr(
+                      '桌面进程总工作集（Rust 核心 + WebView 渲染器）',
+                      'Desktop Total Working Set (Rust Core + WebView)'
+                    )
+                  : activeSnap.source === 'js-heap'
+                    ? tr(
+                        '渲染引擎 JS 堆内存（V8 Heap）',
+                        'Renderer JS Heap (V8 Heap)'
+                      )
+                    : tr(
+                        '应用内活跃文档与资源缓冲区',
+                        'In-App Document & Asset Buffers'
+                      );
+              const healthText =
+                activeSnap.healthStatus === 'elevated'
+                  ? tr('偏高', 'Elevated')
+                  : activeSnap.healthStatus === 'moderate'
+                    ? tr('适中', 'Moderate')
+                    : tr('正常', 'Nominal');
+              const healthClass =
+                activeSnap.healthStatus === 'elevated'
+                  ? 'text-red-600 dark:text-red-400 font-medium'
+                  : activeSnap.healthStatus === 'moderate'
+                    ? 'text-amber-600 dark:text-amber-400 font-medium'
+                    : 'text-emerald-600 dark:text-emerald-400 font-medium';
+
+              const breakdownRows: Array<{
+                key: string;
+                label: string;
+                detail: string;
+                value: string;
+              }> = [];
+
+              if (activeSnap.native) {
+                breakdownRows.push(
+                  {
+                    key: 'rust-core',
+                    label: tr('Rust 原生核心进程', 'Rust Native Core Process'),
+                    detail: tr('主窗口与文件系统调度工作集', 'Main process working set'),
+                    value: formatMonitorBytes(activeSnap.native.mainProcessBytes),
+                  },
+                  {
+                    key: 'webview-tree',
+                    label: tr('WebView 渲染子进程树', 'WebView Renderer Subprocesses'),
+                    detail: tr('页面排版、GPU 合成与脚本引擎', 'UI layout, compositing & script runtime'),
+                    value: formatMonitorBytes(activeSnap.native.webviewProcessBytes),
+                  },
+                  {
+                    key: 'private-commit',
+                    label: tr('进程树私有提交内存', 'Process Tree Private Committed'),
+                    detail: tr('不含系统共享 DLL 的独占物理与虚拟页', 'Private pages excluding shared OS libraries'),
+                    value: formatMonitorBytes(activeSnap.native.privateBytes),
+                  }
+                );
+                if (activeSnap.native.systemTotalBytes > 0) {
+                  breakdownRows.push({
+                    key: 'sys-ram',
+                    label: tr('系统可用 / 物理总内存', 'System Available / Total RAM'),
+                    detail: tr('当前主机物理内存余量', 'Host physical memory headroom'),
+                    value: `${formatMonitorBytes(activeSnap.native.systemAvailableBytes)} / ${formatMonitorBytes(activeSnap.native.systemTotalBytes)}`,
+                  });
+                }
+              }
+
+              if (activeSnap.jsHeap) {
+                breakdownRows.push({
+                  key: 'js-heap',
+                  label: tr('JS 堆已用 / 已分配', 'JS Heap Used / Allocated'),
+                  detail:
+                    activeSnap.jsHeap.jsHeapSizeLimit > 0
+                      ? tr(
+                          `堆上限 ${formatMonitorBytes(activeSnap.jsHeap.jsHeapSizeLimit)}`,
+                          `Heap limit ${formatMonitorBytes(activeSnap.jsHeap.jsHeapSizeLimit)}`
+                        )
+                      : tr('前端运行时对象占用', 'Frontend runtime object heap'),
+                  value: `${formatMonitorBytes(activeSnap.jsHeap.usedJSHeapSize)} / ${formatMonitorBytes(activeSnap.jsHeap.totalJSHeapSize)}`,
+                });
+              }
+
+              breakdownRows.push(
+                {
+                  key: 'open-docs',
+                  label: tr('已打开文档文本缓冲', 'Open Document Text Buffers'),
+                  detail:
+                    activeSnap.breakdown.dirtyDocCount > 0
+                      ? tr(
+                          `${activeSnap.breakdown.openDocCount} 篇打开文档 · ${activeSnap.breakdown.dirtyDocCount} 篇未保存`,
+                          `${activeSnap.breakdown.openDocCount} open · ${activeSnap.breakdown.dirtyDocCount} unsaved`
+                        )
+                      : tr(
+                          `${activeSnap.breakdown.openDocCount} 篇打开文档（UTF-8 内存文本）`,
+                          `${activeSnap.breakdown.openDocCount} open documents in UTF-8 memory`
+                        ),
+                  value: formatMonitorBytes(activeSnap.breakdown.docTextBytes),
+                },
+                {
+                  key: 'img-cache',
+                  label: tr('图片预览内存缓存', 'Image Preview Memory Cache'),
+                  detail: tr(
+                    `${activeSnap.breakdown.imageAssetCount} 项去重内联与本地图片资源`,
+                    `${activeSnap.breakdown.imageAssetCount} deduplicated image preview assets`
+                  ),
+                  value: formatMonitorBytes(activeSnap.breakdown.imageAssetBytes),
+                },
+                {
+                  key: 'binary-lru',
+                  label: tr('二进制格式驻留缓存', 'Binary Format LRU Cache'),
+                  detail: tr(
+                    `${activeSnap.breakdown.binaryCacheEntries} 项驻留（PDF / EPUB / DOCX / 压缩包）`,
+                    `${activeSnap.breakdown.binaryCacheEntries} cached entries (PDF / EPUB / DOCX / Archive)`
+                  ),
+                  value: formatMonitorBytes(activeSnap.breakdown.binaryCacheBytes),
+                },
+                {
+                  key: 'disk-index',
+                  label: tr('全盘全文检索索引', 'Full-Disk Search Index'),
+                  detail: tr(
+                    `${activeSnap.breakdown.diskIndexFiles} 个已索引文档摘要`,
+                    `${activeSnap.breakdown.diskIndexFiles} indexed files in memory`
+                  ),
+                  value: formatMonitorBytes(activeSnap.breakdown.diskIndexBytes),
+                }
+              );
+
+              return (
+                <div className="space-y-3.5" data-testid="settings-memory-monitor">
+                  {/* Headline Footprint & Live Sampling Controls */}
+                  <div className="flex flex-wrap items-start justify-between gap-4 pb-3 border-b border-hairline/70">
+                    <div className="min-w-0 space-y-1">
+                      <div className="text-[11px] text-ink-muted">
+                        {sourceLabel}
+                      </div>
+                      <div className="text-2xl font-semibold font-mono tabular-nums text-ink tracking-tight">
+                        {formatMonitorBytes(activeSnap.headlineBytes)}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted tabular-nums">
+                        <span>
+                          {tr('负载状态：', 'Load: ')}
+                          <span className={healthClass}>{healthText}</span>
+                        </span>
+                        {activeSnap.utilizationPercent !== null &&
+                          activeSnap.ceilingBytes > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>
+                                {tr('占比 ', '')}
+                                {activeSnap.utilizationPercent}%
+                                {tr(
+                                  `（上限 ${formatMonitorBytes(activeSnap.ceilingBytes)}）`,
+                                  ` of ${formatMonitorBytes(activeSnap.ceilingBytes)}`
+                                )}
+                              </span>
+                            </>
+                          )}
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {tr('采样于 ', 'Sampled ')}
+                          {new Date(activeSnap.sampledAt).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            second: '2-digit',
+                          })}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        aria-pressed={monitorAutoRefresh}
+                        onClick={() => setMonitorAutoRefresh((prev) => !prev)}
+                        className={`px-2.5 py-1.5 rounded-lg border text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          monitorAutoRefresh
+                            ? 'border-accent/50 bg-accent-soft/60 text-ink font-medium'
+                            : 'border-hairline bg-canvas text-ink-secondary hover:text-ink hover:bg-subtle'
+                        }`}
+                      >
+                        {monitorAutoRefresh
+                          ? tr('自动采样 (2s)', 'Auto (2s)')
+                          : tr('已暂停自动采样', 'Paused')}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void sampleMemoryNow();
+                        }}
+                        disabled={monitorSampling}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs text-ink-secondary hover:text-ink disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${monitorSampling ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
+                        />
+                        <span>{tr('立即刷新', 'Refresh')}</span>
+                      </button>
+
+                      {onReleaseIdleCaches && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const { releasedBinaryEntries } = onReleaseIdleCaches();
+                            setMonitorActionHint(
+                              releasedBinaryEntries > 0
+                                ? tr(
+                                    `已释放 ${releasedBinaryEntries} 项非活跃文档的二进制缓存与检索分词缓存`,
+                                    `Released ${releasedBinaryEntries} inactive binary cache entries and search buffers`
+                                  )
+                                : tr(
+                                    '已清理检索分词缓存，当前无额外闲置二进制缓存',
+                                    'Cleared transient search cache; no idle binary buffers remained'
+                                  )
+                            );
+                            void sampleMemoryNow();
+                          }}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs text-ink-secondary hover:text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>{tr('清理空闲缓存', 'Release Idle Cache')}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {monitorActionHint && (
+                    <p className="text-xs text-accent leading-relaxed">
+                      {monitorActionHint}
+                    </p>
+                  )}
+
+                  {/* 30-Sample Memory Trend Sparkline (Single-Elevation Surface) */}
+                  <div className="rounded-xl border border-hairline bg-canvas p-3.5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="font-medium text-ink">
+                        {tr('实时内存曲线（最近 30 次采样）', 'Live Memory Trend (Last 30 Samples)')}
+                      </span>
+                      <div className="flex items-center gap-2 text-ink-muted font-mono tabular-nums">
+                        <span>
+                          {tr('最低 ', 'Min ')}
+                          {formatMonitorBytes(spark.minBytes || activeSnap.headlineBytes)}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {tr('峰值 ', 'Peak ')}
+                          {formatMonitorBytes(spark.maxBytes || activeSnap.headlineBytes)}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-ink font-medium">
+                          {tr('当前 ', 'Now ')}
+                          {formatMonitorBytes(activeSnap.headlineBytes)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <svg
+                      viewBox="0 0 360 56"
+                      preserveAspectRatio="none"
+                      aria-label={tr('内存占用趋势折线图', 'Memory usage trend sparkline')}
+                      className="w-full h-11 block overflow-visible"
+                    >
+                      <path
+                        d={spark.areaPath}
+                        fill="var(--accent)"
+                        fillOpacity="0.11"
+                      />
+                      <polyline
+                        fill="none"
+                        stroke="var(--accent)"
+                        strokeWidth="1.75"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        points={spark.linePoints}
+                      />
+                    </svg>
+                  </div>
+
+                  {/* Flat High-Density Memory Breakdown Table */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-medium text-ink">
+                        {tr('内存分项明细', 'Memory Footprint Breakdown')}
+                      </span>
+                      <span className="text-[11px] text-ink-muted font-mono tabular-nums">
+                        {tr('应用内可追踪缓冲合计 ', 'Tracked buffers ')}
+                        {formatMonitorBytes(activeSnap.breakdown.trackedAppBufferBytes)}
+                      </span>
+                    </div>
+
+                    <div className="rounded-xl border border-hairline bg-canvas divide-y divide-hairline/70">
+                      {breakdownRows.map((row) => (
+                        <div
+                          key={row.key}
+                          className="flex items-center justify-between gap-4 px-3.5 py-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-medium text-ink truncate">
+                              {row.label}
+                            </div>
+                            <div className="text-[11px] text-ink-muted truncate">
+                              {row.detail}
+                            </div>
+                          </div>
+                          <div className="font-mono tabular-nums font-medium text-ink whitespace-nowrap shrink-0">
+                            {row.value}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 6. 系统与关于 */}
             {activeCategory === 'about' && (
               <div className="space-y-5">
                 {/* Version & Update Header Row */}

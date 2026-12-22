@@ -3058,6 +3058,330 @@ fn kill_process_by_pid(pid: u32) -> Result<bool, String> {
     }
 }
 
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppMemoryStatsPayload {
+    main_process_bytes: u64,
+    webview_process_bytes: u64,
+    total_working_set_bytes: u64,
+    private_bytes: u64,
+    system_total_bytes: u64,
+    system_available_bytes: u64,
+}
+
+#[cfg(windows)]
+fn collect_platform_app_memory_stats() -> AppMemoryStatsPayload {
+    use std::collections::{HashMap, HashSet};
+    use std::mem::{size_of, zeroed};
+
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const INVALID_HANDLE_VALUE: isize = -1;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const PROCESS_VM_READ: u32 = 0x0010;
+
+    #[repr(C)]
+    struct MemoryStatusEx {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    #[repr(C)]
+    struct ProcessMemoryCountersEx {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+        private_usage: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+        fn GetCurrentProcess() -> isize;
+        fn GetCurrentProcessId() -> u32;
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> isize;
+        fn Process32FirstW(h_snapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(h_snapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> isize;
+        fn K32GetProcessMemoryInfo(
+            process: isize,
+            ppsmem_counters: *mut ProcessMemoryCountersEx,
+            cb: u32,
+        ) -> i32;
+        fn CloseHandle(h_object: isize) -> i32;
+    }
+
+    unsafe fn query_handle_memory(handle: isize) -> Option<(u64, u64)> {
+        let mut counters: ProcessMemoryCountersEx = zeroed();
+        counters.cb = size_of::<ProcessMemoryCountersEx>() as u32;
+        if K32GetProcessMemoryInfo(handle, &mut counters, counters.cb) != 0 {
+            let ws = counters.working_set_size as u64;
+            let priv_bytes = if counters.private_usage > 0 {
+                counters.private_usage as u64
+            } else {
+                counters.pagefile_usage as u64
+            };
+            Some((ws, priv_bytes))
+        } else {
+            None
+        }
+    }
+
+    unsafe fn query_pid_memory(pid: u32, root_pid: u32) -> Option<(u64, u64)> {
+        let mut handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid);
+        if handle == 0 {
+            handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        }
+        if handle != 0 {
+            let res = query_handle_memory(handle);
+            let _ = CloseHandle(handle);
+            if res.is_some() {
+                return res;
+            }
+        }
+        if pid == root_pid {
+            return query_handle_memory(GetCurrentProcess());
+        }
+        None
+    }
+
+    let mut payload = AppMemoryStatsPayload::default();
+
+    unsafe {
+        let mut mem_status: MemoryStatusEx = zeroed();
+        mem_status.dw_length = size_of::<MemoryStatusEx>() as u32;
+        if GlobalMemoryStatusEx(&mut mem_status) != 0 {
+            payload.system_total_bytes = mem_status.ull_total_phys;
+            payload.system_available_bytes = mem_status.ull_avail_phys;
+        }
+
+        let root_pid = GetCurrentProcessId();
+        if let Some((ws, priv_b)) = query_pid_memory(root_pid, root_pid) {
+            payload.main_process_bytes = ws;
+            payload.private_bytes = priv_b;
+        }
+
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap != 0 && snap != INVALID_HANDLE_VALUE {
+            let mut children_map: HashMap<u32, Vec<u32>> = HashMap::new();
+            let mut entry: ProcessEntry32W = zeroed();
+            entry.dw_size = size_of::<ProcessEntry32W>() as u32;
+            if Process32FirstW(snap, &mut entry) != 0 {
+                loop {
+                    if entry.th32_process_id != 0 && entry.th32_process_id != entry.th32_parent_process_id {
+                        children_map
+                            .entry(entry.th32_parent_process_id)
+                            .or_default()
+                            .push(entry.th32_process_id);
+                    }
+                    if Process32NextW(snap, &mut entry) == 0 {
+                        break;
+                    }
+                }
+            }
+            let _ = CloseHandle(snap);
+
+            let mut visited: HashSet<u32> = HashSet::new();
+            visited.insert(root_pid);
+            let mut queue: Vec<u32> = vec![root_pid];
+            while let Some(parent) = queue.pop() {
+                if let Some(kids) = children_map.get(&parent) {
+                    for &kid in kids {
+                        if visited.insert(kid) {
+                            queue.push(kid);
+                            if let Some((ws, priv_b)) = query_pid_memory(kid, root_pid) {
+                                payload.webview_process_bytes =
+                                    payload.webview_process_bytes.saturating_add(ws);
+                                payload.private_bytes =
+                                    payload.private_bytes.saturating_add(priv_b);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    payload.total_working_set_bytes = payload
+        .main_process_bytes
+        .saturating_add(payload.webview_process_bytes);
+    payload
+}
+
+#[cfg(target_os = "macos")]
+fn collect_platform_app_memory_stats() -> AppMemoryStatsPayload {
+    use std::collections::{HashMap, HashSet};
+
+    let mut payload = AppMemoryStatsPayload::default();
+    let root_pid = std::process::id();
+
+    if let Ok(out) = Command::new("ps").args(["-axo", "pid=,ppid=,rss="]).output() {
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut rss_by_pid: HashMap<u32, u64> = HashMap::new();
+        let mut children_map: HashMap<u32, Vec<u32>> = HashMap::new();
+        for line in text.lines() {
+            let mut parts = line.split_whitespace();
+            let (Some(pid_s), Some(ppid_s), Some(rss_s)) =
+                (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            if let (Ok(pid), Ok(ppid), Ok(rss_kb)) = (
+                pid_s.parse::<u32>(),
+                ppid_s.parse::<u32>(),
+                rss_s.parse::<u64>(),
+            ) {
+                rss_by_pid.insert(pid, rss_kb.saturating_mul(1024));
+                if pid != ppid {
+                    children_map.entry(ppid).or_default().push(pid);
+                }
+            }
+        }
+
+        payload.main_process_bytes = rss_by_pid.get(&root_pid).copied().unwrap_or(0);
+        let mut visited: HashSet<u32> = HashSet::new();
+        visited.insert(root_pid);
+        let mut queue: Vec<u32> = vec![root_pid];
+        while let Some(parent) = queue.pop() {
+            if let Some(kids) = children_map.get(&parent) {
+                for &kid in kids {
+                    if visited.insert(kid) {
+                        queue.push(kid);
+                        if let Some(&kid_bytes) = rss_by_pid.get(&kid) {
+                            payload.webview_process_bytes =
+                                payload.webview_process_bytes.saturating_add(kid_bytes);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(out) = Command::new("sysctl").args(["-n", "hw.memsize"]).output() {
+        if let Ok(total) = String::from_utf8_lossy(&out.stdout).trim().parse::<u64>() {
+            payload.system_total_bytes = total;
+        }
+    }
+
+    if let Ok(out) = Command::new("vm_stat").output() {
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut page_size: u64 = 4096;
+        let mut avail_pages: u64 = 0;
+        for line in text.lines() {
+            if line.contains("page size of") {
+                for tok in line.split_whitespace() {
+                    if let Ok(sz) = tok.parse::<u64>() {
+                        if sz >= 4096 {
+                            page_size = sz;
+                            break;
+                        }
+                    }
+                }
+            } else if line.starts_with("Pages free:")
+                || line.starts_with("Pages inactive:")
+                || line.starts_with("Pages speculative:")
+            {
+                if let Some(val_part) = line.split(':').nth(1) {
+                    let digits = val_part.trim().trim_end_matches('.');
+                    if let Ok(pages) = digits.parse::<u64>() {
+                        avail_pages = avail_pages.saturating_add(pages);
+                    }
+                }
+            }
+        }
+        if avail_pages > 0 {
+            payload.system_available_bytes = avail_pages.saturating_mul(page_size);
+        }
+    }
+
+    payload.total_working_set_bytes = payload
+        .main_process_bytes
+        .saturating_add(payload.webview_process_bytes);
+    payload.private_bytes = payload.total_working_set_bytes;
+    payload
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn collect_platform_app_memory_stats() -> AppMemoryStatsPayload {
+    let mut payload = AppMemoryStatsPayload::default();
+
+    if let Ok(status_text) = fs::read_to_string("/proc/self/status") {
+        for line in status_text.lines() {
+            if let Some(rest) = line.strip_prefix("VmRSS:") {
+                if let Some(kb_str) = rest.split_whitespace().next() {
+                    if let Ok(kb) = kb_str.parse::<u64>() {
+                        payload.main_process_bytes = kb.saturating_mul(1024);
+                    }
+                }
+            } else if let Some(rest) = line.strip_prefix("RssAnon:") {
+                if let Some(kb_str) = rest.split_whitespace().next() {
+                    if let Ok(kb) = kb_str.parse::<u64>() {
+                        payload.private_bytes = kb.saturating_mul(1024);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(meminfo_text) = fs::read_to_string("/proc/meminfo") {
+        for line in meminfo_text.lines() {
+            if let Some(rest) = line.strip_prefix("MemTotal:") {
+                if let Some(kb_str) = rest.split_whitespace().next() {
+                    if let Ok(kb) = kb_str.parse::<u64>() {
+                        payload.system_total_bytes = kb.saturating_mul(1024);
+                    }
+                }
+            } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+                if let Some(kb_str) = rest.split_whitespace().next() {
+                    if let Ok(kb) = kb_str.parse::<u64>() {
+                        payload.system_available_bytes = kb.saturating_mul(1024);
+                    }
+                }
+            }
+        }
+    }
+
+    payload.total_working_set_bytes = payload
+        .main_process_bytes
+        .saturating_add(payload.webview_process_bytes);
+    if payload.private_bytes == 0 {
+        payload.private_bytes = payload.total_working_set_bytes;
+    }
+    payload
+}
+
+#[tauri::command]
+fn get_app_memory_stats() -> AppMemoryStatsPayload {
+    collect_platform_app_memory_stats()
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SystemNetworkInfo {
@@ -8314,6 +8638,7 @@ fn main() {
             query_listening_ports,
             kill_process_by_pid,
             get_system_network_info,
+            get_app_memory_stats,
             list_native_clipboard_history,
             record_native_clipboard_text,
             write_native_clipboard_item,

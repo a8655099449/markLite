@@ -1694,6 +1694,53 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
     markdownRef.current = markdown;
     const onChangeRef = useRef(onChange);
     onChangeRef.current = onChange;
+    const blocksRef = useRef(blocks);
+    blocksRef.current = blocks;
+    const activeEditStateRef = useRef({
+      editingBlockId,
+      editingLineIndex,
+      draftRaw,
+      appendingNew,
+      newParagraphDraft,
+    });
+    activeEditStateRef.current = {
+      editingBlockId,
+      editingLineIndex,
+      draftRaw,
+      appendingNew,
+      newParagraphDraft,
+    };
+
+    useEffect(() => {
+      return () => {
+        if (skipNextBlurRef.current) return;
+        const st = activeEditStateRef.current;
+        const baseMd = markdownRef.current;
+        if (st.editingBlockId) {
+          const blk = blocksRef.current.find((b) => b.id === st.editingBlockId);
+          if (blk) {
+            const next = replaceBlockLines(baseMd, blk.startLine, blk.endLine, st.draftRaw);
+            if (next !== baseMd) {
+              onChangeRef.current(next);
+            }
+          }
+        } else if (st.editingLineIndex !== null) {
+          const next = replaceBlockLines(
+            baseMd,
+            st.editingLineIndex,
+            st.editingLineIndex,
+            st.draftRaw
+          );
+          if (next !== baseMd) {
+            onChangeRef.current(next);
+          }
+        } else if (st.appendingNew && st.newParagraphDraft.trim()) {
+          const sep =
+            baseMd.trim() === '' ? '' : baseMd.endsWith('\n\n') ? '' : '\n\n';
+          onChangeRef.current(`${baseMd}${sep}${st.newParagraphDraft}`);
+        }
+      };
+    }, []);
     const programmaticScrollUntilRef = useRef<number>(0);
     const lastUserScrollAtRef = useRef<number>(0);
 

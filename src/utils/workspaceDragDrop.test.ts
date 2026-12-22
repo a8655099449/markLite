@@ -12,6 +12,7 @@ import {
   resolveViewportDropZone,
   serializeSidebarDragPayload,
   setActiveSidebarDragPayload,
+  shouldRecoverSwallowedDragClick,
   type WorkspaceFolderTargetSource,
 } from './workspaceDragDrop';
 
@@ -221,3 +222,46 @@ test('resolveSmartNewFileTarget falls back to first mounted folder, defaultDocDi
   });
   assert.deepEqual(draftTarget, { kind: 'draft' });
 });
+
+test('shouldRecoverSwallowedDragClick recovers micro-jitter clicks swallowed by HTML5 draggable without firing on real drags or drops', () => {
+  // 4px pointer jitter during a normal 110ms click with no drop -> recover click!
+  assert.equal(
+    shouldRecoverSwallowedDragClick({
+      dropped: false,
+      maxDisplacementPx: 4.2,
+      elapsedMs: 110,
+    }),
+    true
+  );
+
+  // Real drag beyond 10px threshold -> do NOT treat as click
+  assert.equal(
+    shouldRecoverSwallowedDragClick({
+      dropped: false,
+      maxDisplacementPx: 24,
+      elapsedMs: 180,
+    }),
+    false
+  );
+
+  // Completed drop onto target -> do NOT fire duplicate click
+  assert.equal(
+    shouldRecoverSwallowedDragClick({
+      dropped: true,
+      maxDisplacementPx: 2,
+      elapsedMs: 90,
+    }),
+    false
+  );
+
+  // Long press hold (> 450ms) -> cancelled drag, not a normal click
+  assert.equal(
+    shouldRecoverSwallowedDragClick({
+      dropped: false,
+      maxDisplacementPx: 3,
+      elapsedMs: 620,
+    }),
+    false
+  );
+});
+

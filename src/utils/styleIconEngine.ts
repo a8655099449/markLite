@@ -2,11 +2,12 @@ import { getThemeById } from '../constants/themes';
 import type { ThemeArchetype, ThemeConfig, ThemeId } from '../types/editor';
 
 export const STYLE_ICON_NAMES = [
-  // Settings modal left navigation (5)
+  // Settings modal left navigation (6)
   'appearance',
   'editor',
   'storage',
   'sync',
+  'monitor',
   'about',
   // TopHeader persistent toolbar (10)
   'sidebar',
@@ -259,6 +260,19 @@ const CORE_GEOMETRY: Record<StyleIconName, CoreNodeDef[]> = {
     },
     { tag: 'path', attrs: { d: 'M9.8 13.5 12 11.3l2.2 2.2' } },
     { tag: 'path', attrs: { d: 'M12 11.3v4.5' } },
+  ],
+  monitor: [
+    {
+      tag: 'rect',
+      attrs: { x: 2.8, y: 3.8, width: 18.4, height: 13.2, rx: 2.2 },
+      fillable: true,
+    },
+    {
+      tag: 'polyline',
+      attrs: { points: '6.2 11.4 9.1 11.4 10.7 8.1 13.1 13.7 14.8 10.4 17.8 10.4' },
+    },
+    { tag: 'line', attrs: { x1: 12, y1: 17, x2: 12, y2: 20.2 } },
+    { tag: 'line', attrs: { x1: 8.2, y1: 20.2, x2: 15.8, y2: 20.2 } },
   ],
   about: [
     { tag: 'circle', attrs: { cx: 12, cy: 12, r: 9.2 }, fillable: true },

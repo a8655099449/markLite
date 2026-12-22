@@ -40,11 +40,22 @@ export interface TodoOutlineItem {
   updatedAt: number;
 }
 
+export const PRIMARY_TODO_SPLIT_ID = 'main';
+
+export interface TodoSplitPane {
+  id: string;
+  title: string;
+  items: TodoOutlineItem[];
+  updatedAt: number;
+}
+
 export interface TodoBoardDocument {
   format: 'marklite-todo';
   version: 2;
   title: string;
+  mainSplitTitle?: string;
   items: TodoOutlineItem[];
+  splits?: TodoSplitPane[];
   updatedAt: number;
 }
 
@@ -342,6 +353,41 @@ function normalizeV2OutlineItem(raw: unknown, idx: number): TodoOutlineItem | nu
         ? obj.updatedAt
         : now,
   });
+}
+
+function normalizeSplitPane(raw: unknown, idx: number): TodoSplitPane | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const now = Date.now();
+  const rawItems = Array.isArray(obj.items) ? obj.items : [];
+  const normalizedItems = normalizeOutlineHierarchy(
+    rawItems
+      .map((entry, itemIdx) => normalizeV2OutlineItem(entry, itemIdx))
+      .filter((x): x is TodoOutlineItem => x !== null)
+  );
+  const rawId = typeof obj.id === 'string' ? obj.id.trim() : '';
+  const id =
+    rawId && rawId !== PRIMARY_TODO_SPLIT_ID
+      ? rawId
+      : `split-${idx + 2}-${now.toString(36)}`;
+  const title =
+    typeof obj.title === 'string' && obj.title.trim()
+      ? obj.title.trim()
+      : `分栏 ${idx + 2}`;
+  const updatedAt =
+    typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt)
+      ? obj.updatedAt
+      : now;
+
+  return {
+    id,
+    title,
+    items:
+      normalizedItems.length > 0
+        ? normalizedItems
+        : [createTodoOutlineItem({ text: '' })],
+    updatedAt,
+  };
 }
 
 interface LegacyNormalizedCard {
@@ -651,17 +697,42 @@ export function parseTodoJson(rawText: string, fallbackTitle = '待办清单'): 
             .map((entry, idx) => normalizeV2OutlineItem(entry, idx))
             .filter((x): x is TodoOutlineItem => x !== null)
         );
+        const rawSplits = Array.isArray(obj.splits) ? obj.splits : [];
+        const seenSplitIds = new Set<string>([PRIMARY_TODO_SPLIT_ID]);
+        const normalizedSplits: TodoSplitPane[] = [];
+        for (let sIdx = 0; sIdx < rawSplits.length; sIdx++) {
+          const pane = normalizeSplitPane(rawSplits[sIdx], sIdx);
+          if (!pane) continue;
+          let uniqueId = pane.id;
+          while (seenSplitIds.has(uniqueId)) {
+            uniqueId = `${pane.id}-${sIdx + 1}`;
+          }
+          seenSplitIds.add(uniqueId);
+          normalizedSplits.push(uniqueId === pane.id ? pane : { ...pane, id: uniqueId });
+        }
+        const mainSplitTitle =
+          typeof obj.mainSplitTitle === 'string' && obj.mainSplitTitle.trim()
+            ? obj.mainSplitTitle.trim()
+            : undefined;
+
+        const boardOut: TodoBoardDocument = {
+          format: 'marklite-todo',
+          version: 2,
+          title: resolvedTitle,
+          items:
+            normalized.length > 0
+              ? normalized
+              : [createTodoOutlineItem({ text: '' })],
+          updatedAt: resolvedUpdatedAt,
+        };
+        if (mainSplitTitle && normalizedSplits.length > 0) {
+          boardOut.mainSplitTitle = mainSplitTitle;
+        }
+        if (normalizedSplits.length > 0) {
+          boardOut.splits = normalizedSplits;
+        }
         return {
-          board: {
-            format: 'marklite-todo',
-            version: 2,
-            title: resolvedTitle,
-            items:
-              normalized.length > 0
-                ? normalized
-                : [createTodoOutlineItem({ text: '' })],
-            updatedAt: resolvedUpdatedAt,
-          },
+          board: boardOut,
           parseError: null,
         };
       }
@@ -714,8 +785,10 @@ export function parseTodoJson(rawText: string, fallbackTitle = '待办清单'): 
   }
 }
 
-export function serializeTodoBoard(board: TodoBoardDocument): string {
-  const normalizedItems = normalizeOutlineHierarchy(board.items).map((item) => {
+function cleanItemsForSerialization(items: readonly TodoOutlineItem[]): TodoOutlineItem[] {
+  const safeList =
+    items.length > 0 ? items : [createTodoOutlineItem({ text: '' })];
+  return normalizeOutlineHierarchy(safeList).map((item) => {
     const status = getItemTaskStatus(item);
     const out: TodoOutlineItem = {
       id: item.id,
@@ -738,6 +811,11 @@ export function serializeTodoBoard(board: TodoBoardDocument): string {
     }
     return out;
   });
+}
+
+export function serializeTodoBoard(board: TodoBoardDocument): string {
+  const normalizedItems = cleanItemsForSerialization(board.items);
+  const hasExtraSplits = Array.isArray(board.splits) && board.splits.length > 0;
 
   const clean: TodoBoardDocument = {
     format: 'marklite-todo',
@@ -746,7 +824,249 @@ export function serializeTodoBoard(board: TodoBoardDocument): string {
     items: normalizedItems,
     updatedAt: board.updatedAt || Date.now(),
   };
+
+  if (hasExtraSplits && board.splits) {
+    if (board.mainSplitTitle && board.mainSplitTitle.trim()) {
+      clean.mainSplitTitle = board.mainSplitTitle.trim();
+    }
+    clean.splits = board.splits.map((pane, idx) => ({
+      id: pane.id && pane.id !== PRIMARY_TODO_SPLIT_ID ? pane.id : createTodoId('split'),
+      title: pane.title?.trim() || `分栏 ${idx + 2}`,
+      items: cleanItemsForSerialization(pane.items),
+      updatedAt: pane.updatedAt || clean.updatedAt,
+    }));
+  }
+
   return `${JSON.stringify(clean, null, 2)}\n`;
+}
+
+/**
+ * Returns all Split panes of a `.todo` document in display order:
+ * index 0 is always the primary pane (`id: 'main'`, backed by `board.items`),
+ * followed by any additional panes in `board.splits`.
+ */
+export function getBoardSplitPanes(
+  board: TodoBoardDocument,
+  defaultMainTitle = '主分栏'
+): TodoSplitPane[] {
+  const primary: TodoSplitPane = {
+    id: PRIMARY_TODO_SPLIT_ID,
+    title: board.mainSplitTitle?.trim() || defaultMainTitle,
+    items: board.items,
+    updatedAt: board.updatedAt,
+  };
+  if (!board.splits || board.splits.length === 0) {
+    return [primary];
+  }
+  return [primary, ...board.splits];
+}
+
+/**
+ * Appends a brand-new independent Split pane to a `.todo` document.
+ */
+export function addBoardSplitPane(
+  board: TodoBoardDocument,
+  title?: string,
+  defaultMainTitle = '分栏 1'
+): { board: TodoBoardDocument; createdSplit: TodoSplitPane } {
+  const now = Date.now();
+  const existingSplits = board.splits || [];
+  const nextNumber = existingSplits.length + 2;
+  const createdSplit: TodoSplitPane = {
+    id: createTodoId('split'),
+    title: title?.trim() || `分栏 ${nextNumber}`,
+    items: [
+      createTodoOutlineItem({
+        kind: 'task',
+        text: '',
+        done: false,
+        depth: 0,
+        images: [],
+        createdAt: now,
+        updatedAt: now,
+      }),
+    ],
+    updatedAt: now,
+  };
+
+  return {
+    board: {
+      ...board,
+      mainSplitTitle: board.mainSplitTitle?.trim() || defaultMainTitle,
+      splits: [...existingSplits, createdSplit],
+      updatedAt: now,
+    },
+    createdSplit,
+  };
+}
+
+/**
+ * Updates `items` inside a specific Split pane (`'main'` or an extra split ID),
+ * normalizing hierarchy and guaranteeing at least one blank row when emptied.
+ */
+export function updateBoardSplitItems(
+  board: TodoBoardDocument,
+  splitId: string,
+  updater: (prevItems: TodoOutlineItem[]) => TodoOutlineItem[]
+): TodoBoardDocument {
+  const now = Date.now();
+  const ensureNonEmpty = (nextRaw: TodoOutlineItem[]): TodoOutlineItem[] =>
+    nextRaw.length > 0
+      ? normalizeOutlineHierarchy(nextRaw)
+      : [createTodoOutlineItem({ text: '' })];
+
+  if (!splitId || splitId === PRIMARY_TODO_SPLIT_ID || !board.splits?.length) {
+    return {
+      ...board,
+      items: ensureNonEmpty(updater(board.items)),
+      updatedAt: now,
+    };
+  }
+
+  return {
+    ...board,
+    splits: board.splits.map((pane) =>
+      pane.id === splitId
+        ? {
+            ...pane,
+            items: ensureNonEmpty(updater(pane.items)),
+            updatedAt: now,
+          }
+        : pane
+    ),
+    updatedAt: now,
+  };
+}
+
+/**
+ * Renames a specific Split pane without altering `board.title`.
+ */
+export function renameBoardSplitPane(
+  board: TodoBoardDocument,
+  splitId: string,
+  nextTitle: string
+): TodoBoardDocument {
+  const now = Date.now();
+  if (splitId === PRIMARY_TODO_SPLIT_ID) {
+    return {
+      ...board,
+      mainSplitTitle: nextTitle,
+      updatedAt: now,
+    };
+  }
+  if (!board.splits?.length) return board;
+  return {
+    ...board,
+    splits: board.splits.map((pane) =>
+      pane.id === splitId ? { ...pane, title: nextTitle, updatedAt: now } : pane
+    ),
+    updatedAt: now,
+  };
+}
+
+/**
+ * Closes/removes a Split pane. When `mode === 'merge'`, non-blank items in the closed
+ * split are appended into the remaining neighbor split so zero tasks are lost.
+ * When only 1 split remains afterward, collapses cleanly back to a standard single-pane `.todo`.
+ */
+export function removeBoardSplitPane(
+  board: TodoBoardDocument,
+  splitId: string,
+  mode: 'discard' | 'merge' = 'discard'
+): { board: TodoBoardDocument; nextActiveSplitId: string } {
+  const panes = getBoardSplitPanes(board, '分栏 1');
+  if (panes.length <= 1) {
+    return { board, nextActiveSplitId: PRIMARY_TODO_SPLIT_ID };
+  }
+  const targetIdx = panes.findIndex((p) => p.id === splitId);
+  if (targetIdx === -1) {
+    return { board, nextActiveSplitId: PRIMARY_TODO_SPLIT_ID };
+  }
+
+  const removedPane = panes[targetIdx];
+  const remaining = panes.filter((_, idx) => idx !== targetIdx);
+  const receiverIdx = Math.max(0, targetIdx - 1);
+
+  if (mode === 'merge' && !isBlankPlaceholderBoard(removedPane.items)) {
+    const receiver = remaining[receiverIdx];
+    const baseItems = isBlankPlaceholderBoard(receiver.items) ? [] : receiver.items;
+    remaining[receiverIdx] = {
+      ...receiver,
+      items: normalizeOutlineHierarchy([...baseItems, ...removedPane.items]),
+      updatedAt: Date.now(),
+    };
+  }
+
+  const now = Date.now();
+  const [newPrimary, ...newExtras] = remaining;
+  const nextBoard: TodoBoardDocument = {
+    format: 'marklite-todo',
+    version: 2,
+    title: board.title,
+    items:
+      newPrimary.items.length > 0
+        ? normalizeOutlineHierarchy(newPrimary.items)
+        : [createTodoOutlineItem({ text: '' })],
+    updatedAt: now,
+  };
+
+  if (newExtras.length > 0) {
+    nextBoard.mainSplitTitle = newPrimary.title;
+    nextBoard.splits = newExtras;
+  }
+
+  const nextActiveSplitId =
+    receiverIdx === 0
+      ? PRIMARY_TODO_SPLIT_ID
+      : newExtras[receiverIdx - 1]?.id || PRIMARY_TODO_SPLIT_ID;
+
+  return { board: nextBoard, nextActiveSplitId };
+}
+
+/**
+ * Computes aggregate task statistics across ALL splits in a `.todo` document.
+ */
+export function computeBoardAggregateStats(board: TodoBoardDocument): TodoBoardStats {
+  if (!board.splits || board.splits.length === 0) {
+    return computeTodoStats(board.items);
+  }
+  let total = 0;
+  let done = 0;
+  let doing = 0;
+  for (const pane of getBoardSplitPanes(board)) {
+    const st = computeTodoStats(pane.items);
+    total += st.total;
+    done += st.done;
+    doing += st.doing;
+  }
+  const remaining = Math.max(0, total - done);
+  const todo = Math.max(0, remaining - doing);
+  return {
+    total,
+    done,
+    doing,
+    todo,
+    remaining,
+    completionPercent: total > 0 ? Math.round((done / total) * 100) : 0,
+  };
+}
+
+/**
+ * Extracts union of `#tags`, `hasHighPriority`, and `hasDoingTasks` across all splits.
+ */
+export function extractBoardAggregateMetadata(board: TodoBoardDocument): {
+  tags: string[];
+  hasHighPriority: boolean;
+  hasDoingTasks: boolean;
+} {
+  if (!board.splits || board.splits.length === 0) {
+    return extractOutlineMetadata(board.items);
+  }
+  const combinedItems: TodoOutlineItem[] = [];
+  for (const pane of getBoardSplitPanes(board)) {
+    combinedItems.push(...pane.items);
+  }
+  return extractOutlineMetadata(combinedItems);
 }
 
 const INLINE_DELIMITER_RE =
@@ -1624,10 +1944,12 @@ export function extractTodoImageSources(rawJson: string): string[] {
   if (!trimmed || !trimmed.includes('"images"')) return [];
   try {
     const parsed = parseTodoJson(trimmed);
-    for (const item of parsed.board.items) {
-      for (const img of item.images) {
-        if (img.src && img.src.trim()) {
-          sources.add(img.src.trim());
+    for (const pane of getBoardSplitPanes(parsed.board)) {
+      for (const item of pane.items) {
+        for (const img of item.images) {
+          if (img.src && img.src.trim()) {
+            sources.add(img.src.trim());
+          }
         }
       }
     }
@@ -1637,9 +1959,44 @@ export function extractTodoImageSources(rawJson: string): string[] {
   return Array.from(sources);
 }
 
+function appendFormattedOutlineItems(
+  lines: string[],
+  items: readonly TodoOutlineItem[],
+  headingLevel: '##' | '###' = '##'
+): void {
+  if (items.length === 0 || isBlankPlaceholderBoard(items)) return;
+  const minDepth = items.reduce(
+    (min, it) => (it.kind === 'task' ? Math.min(min, Math.max(0, it.depth)) : min),
+    Infinity
+  );
+  const baseDepth = Number.isFinite(minDepth) ? minDepth : 0;
+
+  for (const item of items) {
+    if (item.kind === 'section') {
+      lines.push('', `${headingLevel} ${item.text.trim() || '分组'}`);
+      continue;
+    }
+
+    const relDepth = Math.max(0, item.depth - baseDepth);
+    const indent = '  '.repeat(relDepth);
+    const status = getItemTaskStatus(item);
+    const statusPrefix = status === 'doing' ? '[进行中] ' : '';
+    lines.push(`${indent}- [${status === 'done' ? 'x' : ' '}] ${statusPrefix}${item.text}`);
+
+    if (item.note && item.note.trim()) {
+      for (const noteLine of item.note.trim().split('\n')) {
+        lines.push(`${indent}  ${noteLine}`);
+      }
+    }
+
+    for (const img of item.images) {
+      lines.push(`${indent}  ![${img.alt || img.name || '附图'}](${img.src})`);
+    }
+  }
+}
+
 /**
  * Exports a selected subset (or full list) of `.todo` outline items into clean indented GFM Markdown.
- * Ideal for 1-click "Copy filtered tasks as Markdown for AI".
  */
 export function todoItemsToMarkdown(
   title: string,
@@ -1650,44 +2007,44 @@ export function todoItemsToMarkdown(
   if (options?.filterSummary && options.filterSummary.trim()) {
     lines.push(`> 筛选条件：${options.filterSummary.trim()}`, '');
   }
-
-  if (items.length > 0 && !isBlankPlaceholderBoard(items)) {
-    const minDepth = items.reduce(
-      (min, it) => (it.kind === 'task' ? Math.min(min, Math.max(0, it.depth)) : min),
-      Infinity
-    );
-    const baseDepth = Number.isFinite(minDepth) ? minDepth : 0;
-
-    for (const item of items) {
-      if (item.kind === 'section') {
-        lines.push('', `## ${item.text.trim() || '分组'}`);
-        continue;
-      }
-
-      const relDepth = Math.max(0, item.depth - baseDepth);
-      const indent = '  '.repeat(relDepth);
-      const status = getItemTaskStatus(item);
-      const statusPrefix = status === 'doing' ? '[进行中] ' : '';
-      lines.push(`${indent}- [${status === 'done' ? 'x' : ' '}] ${statusPrefix}${item.text}`);
-
-      if (item.note && item.note.trim()) {
-        for (const noteLine of item.note.trim().split('\n')) {
-          lines.push(`${indent}  ${noteLine}`);
-        }
-      }
-
-      for (const img of item.images) {
-        lines.push(`${indent}  ![${img.alt || img.name || '附图'}](${img.src})`);
-      }
-    }
-  }
-
+  appendFormattedOutlineItems(lines, items, '##');
   return `${lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
 }
 
 /**
- * Exports a v2 `TodoBoardDocument` into clean indented GFM task-list Markdown.
+ * Exports multiple Split panes (each pre-filtered or unfiltered) into clean GFM Markdown.
+ */
+export function todoSplitsToMarkdown(
+  boardTitle: string,
+  paneEntries: ReadonlyArray<{ title: string; items: readonly TodoOutlineItem[] }>,
+  options?: { filterSummary?: string }
+): string {
+  if (paneEntries.length === 1) {
+    return todoItemsToMarkdown(boardTitle || paneEntries[0].title || '待办清单', paneEntries[0].items, options);
+  }
+  const lines: string[] = [`# ${boardTitle || '待办清单'}`, ''];
+  if (options?.filterSummary && options.filterSummary.trim()) {
+    lines.push(`> 筛选条件：${options.filterSummary.trim()}`, '');
+  }
+  for (const entry of paneEntries) {
+    const hasTasks =
+      entry.items.length > 0 && !isBlankPlaceholderBoard(entry.items);
+    if (!hasTasks) continue;
+    lines.push('', `## ${entry.title.trim() || '分栏'}`, '');
+    appendFormattedOutlineItems(lines, entry.items, '###');
+  }
+  return `${lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
+}
+
+/**
+ * Exports a v2 `TodoBoardDocument` (including all splits if multi-split) into clean indented GFM task-list Markdown.
  */
 export function todoBoardToMarkdown(board: TodoBoardDocument): string {
-  return todoItemsToMarkdown(board.title || '待办清单', board.items);
+  if (!board.splits || board.splits.length === 0) {
+    return todoItemsToMarkdown(board.title || '待办清单', board.items);
+  }
+  return todoSplitsToMarkdown(
+    board.title || '待办清单',
+    getBoardSplitPanes(board, '分栏 1')
+  );
 }

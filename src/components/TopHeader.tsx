@@ -27,6 +27,7 @@ import {
   extractSidebarDragPayload,
   hasSidebarOpenDrag,
   setActiveSidebarDragPayload,
+  startClickSafeDragSession,
   type SidebarDragOpenPayload,
 } from '../utils/workspaceDragDrop';
 import { BrandMark } from './BrandMark';
@@ -350,6 +351,8 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [logoMenuOpen, wordMenuOpen, newFileMenuOpen]);
+
+  const tabDragFinisherRef = useRef<(() => void) | null>(null);
 
   const startRenameTab = (doc: MarkdownDocument) => {
     setEditingTabId(doc.id);
@@ -702,9 +705,17 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                   data-tab-context-target="1"
                   draggable={!isEditing}
                   onDragStart={(e) => {
+                    tabDragFinisherRef.current?.();
                     setDraggedTabId(doc.id);
                     e.dataTransfer.effectAllowed = 'move';
                     e.dataTransfer.setData('text/plain', doc.id);
+                    tabDragFinisherRef.current = startClickSafeDragSession(
+                      e.clientX,
+                      e.clientY,
+                      () => {
+                        if (!isActive) onSelectDoc(doc.id);
+                      }
+                    );
                   }}
                   onDragOver={(e) => {
                     if (!draggedTabId || draggedTabId === doc.id) return;
@@ -727,6 +738,9 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                   onDragEnd={() => {
                     setDraggedTabId(null);
                     setDragOverTabId(null);
+                    const finisher = tabDragFinisherRef.current;
+                    tabDragFinisherRef.current = null;
+                    finisher?.();
                   }}
                   title={
                     doc.filePath

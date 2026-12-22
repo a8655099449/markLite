@@ -76,6 +76,10 @@ class LruBinaryCache<T> {
   has(key: string): boolean {
     return this.map.has(key);
   }
+
+  entries(): IterableIterator<[string, T]> {
+    return this.map.entries();
+  }
 }
 
 export const MAX_IN_MEMORY_BINARIES_PER_KIND = 4;
@@ -389,6 +393,117 @@ export function getInMemoryBinaryCacheStats(): {
     epub: memoryEpubBytes.size,
     image: memoryImageBytes.size,
     docx: memoryDocxPreserved.size,
+  };
+}
+
+export interface InMemoryBinaryCacheByteStats {
+  totalBytes: number;
+  totalEntries: number;
+  pdfBytes: number;
+  epubBytes: number;
+  imageBytes: number;
+  docxBytes: number;
+  appBytes: number;
+  dxfBytes: number;
+}
+
+function sumUint8CacheBytes(cache: LruBinaryCache<Uint8Array>): number {
+  let sum = 0;
+  for (const [, bytes] of cache.entries()) {
+    sum += bytes.byteLength;
+  }
+  return sum;
+}
+
+function sumDocxContextBytes(cache: LruBinaryCache<DocxPreservedContext>): number {
+  let sum = 0;
+  for (const [, ctx] of cache.entries()) {
+    for (const arr of Object.values(ctx.preservedEntries)) {
+      sum += arr.byteLength;
+    }
+  }
+  return sum;
+}
+
+function sumStoredImageCacheBytes(cache: LruBinaryCache<StoredImageBinary>): number {
+  let sum = 0;
+  for (const [, entry] of cache.entries()) {
+    sum += entry.bytes.byteLength;
+  }
+  return sum;
+}
+
+export function getInMemoryBinaryCacheByteStats(): InMemoryBinaryCacheByteStats {
+  const pdfBytes = sumUint8CacheBytes(memoryPdfBytes);
+  const epubBytes = sumUint8CacheBytes(memoryEpubBytes);
+  const imageBytes = sumStoredImageCacheBytes(memoryImageBytes);
+  const docxBytes = sumDocxContextBytes(memoryDocxPreserved);
+  const appBytes = sumUint8CacheBytes(memoryAppPackageBytes);
+  const dxfBytes = sumUint8CacheBytes(memoryDxfBytes);
+  const totalBytes = pdfBytes + epubBytes + imageBytes + docxBytes + appBytes + dxfBytes;
+  const totalEntries =
+    memoryPdfBytes.size +
+    memoryEpubBytes.size +
+    memoryImageBytes.size +
+    memoryDocxPreserved.size +
+    memoryAppPackageBytes.size +
+    memoryAppPackageFiles.size +
+    memoryDxfBytes.size;
+
+  return {
+    totalBytes,
+    totalEntries,
+    pdfBytes,
+    epubBytes,
+    imageBytes,
+    docxBytes,
+    appBytes,
+    dxfBytes,
+  };
+}
+
+/**
+ * Releases in-memory LRU binary buffers for documents not currently visible in
+ * `keepDocIds` (e.g. inactive tabs). Evicted buffers reload transparently from
+ * IndexedDB or local disk whenever the user switches back to them.
+ */
+export function releaseInactiveBinaryCaches(keepDocIds: readonly string[]): {
+  releasedBytes: number;
+  releasedEntries: number;
+} {
+  const before = getInMemoryBinaryCacheByteStats();
+  const keep = new Set(keepDocIds);
+
+  const pruneMap = <T>(cache: LruBinaryCache<T>) => {
+    const keysToDelete: string[] = [];
+    for (const [key] of cache.entries()) {
+      if (!keep.has(key)) {
+        keysToDelete.push(key);
+      }
+    }
+    for (const key of keysToDelete) {
+      cache.delete(key);
+    }
+  };
+
+  pruneMap(memoryPdfBytes);
+  pruneMap(memoryEpubBytes);
+  pruneMap(memoryAppPackageBytes);
+  pruneMap(memoryAppPackageFiles);
+  pruneMap(memoryDxfBytes);
+  pruneMap(memoryImageBytes);
+  pruneMap(memoryDocxPreserved);
+
+  for (const key of Array.from(memoryProgressCache.keys())) {
+    if (!keep.has(key)) {
+      memoryProgressCache.delete(key);
+    }
+  }
+
+  const after = getInMemoryBinaryCacheByteStats();
+  return {
+    releasedBytes: Math.max(0, before.totalBytes - after.totalBytes),
+    releasedEntries: Math.max(0, before.totalEntries - after.totalEntries),
   };
 }
 
