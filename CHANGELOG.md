@@ -2,6 +2,11 @@
 
 记录 MarkLite 桌面端与网页版各版本的重点功能迭代与问题修复。
 
+## v0.6.5 (2026-12-22)
+
+### 新增与优化
+- feat(settings): add app memory monitor and cache management in settings (f5a244c)
+
 ## v0.6.4 (2026-12-22)
 
 ### 新增与优化
