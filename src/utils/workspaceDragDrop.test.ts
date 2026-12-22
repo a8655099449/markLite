@@ -6,8 +6,13 @@ import {
   collectSiblingNamesInTree,
   extractSidebarDragPayload,
   findWorkspaceEntryInFolders,
+  getSidebarDragDisplayLabel,
+  getSidebarDragFileNameHint,
+  hasExceededPointerDragThreshold,
   hasSidebarOpenDrag,
+  isSameParentDirectory,
   parseSidebarDragPayload,
+  resolvePointerDropTargetFromDescriptors,
   resolveSmartNewFileTarget,
   resolveViewportDropZone,
   serializeSidebarDragPayload,
@@ -262,6 +267,141 @@ test('shouldRecoverSwallowedDragClick recovers micro-jitter clicks swallowed by 
       elapsedMs: 620,
     }),
     false
+  );
+});
+
+test('hasExceededPointerDragThreshold activates drag only at or above 8px displacement', () => {
+  assert.equal(hasExceededPointerDragThreshold(100, 200, 104, 203), false); // 5px < 8px -> normal click
+  assert.equal(hasExceededPointerDragThreshold(100, 200, 106, 205), false); // 7.81px < 8px
+  assert.equal(hasExceededPointerDragThreshold(100, 200, 108, 200), true); // 8px >= 8px -> drag
+  assert.equal(hasExceededPointerDragThreshold(100, 200, 340, 260), true);
+});
+
+test('isSameParentDirectory prevents dropping a file onto its current parent directory', () => {
+  assert.equal(
+    isSameParentDirectory(
+      'D:\\projects\\images\\img-mxsl3en3-itjp4.webp',
+      'D:/projects/images/'
+    ),
+    true
+  );
+  assert.equal(
+    isSameParentDirectory(
+      'D:\\projects\\images\\img-mxsl3en3-itjp4.webp',
+      'D:\\projects\\archive'
+    ),
+    false
+  );
+});
+
+test('resolvePointerDropTargetFromDescriptors resolves primary viewport, right split zone, secondary pane, tabs, and cross-folder moves', () => {
+  const mainRect = { left: 240, width: 1000 };
+
+  // 1. Center of <main> -> primary active pane
+  assert.deepEqual(
+    resolvePointerDropTargetFromDescriptors(
+      [{ dropTarget: 'main-viewport', rect: mainRect }],
+      240 + 400,
+      { hasSecondarySplit: false }
+    ),
+    { kind: 'main-viewport', zone: 'primary' }
+  );
+
+  // 2. Rightmost 28% of <main> when single-pane -> side-by-side secondary split pane
+  assert.deepEqual(
+    resolvePointerDropTargetFromDescriptors(
+      [{ dropTarget: 'main-viewport', rect: mainRect }],
+      240 + 820,
+      { hasSecondarySplit: false }
+    ),
+    { kind: 'main-viewport', zone: 'secondary' }
+  );
+
+  // 3. Direct drop onto SecondarySplitPane -> secondary-pane
+  assert.deepEqual(
+    resolvePointerDropTargetFromDescriptors(
+      [
+        { dropTarget: 'secondary-pane' },
+        { dropTarget: 'main-viewport', rect: mainRect },
+      ],
+      950,
+      { hasSecondarySplit: true }
+    ),
+    { kind: 'secondary-pane' }
+  );
+
+  // 4. Direct drop onto TopHeader tab strip -> header-tabs
+  assert.deepEqual(
+    resolvePointerDropTargetFromDescriptors(
+      [{ dropTarget: 'header-tabs' }],
+      480,
+      { hasSecondarySplit: false }
+    ),
+    { kind: 'header-tabs' }
+  );
+
+  // 5. Hovering a different Sidebar folder with nativeMoveFilePath -> folder-move
+  assert.deepEqual(
+    resolvePointerDropTargetFromDescriptors(
+      [
+        {
+          folderDropKey: 'sub:f-1:巡检记录',
+          folderId: 'f-1',
+          folderTargetDir: 'D:/projects/问题记录/巡检记录',
+        },
+      ],
+      120,
+      {
+        hasSecondarySplit: false,
+        nativeMoveFilePath: 'D:/projects/问题记录/111.md',
+      }
+    ),
+    {
+      kind: 'folder-move',
+      folderKey: 'sub:f-1:巡检记录',
+      folderId: 'f-1',
+      sourcePath: 'D:/projects/问题记录/111.md',
+      targetDir: 'D:/projects/问题记录/巡检记录',
+    }
+  );
+
+  // 6. Hovering the file's OWN parent folder does NOT trigger a redundant folder-move
+  assert.equal(
+    resolvePointerDropTargetFromDescriptors(
+      [
+        {
+          folderDropKey: 'root:f-1',
+          folderId: 'f-1',
+          folderTargetDir: 'D:/projects/问题记录',
+        },
+      ],
+      120,
+      {
+        hasSecondarySplit: false,
+        nativeMoveFilePath: 'D:/projects/问题记录/111.md',
+      }
+    ),
+    null
+  );
+});
+
+test('getSidebarDragDisplayLabel and getSidebarDragFileNameHint format payloads cleanly', () => {
+  assert.equal(
+    getSidebarDragDisplayLabel({
+      kind: 'workspace-entry',
+      folderId: 'f-1',
+      relativePath: 'images/demo.webp',
+      name: 'demo.webp',
+    }),
+    'demo.webp'
+  );
+  assert.equal(
+    getSidebarDragFileNameHint({
+      kind: 'recent-file',
+      filePath: 'C:/Docs/report.pdf',
+      title: 'report',
+    }),
+    'C:/Docs/report.pdf'
   );
 });
 

@@ -39,12 +39,9 @@ import {
 } from '../utils/projectFilter';
 import { safeLocalStorage } from '../utils/safeStorage';
 import {
-  WORKSPACE_OPEN_MIME,
+  beginSidebarPointerDrag,
   collectSiblingNamesInTree,
-  serializeSidebarDragPayload,
-  setActiveSidebarDragPayload,
-  startClickSafeDragSession,
-  type SidebarDragOpenPayload,
+  useSidebarPointerDragState,
 } from '../utils/workspaceDragDrop';
 import { DocContextMenu } from './DocContextMenu';
 import { FileTypeIcon } from './FileTypeIcon';
@@ -209,40 +206,6 @@ interface CreatingInFolderState {
   relativeSubDir?: string;
 }
 
-let activeSidebarDragFinisher: (() => void) | null = null;
-
-function startSidebarOpenDrag(
-  e: React.DragEvent,
-  payload: SidebarDragOpenPayload,
-  onRecoverClick: () => void,
-  nativeMoveFilePath?: string
-): void {
-  activeSidebarDragFinisher?.();
-  setActiveSidebarDragPayload(payload);
-  e.dataTransfer.setData(
-    WORKSPACE_OPEN_MIME,
-    serializeSidebarDragPayload(payload)
-  );
-  if (nativeMoveFilePath) {
-    e.dataTransfer.setData(WORKSPACE_DRAG_MIME, nativeMoveFilePath);
-    e.dataTransfer.effectAllowed = 'copyMove';
-  } else {
-    e.dataTransfer.effectAllowed = 'copy';
-  }
-  activeSidebarDragFinisher = startClickSafeDragSession(
-    e.clientX,
-    e.clientY,
-    onRecoverClick
-  );
-}
-
-function finishSidebarOpenDrag(): void {
-  setActiveSidebarDragPayload(null);
-  const finisher = activeSidebarDragFinisher;
-  activeSidebarDragFinisher = null;
-  finisher?.();
-}
-
 interface WorkspaceTreeListProps {
   folderId: string;
   folderPersistKey: string;
@@ -326,6 +289,7 @@ const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
     onDropFileToDir,
   }) => {
     const [dragOverDirKey, setDragOverDirKey] = useState<string | null>(null);
+    const pointerDrag = useSidebarPointerDragState();
     const { tr } = useI18n();
 
     return (
@@ -363,11 +327,26 @@ const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
             const shouldMountChildren =
               hasCreatorInSubtree ||
               (hasChildren && (isExpanded || Boolean(visitedSubDirs[dirKey])));
-            const isDropTarget = dragOverDirKey === entry.relativePath;
+            const subDirDropKey = `sub:${folderId}:${entry.relativePath}`;
+            const canAcceptFolderDrop = Boolean(
+              canDragMove && entry.fullPath && onDropFileToDir
+            );
+            const isPointerDropTarget = Boolean(
+              canAcceptFolderDrop &&
+                pointerDrag?.hitTarget?.kind === 'folder-move' &&
+                pointerDrag.hitTarget.folderKey === subDirDropKey
+            );
+            const isDropTarget =
+              dragOverDirKey === entry.relativePath || isPointerDropTarget;
 
             return (
               <li key={entry.relativePath}>
                 <div
+                  data-sidebar-folder-key={canAcceptFolderDrop ? subDirDropKey : undefined}
+                  data-sidebar-folder-id={canAcceptFolderDrop ? folderId : undefined}
+                  data-sidebar-folder-dir={
+                    canAcceptFolderDrop ? entry.fullPath : undefined
+                  }
                   onClick={() => onToggleSubDir(dirKey, isExpanded)}
                   onContextMenu={(e) => {
                     if (onContextMenuDir) {
@@ -564,9 +543,8 @@ const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
               ) : (
                 <button
                   type="button"
-                  draggable
-                  onDragStart={(e) => {
-                    startSidebarOpenDrag(
+                  onPointerDown={(e) => {
+                    beginSidebarPointerDrag(
                       e,
                       {
                         kind: 'workspace-entry',
@@ -575,11 +553,12 @@ const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
                         fullPath: entry.fullPath,
                         name: entry.name,
                       },
-                      () => onOpenEntry(entry),
-                      canDragMove && entry.fullPath ? entry.fullPath : undefined
+                      {
+                        nativeMoveFilePath:
+                          canDragMove && entry.fullPath ? entry.fullPath : undefined,
+                      }
                     );
                   }}
-                  onDragEnd={finishSidebarOpenDrag}
                   onClick={() => onOpenEntry(entry)}
                   onContextMenu={(e) => onContextMenuEntry(e, folderId, entry)}
                   title={tr(
@@ -682,6 +661,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
   const isNativeDesktop = isTauriNativeClient();
   const supportsFolderPicker = supportsWorkspaceFolderPicker();
+  const pointerDrag = useSidebarPointerDragState();
   const { isEn, tr } = useI18n();
 
   const normActiveFilePath = useMemo(
@@ -1157,19 +1137,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                       ) : (
                         <button
                           type="button"
-                          draggable
-                          onDragStart={(e) =>
-                            startSidebarOpenDrag(
-                              e,
-                              {
-                                kind: 'open-doc',
-                                docId: doc.id,
-                                title: docTitle,
-                              },
-                              () => onSelectDoc(doc.id)
-                            )
+                          onPointerDown={(e) =>
+                            beginSidebarPointerDrag(e, {
+                              kind: 'open-doc',
+                              docId: doc.id,
+                              title: docTitle,
+                            })
                           }
-                          onDragEnd={finishSidebarOpenDrag}
                           onClick={(e) => {
                             e.stopPropagation();
                             onSelectDoc(doc.id);
@@ -1301,19 +1275,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                       ) : (
                         <button
                           type="button"
-                          draggable
-                          onDragStart={(e) =>
-                            startSidebarOpenDrag(
-                              e,
-                              {
-                                kind: 'open-doc',
-                                docId: doc.id,
-                                title: draftTitle,
-                              },
-                              () => onSelectDoc(doc.id)
-                            )
+                          onPointerDown={(e) =>
+                            beginSidebarPointerDrag(e, {
+                              kind: 'open-doc',
+                              docId: doc.id,
+                              title: draftTitle,
+                            })
                           }
-                          onDragEnd={finishSidebarOpenDrag}
                           onClick={(e) => {
                             e.stopPropagation();
                             onSelectDoc(doc.id);
@@ -1575,12 +1543,31 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 });
                 const shouldMountTree =
                   isExpanded || Boolean(visitedRootFolders[persistKey]);
-                const isRootDropTarget = dragOverRootFolderId === folder.id;
+                const rootFolderDropKey = `root:${folder.id}`;
+                const canAcceptRootFolderDrop = Boolean(
+                  isNativeDesktop && folder.rootPath && onMoveWorkspaceFile
+                );
+                const isPointerRootDropTarget = Boolean(
+                  canAcceptRootFolderDrop &&
+                    pointerDrag?.hitTarget?.kind === 'folder-move' &&
+                    pointerDrag.hitTarget.folderKey === rootFolderDropKey
+                );
+                const isRootDropTarget =
+                  dragOverRootFolderId === folder.id || isPointerRootDropTarget;
                 const isTypeRestricted = isProjectTypeRestricted(folder.allowedFileTypes);
 
                 return (
                   <div key={folder.id} className="space-y-0.5">
                     <div
+                      data-sidebar-folder-key={
+                        canAcceptRootFolderDrop ? rootFolderDropKey : undefined
+                      }
+                      data-sidebar-folder-id={
+                        canAcceptRootFolderDrop ? folder.id : undefined
+                      }
+                      data-sidebar-folder-dir={
+                        canAcceptRootFolderDrop ? folder.rootPath : undefined
+                      }
                       onClick={() => handleToggleRootFolder(persistKey, isExpanded)}
                       onContextMenu={(e) => {
                         e.preventDefault();
@@ -1957,19 +1944,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                         ) : (
                           <button
                             type="button"
-                            draggable
-                            onDragStart={(e) =>
-                              startSidebarOpenDrag(
-                                e,
-                                {
-                                  kind: 'recent-file',
-                                  filePath: entry.filePath,
-                                  title: recentTitle,
-                                },
-                                () => onOpenRecentFile(entry)
-                              )
+                            onPointerDown={(e) =>
+                              beginSidebarPointerDrag(e, {
+                                kind: 'recent-file',
+                                filePath: entry.filePath,
+                                title: recentTitle,
+                              })
                             }
-                            onDragEnd={finishSidebarOpenDrag}
                             onClick={() => onOpenRecentFile(entry)}
                             onContextMenu={(e) => {
                               e.preventDefault();

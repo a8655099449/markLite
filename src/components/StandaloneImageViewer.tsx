@@ -3,6 +3,7 @@ import { Copy, ExternalLink, Minus, Square, X } from './ThemedIcons';
 import { ErrorBoundary } from './ErrorBoundary';
 import { FileTypeIcon } from './FileTypeIcon';
 import { ImageViewer } from './ImageViewer';
+import { useI18n } from '../i18n';
 import {
   applyThemeToDocument,
   MINIMALIST_THEMES,
@@ -27,9 +28,9 @@ import {
 
 const THEME_STORAGE_KEY = 'marklite_theme_v2';
 
-function extractFileName(filePath: string): string {
+function extractFileName(filePath: string, fallbackLabel: string): string {
   const parts = filePath.split(/[\\/]/);
-  return parts[parts.length - 1] || '图片预览';
+  return parts[parts.length - 1] || fallbackLabel;
 }
 
 function normalizePathCompare(filePath: string): string {
@@ -37,6 +38,7 @@ function normalizePathCompare(filePath: string): string {
 }
 
 export const StandaloneImageViewer: React.FC = () => {
+  const { tr } = useI18n();
   const [currentPath, setCurrentPath] = useState<string>('');
   const [siblingPaths, setSiblingPaths] = useState<string[]>([]);
   const [loadingPath, setLoadingPath] = useState<boolean>(true);
@@ -105,16 +107,16 @@ export const StandaloneImageViewer: React.FC = () => {
     };
   }, []);
 
+  const defaultImageTitle = tr('图片预览', 'Image View');
   const fileName = useMemo(
-    () => (currentPath ? extractFileName(currentPath) : '图片预览'),
-    [currentPath]
+    () => (currentPath ? extractFileName(currentPath, defaultImageTitle) : defaultImageTitle),
+    [currentPath, defaultImageTitle]
   );
 
   // Sync window title & Rust dedup map when switching images
   useEffect(() => {
-    const title = currentPath
-      ? `${fileName} - MarkLite 图片查看器`
-      : 'MarkLite 图片查看器';
+    const appTitle = tr('MarkLite 图片查看器', 'MarkLite Image Viewer');
+    const title = currentPath ? `${fileName} - ${appTitle}` : appTitle;
     document.title = title;
     if (isNative) {
       void setNativeWindowTitle(title);
@@ -122,7 +124,7 @@ export const StandaloneImageViewer: React.FC = () => {
         void setStandaloneImagePathNative(currentPath);
       }
     }
-  }, [currentPath, fileName, isNative]);
+  }, [currentPath, fileName, isNative, tr]);
 
   const siblingIndex = useMemo(() => {
     if (!currentPath || siblingPaths.length === 0) return -1;
@@ -166,22 +168,30 @@ export const StandaloneImageViewer: React.FC = () => {
     (filePath: string) => {
       if (!isNative) return;
       void revealLocalFileInFolder(filePath).catch((err) => {
-        handleNotify(err instanceof Error ? err.message : '无法在文件夹中定位');
+        handleNotify(
+          err instanceof Error
+            ? err.message
+            : tr('无法在文件夹中定位', 'Unable to reveal in folder')
+        );
       });
     },
-    [handleNotify, isNative]
+    [handleNotify, isNative, tr]
   );
 
   const handleOpenInMainEditor = useCallback(() => {
     if (!currentPath) return;
     void openInMainEditorNative(currentPath)
       .then(() => {
-        handleNotify('已在主编辑器中打开');
+        handleNotify(tr('已在主编辑器中打开', 'Opened in main editor'));
       })
       .catch((err) => {
-        handleNotify(err instanceof Error ? err.message : '打开主编辑器失败');
+        handleNotify(
+          err instanceof Error
+            ? err.message
+            : tr('打开主编辑器失败', 'Failed to open main editor')
+        );
       });
-  }, [currentPath, handleNotify]);
+  }, [currentPath, handleNotify, tr]);
 
   const docId = useMemo(
     () => `standalone-img:${currentPath || 'empty'}`,
@@ -196,19 +206,19 @@ export const StandaloneImageViewer: React.FC = () => {
         <button
           type="button"
           onClick={handleOpenInMainEditor}
-          title="在 MarkLite 主编辑器中打开此图片"
+          title={tr('在 MarkLite 主编辑器中打开此图片', 'Open this image in MarkLite main editor')}
           className="h-7 px-2 inline-flex items-center gap-1 rounded-md text-[11px] font-medium text-ink-muted hover:text-ink hover:bg-canvas border border-transparent hover:border-hairline transition-colors cursor-pointer"
         >
           <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden xl:inline">主编辑器打开</span>
+          <span className="hidden xl:inline">{tr('主编辑器打开', 'Open in Editor')}</span>
         </button>
       )}
       <div className="flex items-center">
         <button
           type="button"
           onClick={() => void minimizeNativeWindow()}
-          title="最小化"
-          aria-label="最小化"
+          title={tr('最小化', 'Minimize')}
+          aria-label={tr('最小化', 'Minimize')}
           className="w-8 h-7 inline-flex items-center justify-center rounded text-ink-muted hover:text-ink hover:bg-canvas transition-colors cursor-pointer"
         >
           <Minus className="w-3.5 h-3.5" />
@@ -216,8 +226,8 @@ export const StandaloneImageViewer: React.FC = () => {
         <button
           type="button"
           onClick={() => void toggleMaximizeNativeWindow()}
-          title={maximized ? '还原' : '最大化'}
-          aria-label={maximized ? '还原' : '最大化'}
+          title={maximized ? tr('还原', 'Restore') : tr('最大化', 'Maximize')}
+          aria-label={maximized ? tr('还原', 'Restore') : tr('最大化', 'Maximize')}
           className="w-8 h-7 inline-flex items-center justify-center rounded text-ink-muted hover:text-ink hover:bg-canvas transition-colors cursor-pointer"
         >
           {maximized ? (
@@ -229,8 +239,8 @@ export const StandaloneImageViewer: React.FC = () => {
         <button
           type="button"
           onClick={() => void closeNativeWindow()}
-          title="关闭"
-          aria-label="关闭"
+          title={tr('关闭', 'Close')}
+          aria-label={tr('关闭', 'Close')}
           className="w-8 h-7 inline-flex items-center justify-center rounded text-ink-muted hover:text-white hover:bg-rose-500 transition-colors cursor-pointer"
         >
           <X className="w-3.5 h-3.5" />
@@ -282,25 +292,25 @@ export const StandaloneImageViewer: React.FC = () => {
       <main className="relative flex-1 min-h-0 flex flex-col overflow-hidden bg-canvas">
         {loadingPath ? (
           <div className="h-full w-full flex items-center justify-center text-xs text-ink-muted">
-            正在打开图片…
+            {tr('正在打开图片…', 'Opening image...')}
           </div>
         ) : !currentPath ? (
           <div className="h-full w-full flex flex-col items-center justify-center gap-2 text-xs text-ink-muted px-6 text-center">
-            <span>未找到要预览的图片文件路径</span>
+            <span>{tr('未找到要预览的图片文件路径', 'No image file path found to preview')}</span>
             {isNative && (
               <button
                 type="button"
                 onClick={() => void closeNativeWindow()}
                 className="mt-2 px-3 py-1.5 rounded-md border border-hairline bg-surface hover:bg-canvas text-ink transition-colors cursor-pointer"
               >
-                关闭窗口
+                {tr('关闭窗口', 'Close Window')}
               </button>
             )}
           </div>
         ) : (
           <ErrorBoundary
             resetKey={currentPath}
-            scopeLabel="独立图片查看器"
+            scopeLabel={tr('独立图片查看器', 'Standalone Image Viewer')}
           >
             <ImageViewer
               docId={docId}

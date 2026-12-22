@@ -30,6 +30,7 @@ import {
   type PastedImageMarkdownItem,
 } from './components/DirectPreview';
 import { EditorContextMenu } from './components/EditorContextMenu';
+import { FileTypeIcon } from './components/FileTypeIcon';
 import { FindReplaceBar } from './components/FindReplaceBar';
 import type { GlobalSearchHit } from './components/GlobalSearchModal';
 import {
@@ -263,9 +264,11 @@ import {
   extractSidebarDragPayload,
   findWorkspaceEntryInFolders,
   hasSidebarOpenDrag,
+  registerSidebarPointerDropHandlers,
   resolveSmartNewFileTarget,
   resolveViewportDropZone,
   setActiveSidebarDragPayload,
+  useSidebarPointerDragState,
   type SidebarDragOpenPayload,
   type ViewportDropZone,
 } from './utils/workspaceDragDrop';
@@ -740,6 +743,11 @@ export default function App() {
   const [viewportDropZone, setViewportDropZone] = useState<ViewportDropZone | null>(
     null
   );
+  const sidebarPointerDragState = useSidebarPointerDragState();
+  const effectiveViewportDropZone: ViewportDropZone | null =
+    sidebarPointerDragState?.hitTarget?.kind === 'main-viewport'
+      ? sidebarPointerDragState.hitTarget.zone
+      : viewportDropZone;
   const [revealFolderTarget, setRevealFolderTarget] = useState<{
     nonce: number;
     folderId: string;
@@ -4131,7 +4139,12 @@ export default function App() {
         if (!targetDoc) return;
         if (zone === 'secondary') {
           setSecondaryDocId(targetDoc.id);
-          showToast(`已在右侧对照分栏打开：${targetDoc.title || '无标题'}`);
+          showToast(
+            tr(
+              `已在右侧对照分栏打开：${targetDoc.title || '无标题'}`,
+              `Opened in side-by-side split pane: ${targetDoc.title || 'Untitled'}`
+            )
+          );
         } else {
           if (targetDoc.id !== activeDoc.id) {
             void handleAutoSaveDoc(activeDoc.id);
@@ -4164,7 +4177,9 @@ export default function App() {
           });
           activateInZone(openedDoc);
         } catch (err) {
-          showToast(err instanceof Error ? err.message : '打开文稿失败');
+          showToast(
+            err instanceof Error ? err.message : tr('打开文稿失败', 'Failed to open document')
+          );
         }
         return;
       }
@@ -4218,14 +4233,19 @@ export default function App() {
           }
         }
         if (!isTauriNativeClient()) {
-          showToast('网页模式下请从所属项目文件夹或「打开文件」重新授权访问');
+          showToast(
+            tr(
+              '网页模式下请从所属项目文件夹或「打开文件」重新授权访问',
+              'In web mode, reopen the file from its project folder or Open File'
+            )
+          );
           return;
         }
         const kind = detectDocKindFromName(payload.filePath);
         if (kind === 'app') {
           const size = await getLocalFileSizeNative(payload.filePath);
           if (size === null) {
-            showToast(`未找到文件：${payload.filePath}`);
+            showToast(tr(`未找到文件：${payload.filePath}`, `File not found: ${payload.filePath}`));
             return;
           }
           const openedDoc = openDocumentPayload(
@@ -4250,7 +4270,7 @@ export default function App() {
         ) {
           const binaryBytes = await readLocalBinaryFile(payload.filePath);
           if (!binaryBytes) {
-            showToast(`未找到文件：${payload.filePath}`);
+            showToast(tr(`未找到文件：${payload.filePath}`, `File not found: ${payload.filePath}`));
             return;
           }
           const openedDoc = openDocumentPayload(
@@ -4266,7 +4286,7 @@ export default function App() {
         }
         const content = await readLocalFileContent(payload.filePath);
         if (content === null) {
-          showToast(`未找到文件：${payload.filePath}`);
+          showToast(tr(`未找到文件：${payload.filePath}`, `File not found: ${payload.filePath}`));
           return;
         }
         const openedDoc = openDocumentPayload(
@@ -4286,9 +4306,50 @@ export default function App() {
       handleOpenRecentFile,
       openDocumentPayload,
       showToast,
+      tr,
       workspaceFolders,
     ]
   );
+
+  const pointerDropContextRef = useRef({
+    hasActiveSplit: false,
+    onDrop: handleDropSidebarPayload,
+    onMoveFile: handleMoveWorkspaceFile,
+  });
+  pointerDropContextRef.current = {
+    hasActiveSplit: Boolean(
+      !zenMode &&
+        secondaryDocId &&
+        documents.some((d) => d.id === secondaryDocId)
+    ),
+    onDrop: handleDropSidebarPayload,
+    onMoveFile: handleMoveWorkspaceFile,
+  };
+
+  useEffect(() => {
+    const unregister = registerSidebarPointerDropHandlers({
+      getHasSecondarySplit: () => pointerDropContextRef.current.hasActiveSplit,
+      onDropPayload: (payload, zone) => {
+        void pointerDropContextRef.current.onDrop(payload, zone);
+      },
+      onMoveFileToDir: (folderId, sourcePath, targetDir) => {
+        void pointerDropContextRef.current.onMoveFile(
+          folderId,
+          sourcePath,
+          targetDir
+        );
+      },
+    });
+    const clearStaleHtmlDragZone = () => {
+      setViewportDropZone(null);
+      setActiveSidebarDragPayload(null);
+    };
+    window.addEventListener('dragend', clearStaleHtmlDragZone, true);
+    return () => {
+      unregister();
+      window.removeEventListener('dragend', clearStaleHtmlDragZone, true);
+    };
+  }, []);
 
   const handleOpenRelativeDoc = useCallback(
     async (href: string) => {
@@ -6387,7 +6448,45 @@ export default function App() {
             </div>
           )}
 
+          {(() => {
+            const pointerDragState = sidebarPointerDragState;
+            if (!pointerDragState) return null;
+            const hit = pointerDragState.hitTarget;
+            const actionBadge =
+              hit?.kind === 'folder-move'
+                ? tr('移动到此目录', 'Move to folder')
+                : hit?.kind === 'secondary-pane' ||
+                    (hit?.kind === 'main-viewport' && hit.zone === 'secondary')
+                  ? tr('右侧分屏打开', 'Split Open')
+                  : hit?.kind === 'main-viewport' || hit?.kind === 'header-tabs'
+                    ? tr('松开打开', 'Open')
+                    : null;
+            return (
+              <div
+                aria-hidden="true"
+                data-testid="sidebar-pointer-drag-ghost"
+                style={{
+                  left: `${Math.min(window.innerWidth - 220, Math.max(8, pointerDragState.clientX + 14))}px`,
+                  top: `${Math.min(window.innerHeight - 44, Math.max(8, pointerDragState.clientY + 12))}px`,
+                }}
+                className="no-print pointer-events-none fixed z-[90] max-w-[260px] px-2.5 py-1.5 rounded-lg border border-accent/50 bg-surface/95 text-ink shadow-lg backdrop-blur-xs flex items-center gap-1.5 text-xs font-medium"
+              >
+                <FileTypeIcon
+                  fileName={pointerDragState.fileNameHint}
+                  className="w-3.5 h-3.5 shrink-0"
+                />
+                <span className="truncate">{pointerDragState.label}</span>
+                {actionBadge && (
+                  <span className="ml-1 px-1.5 py-0.5 rounded bg-accent/15 text-accent text-[10px] shrink-0">
+                    {actionBadge}
+                  </span>
+                )}
+              </div>
+            );
+          })()}
+
           <main
+            data-sidebar-drop-target="main-viewport"
             onDragOver={(e) => {
               if (!hasSidebarOpenDrag(e.dataTransfer)) return;
               e.preventDefault();
@@ -6414,6 +6513,9 @@ export default function App() {
                 setViewportDropZone(null);
               }
             }}
+            onDragEnd={() => {
+              setViewportDropZone(null);
+            }}
             onDrop={(e) => {
               if (!hasSidebarOpenDrag(e.dataTransfer)) return;
               const payload = extractSidebarDragPayload(e.dataTransfer);
@@ -6438,21 +6540,22 @@ export default function App() {
             className="print-canvas flex-1 flex min-w-0 min-h-0 relative"
           >
             {/* Sidebar-to-Viewport Drag & Drop Zone Overlay */}
-            {viewportDropZone && (
+            {effectiveViewportDropZone && (
               <div
                 aria-hidden="true"
+                data-testid="viewport-drop-overlay"
                 className={`no-print pointer-events-none absolute z-40 rounded-xl border-2 border-dashed border-accent flex flex-col items-center justify-center gap-1 transition-all duration-100 ${
-                  viewportDropZone === 'secondary'
+                  effectiveViewportDropZone === 'secondary'
                     ? 'top-2.5 bottom-2.5 right-2.5 w-[38%] min-w-[220px] bg-accent/10'
                     : 'inset-2.5 bg-canvas/75'
                 }`}
               >
                 <span className="px-3 py-1.5 rounded-lg border border-hairline bg-surface text-xs font-medium text-ink shadow-sm">
-                  {viewportDropZone === 'secondary'
+                  {effectiveViewportDropZone === 'secondary'
                     ? tr('松开在右侧对照分栏打开', 'Drop to open in side-by-side split pane')
                     : tr('松开在当前视图打开', 'Drop to open in active pane')}
                 </span>
-                {viewportDropZone === 'primary' &&
+                {effectiveViewportDropZone === 'primary' &&
                   !(
                     !zenMode &&
                     secondaryDocId &&
@@ -6568,9 +6671,13 @@ export default function App() {
             />
 
             <ErrorBoundary
-              scopeLabel={activeDoc.title || '当前文档'}
+              scopeLabel={activeDoc.title || tr('当前文档', 'Current Document')}
               resetKey={activeDoc.id}
-              fallbackActionLabel={activeDocKind === 'markdown' ? '切换到源码模式' : undefined}
+              fallbackActionLabel={
+                activeDocKind === 'markdown'
+                  ? tr('切换到源码模式', 'Switch to Source Mode')
+                  : undefined
+              }
               onFallbackAction={
                 activeDocKind === 'markdown' ? () => handleSwitchMode('source') : undefined
               }
@@ -6580,7 +6687,7 @@ export default function App() {
                 <Suspense
                   fallback={
                     <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
-                      正在加载 Word 编辑器...
+                      {tr('正在加载 Word 编辑器...', 'Loading Word Editor...')}
                     </div>
                   }
                 >
@@ -6603,7 +6710,7 @@ export default function App() {
                 <Suspense
                   fallback={
                     <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
-                      正在加载 PDF 阅读器...
+                      {tr('正在加载 PDF 阅读器...', 'Loading PDF Viewer...')}
                     </div>
                   }
                 >
@@ -6639,11 +6746,16 @@ export default function App() {
                           )
                         );
                         setSecondaryDocId(targetNote.id);
-                        showToast(`已摘录到笔记「${targetNote.title || '无标题'}」`);
+                        showToast(
+                          tr(
+                            `已摘录到笔记「${targetNote.title || '无标题'}」`,
+                            `Inserted excerpt into "${targetNote.title || 'Untitled'}"`
+                          )
+                        );
                       } else {
                         handleOpenConvertedMarkdown(
-                          `# ${activeDoc.title || 'PDF'} 摘录笔记\n\n${snippet}`,
-                          `${activeDoc.title || 'PDF'} 摘录`
+                          `# ${activeDoc.title || 'PDF'} ${tr('摘录笔记', 'Excerpts')}\n\n${snippet}`,
+                          `${activeDoc.title || 'PDF'} ${tr('摘录', 'Excerpts')}`
                         );
                       }
                     }}
@@ -6659,7 +6771,7 @@ export default function App() {
                 <Suspense
                   fallback={
                     <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
-                      正在加载图片工作台...
+                      {tr('正在加载图片工作台...', 'Loading Image Studio...')}
                     </div>
                   }
                 >
@@ -6684,7 +6796,12 @@ export default function App() {
                           : null) ||
                         documents.find((d) => getDocumentKind(d) === 'markdown');
                       if (!targetNote) {
-                        showToast('请先新建或打开一篇 Markdown 文稿后再插入图片');
+                        showToast(
+                          tr(
+                            '请先新建或打开一篇 Markdown 文稿后再插入图片',
+                            'Create or open a Markdown document before inserting an image'
+                          )
+                        );
                         return;
                       }
                       const appendInsertedImage = (altText: string, markdownSrc: string) => {
@@ -6707,7 +6824,12 @@ export default function App() {
                           })
                         );
                         setSecondaryDocId(targetNote.id);
-                        showToast(`已将图片插入「${targetNote.title || '无标题'}」`);
+                        showToast(
+                          tr(
+                            `已将图片插入「${targetNote.title || '无标题'}」`,
+                            `Inserted image into "${targetNote.title || 'Untitled'}"`
+                          )
+                        );
                       };
 
                       if (
@@ -6720,7 +6842,7 @@ export default function App() {
                           (activeDoc.title || file.name)
                             .replace(/\.[^.]+$/, '')
                             .replace(/[[\]\n\r]/g, '')
-                            .trim() || '图片';
+                            .trim() || tr('图片', 'image');
                         appendInsertedImage(altText, localSrc);
                         return;
                       }
@@ -6741,7 +6863,7 @@ export default function App() {
                 <Suspense
                   fallback={
                     <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
-                      正在加载表格编辑器...
+                      {tr('正在加载表格编辑器...', 'Loading Spreadsheet Editor...')}
                     </div>
                   }
                 >
@@ -6758,12 +6880,18 @@ export default function App() {
                       const safeSheet =
                         sheetName.replace(/[\\/:*?"<>|]/g, '_') || 'Sheet1';
                       const bomBytes = encodeTextWithEncoding(csvText, 'UTF-8 BOM');
+                      const sheetBase = activeDoc.title || tr('表格', 'Workbook');
                       triggerBinaryDownload(
-                        `${activeDoc.title || '表格'}_${safeSheet}.csv`,
+                        `${sheetBase}_${safeSheet}.csv`,
                         'text/csv;charset=utf-8',
                         bomBytes
                       );
-                      showToast(`已导出 CSV：${activeDoc.title || '表格'}_${safeSheet}.csv`);
+                      showToast(
+                        tr(
+                          `已导出 CSV：${sheetBase}_${safeSheet}.csv`,
+                          `Exported CSV: ${sheetBase}_${safeSheet}.csv`
+                        )
+                      );
                     }}
                     onConvertToMarkdown={handleOpenConvertedMarkdown}
                     onNotify={showToast}
@@ -6777,7 +6905,7 @@ export default function App() {
                 <Suspense
                   fallback={
                     <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
-                      正在加载 EPUB 阅读器...
+                      {tr('正在加载 EPUB 阅读器...', 'Loading EPUB Reader...')}
                     </div>
                   }
                 >
@@ -6813,11 +6941,16 @@ export default function App() {
                           )
                         );
                         setSecondaryDocId(targetNote.id);
-                        showToast(`已摘录到笔记「${targetNote.title || '无标题'}」`);
+                        showToast(
+                          tr(
+                            `已摘录到笔记「${targetNote.title || '无标题'}」`,
+                            `Inserted excerpt into "${targetNote.title || 'Untitled'}"`
+                          )
+                        );
                       } else {
                         handleOpenConvertedMarkdown(
-                          `# ${activeDoc.title || '电子书'} 读书摘录\n\n${snippet}`,
-                          `${activeDoc.title || '电子书'} 摘录`
+                          `# ${activeDoc.title || tr('电子书', 'Book')} ${tr('读书摘录', 'Excerpts')}\n\n${snippet}`,
+                          `${activeDoc.title || tr('电子书', 'Book')} ${tr('摘录', 'Excerpts')}`
                         );
                       }
                     }}
@@ -6834,7 +6967,7 @@ export default function App() {
                 <Suspense
                   fallback={
                     <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
-                      正在解析安装包...
+                      {tr('正在解析安装包...', 'Parsing App Package...')}
                     </div>
                   }
                 >
@@ -6856,7 +6989,7 @@ export default function App() {
                 <Suspense
                   fallback={
                     <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
-                      正在加载 2D DXF 看图器...
+                      {tr('正在加载 2D DXF 看图器...', 'Loading 2D DXF Viewer...')}
                     </div>
                   }
                 >

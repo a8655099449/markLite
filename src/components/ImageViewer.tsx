@@ -43,6 +43,7 @@ import {
   saveImageBytesToLocal,
 } from '../utils/localFileBridge';
 import { computeImageFitScale } from '../utils/imageStageMath';
+import { useI18n } from '../i18n';
 import { FileTypeIcon } from './FileTypeIcon';
 
 interface ImageViewerProps {
@@ -111,6 +112,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
   onToolbarDoubleClick,
   trailingSlot,
 }) => {
+  const { tr } = useI18n();
   const stageRef = useRef<HTMLDivElement>(null);
   const imgBoxRef = useRef<HTMLDivElement>(null);
 
@@ -245,14 +247,21 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
           }
         }
         if (!stored) {
-          throw new Error('未在当前会话缓存中找到图片数据，请重新从本地打开该图片文件');
+          throw new Error(
+            tr(
+              '未在当前会话缓存中找到图片数据，请重新从本地打开该图片文件',
+              'Image data not found in current session cache; please reopen the image file from disk'
+            )
+          );
         }
         if (disposed) return;
         setHistory([{ bytes: stored.bytes, mimeType: stored.mimeType }]);
         setHistoryIdx(0);
       } catch (err) {
         if (!disposed) {
-          setErrorMsg(err instanceof Error ? err.message : '图片加载失败');
+          setErrorMsg(
+            err instanceof Error ? err.message : tr('图片加载失败', 'Failed to load image')
+          );
         }
       } finally {
         if (!disposed) setLoading(false);
@@ -264,7 +273,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
     return () => {
       disposed = true;
     };
-  }, [docId, filePath]);
+  }, [docId, filePath, tr]);
 
   const pushEditedEntry = useCallback(
     (nextBytes: Uint8Array, nextMime: string) => {
@@ -440,10 +449,10 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
       if (!fileBytes || isSvg) return;
       setBusyMsg(
         mode === 'visual'
-          ? '正在执行视觉无损压缩...'
+          ? tr('正在执行视觉无损压缩...', 'Running visually lossless compression...')
           : mode === 'webp'
-            ? '正在生成高画质 WebP...'
-            : '正在执行严格无损压缩...'
+            ? tr('正在生成高画质 WebP...', 'Generating high-quality WebP...')
+            : tr('正在执行严格无损压缩...', 'Running strict lossless compression...')
       );
       try {
         const res =
@@ -455,12 +464,14 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
         setCompressOutcome(res);
         setPreviewPendingResult({ bytes: res.bytes, mimeType: res.mimeType });
       } catch (err) {
-        onNotify(err instanceof Error ? err.message : '图片压缩失败');
+        onNotify(
+          err instanceof Error ? err.message : tr('图片压缩失败', 'Image compression failed')
+        );
       } finally {
         setBusyMsg(null);
       }
     },
-    [fileBytes, isSvg, mimeType, onNotify]
+    [fileBytes, isSvg, mimeType, onNotify, tr]
   );
 
   // Re-run compression reactively (debounced) whenever mode or quality slider changes while panel is open
@@ -474,7 +485,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
 
   const openCompressTool = () => {
     if (!fileBytes || isSvg) {
-      onNotify('SVG 矢量图无需光栅压缩');
+      onNotify(tr('SVG 矢量图无需光栅压缩', 'SVG vector graphics do not require raster compression'));
       return;
     }
     if (activeTool === 'compress') {
@@ -490,7 +501,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
   const handleApplyCompression = () => {
     if (!compressOutcome) return;
     if (compressOutcome.savedBytes === 0 && compressOutcome.mimeType === mimeType) {
-      onNotify('当前图片已是最优体积，无需替换');
+      onNotify(tr('当前图片已是最优体积，无需替换', 'Image is already at optimal size'));
       setActiveTool('none');
       setPreviewPendingResult(null);
       return;
@@ -499,16 +510,21 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
     setActiveTool('none');
     setPreviewPendingResult(null);
     onNotify(
-      `已应用压缩：${formatBytes(compressOutcome.originalBytes)} → ${formatBytes(
-        compressOutcome.compressedBytes
-      )} (-${compressOutcome.savedPercent}%)`
+      tr(
+        `已应用压缩：${formatBytes(compressOutcome.originalBytes)} → ${formatBytes(
+          compressOutcome.compressedBytes
+        )} (-${compressOutcome.savedPercent}%)`,
+        `Compression applied: ${formatBytes(compressOutcome.originalBytes)} → ${formatBytes(
+          compressOutcome.compressedBytes
+        )} (-${compressOutcome.savedPercent}%)`
+      )
     );
   };
 
   // --- Tool 2: Interactive Crop ---
   const openCropTool = () => {
     if (!fileBytes || isSvg) {
-      onNotify('暂不支持裁剪 SVG 矢量图');
+      onNotify(tr('暂不支持裁剪 SVG 矢量图', 'Cropping SVG vector graphics is not supported'));
       return;
     }
     if (activeTool === 'crop') {
@@ -613,7 +629,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
 
   const handleApplyCrop = async () => {
     if (!fileBytes) return;
-    setBusyMsg('正在裁剪图片...');
+    setBusyMsg(tr('正在裁剪图片...', 'Cropping image...'));
     try {
       const res = await cropImageBytes(fileBytes, mimeType, cropRect, {
         rotation,
@@ -623,9 +639,14 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
       setFlipX(false);
       pushEditedEntry(res.bytes, res.mimeType);
       setActiveTool('none');
-      onNotify(`已裁剪为 ${res.width} × ${res.height} px`);
+      onNotify(
+        tr(
+          `已裁剪为 ${res.width} × ${res.height} px`,
+          `Cropped to ${res.width} × ${res.height} px`
+        )
+      );
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : '裁剪失败');
+      onNotify(err instanceof Error ? err.message : tr('裁剪失败', 'Crop failed'));
     } finally {
       setBusyMsg(null);
     }
@@ -634,7 +655,9 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
   // --- Tool 3: Dual-Mode Offline Watermark Removal ---
   const openWatermarkTool = () => {
     if (!fileBytes || isSvg) {
-      onNotify('暂不支持对 SVG 矢量图执行去水印');
+      onNotify(
+        tr('暂不支持对 SVG 矢量图执行去水印', 'Watermark removal is not supported for SVG')
+      );
       return;
     }
     if (activeTool === 'watermark') {
@@ -653,7 +676,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
 
   const handleRunDocumentWatermarkPreview = async () => {
     if (!fileBytes) return;
-    setBusyMsg('正在消除文档平铺水印...');
+    setBusyMsg(tr('正在消除文档平铺水印...', 'Removing tiled document watermark...'));
     try {
       const res = await runDocumentWatermarkRemovalOnBytes(fileBytes, mimeType, {
         strength: wmStrength,
@@ -661,7 +684,11 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
       });
       setPreviewPendingResult(res);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : '文档去水印处理失败');
+      onNotify(
+        err instanceof Error
+          ? err.message
+          : tr('文档去水印处理失败', 'Document watermark removal failed')
+      );
     } finally {
       setBusyMsg(null);
     }
@@ -669,10 +696,15 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
 
   const handleRunBrushWatermarkRepair = async () => {
     if (!fileBytes || brushStrokes.length === 0) {
-      onNotify('请先在图片上涂抹需要去除的水印区域');
+      onNotify(
+        tr(
+          '请先在图片上涂抹需要去除的水印区域',
+          'Paint over the watermark area on the image first'
+        )
+      );
       return;
     }
-    setBusyMsg('正在智能修补涂抹区域...');
+    setBusyMsg(tr('正在智能修补涂抹区域...', 'Inpainting painted region...'));
     try {
       const baseBytes = previewPendingResult?.bytes ?? fileBytes;
       const baseMime = previewPendingResult?.mimeType ?? mimeType;
@@ -684,7 +716,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
       setPreviewPendingResult(res);
       setBrushStrokes([]);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : '局部修补失败');
+      onNotify(err instanceof Error ? err.message : tr('局部修补失败', 'Local repair failed'));
     } finally {
       setBusyMsg(null);
     }
@@ -696,7 +728,12 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
     setPreviewPendingResult(null);
     setBrushStrokes([]);
     setActiveTool('none');
-    onNotify('已应用去水印结果，可点击「保存」写回文件');
+    onNotify(
+      tr(
+        '已应用去水印结果，可点击「保存」写回文件',
+        'Watermark removal applied; click Save to write to disk'
+      )
+    );
   };
 
   // --- Save / Copy ---
@@ -718,9 +755,13 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
       });
       if (!res.saved) return;
       setHasUnsavedEdit(false);
-      onNotify(res.path ? `图片已保存：${res.path}` : '图片已导出下载');
+      onNotify(
+        res.path
+          ? tr(`图片已保存：${res.path}`, `Image saved: ${res.path}`)
+          : tr('图片已导出下载', 'Image downloaded')
+      );
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : '保存图片失败');
+      onNotify(err instanceof Error ? err.message : tr('保存图片失败', 'Failed to save image'));
     }
   };
 
@@ -735,7 +776,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
         if (mimeType === 'image/png') {
           const blob = new Blob([fileBytes.slice().buffer], { type: 'image/png' });
           await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-          onNotify('图片已复制到剪贴板');
+          onNotify(tr('图片已复制到剪贴板', 'Image copied to clipboard'));
           return;
         }
         if (objectUrl && naturalSize) {
@@ -752,14 +793,18 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
           );
           if (pngBlob) {
             await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
-            onNotify('图片已复制到剪贴板');
+            onNotify(tr('图片已复制到剪贴板', 'Image copied to clipboard'));
             return;
           }
         }
       }
-      onNotify('当前环境暂不支持直接写入图片剪贴板');
+      onNotify(
+        tr('当前环境暂不支持直接写入图片剪贴板', 'Clipboard image write is not supported here')
+      );
     } catch {
-      onNotify('复制图片失败，请检查剪贴板权限');
+      onNotify(
+        tr('复制图片失败，请检查剪贴板权限', 'Failed to copy image; check clipboard permissions')
+      );
     }
   };
 
@@ -818,14 +863,14 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
           />
           <span
             data-tauri-drag-region={windowDragRegion ? '' : undefined}
-            title={filePath || title || '图片预览'}
+            title={filePath || title || tr('图片预览', 'Image View')}
             className="font-medium text-ink truncate max-w-[160px]"
           >
-            {title || '图片预览'}
+            {title || tr('图片预览', 'Image View')}
           </span>
           {hasUnsavedEdit && (
             <span className="px-1.5 py-0.5 rounded bg-accent/15 text-accent text-[10px] font-medium">
-              已编辑
+              {tr('已编辑', 'Edited')}
             </span>
           )}
           {naturalSize && (
@@ -849,7 +894,8 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigateSibling(-1)}
-                title="上一张图片 (←)"
+                aria-label={tr('上一张图片', 'Previous image')}
+                title={tr('上一张图片 (←)', 'Previous image (←)')}
                 className="p-0.5 rounded text-ink-secondary hover:text-ink hover:bg-subtle cursor-pointer"
               >
                 <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
@@ -860,7 +906,8 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigateSibling(1)}
-                title="下一张图片 (→)"
+                aria-label={tr('下一张图片', 'Next image')}
+                title={tr('下一张图片 (→)', 'Next image (→)')}
                 className="p-0.5 rounded text-ink-secondary hover:text-ink hover:bg-subtle cursor-pointer"
               >
                 <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -875,19 +922,21 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
             type="button"
             disabled={isOverlayEditMode}
             onClick={() => handleZoomBy(-0.2)}
-            title="缩小"
+            aria-label={tr('缩小', 'Zoom out')}
+            title={tr('缩小', 'Zoom out')}
             className="p-1 rounded-md text-ink-secondary hover:text-ink hover:bg-subtle disabled:opacity-35 cursor-pointer"
           >
             <ZoomOut className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
           <span className="text-xs text-ink-secondary tabular-nums w-10 text-center">
-            {isOverlayEditMode ? '适配' : `${Math.round(scale * 100)}%`}
+            {isOverlayEditMode ? tr('适配', 'Fit') : `${Math.round(scale * 100)}%`}
           </span>
           <button
             type="button"
             disabled={isOverlayEditMode}
             onClick={() => handleZoomBy(0.2)}
-            title="放大"
+            aria-label={tr('放大', 'Zoom in')}
+            title={tr('放大', 'Zoom in')}
             className="p-1 rounded-md text-ink-secondary hover:text-ink hover:bg-subtle disabled:opacity-35 cursor-pointer"
           >
             <ZoomIn className="w-3.5 h-3.5" aria-hidden="true" />
@@ -896,7 +945,8 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
             type="button"
             disabled={isOverlayEditMode}
             onClick={handleResetFit}
-            title="适应窗口"
+            aria-label={tr('适应窗口', 'Fit to window')}
+            title={tr('适应窗口', 'Fit to window')}
             className={`p-1 rounded-md disabled:opacity-35 cursor-pointer ${
               fitMode && !isOverlayEditMode
                 ? 'bg-subtle text-accent'
@@ -919,7 +969,8 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
                 }
               }
             }}
-            title="旋转 90°"
+            aria-label={tr('旋转 90°', 'Rotate 90°')}
+            title={tr('旋转 90°', 'Rotate 90°')}
             className="p-1 rounded-md text-ink-secondary hover:text-ink hover:bg-subtle disabled:opacity-35 cursor-pointer"
           >
             <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
@@ -928,7 +979,8 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
             type="button"
             disabled={activeTool === 'watermark'}
             onClick={() => setFlipX((f) => !f)}
-            title="水平翻转"
+            aria-label={tr('水平翻转', 'Flip horizontally')}
+            title={tr('水平翻转', 'Flip horizontally')}
             aria-pressed={flipX}
             className={`p-1 rounded-md disabled:opacity-35 cursor-pointer ${
               flipX
@@ -947,7 +999,10 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
             disabled={!fileBytes || isSvg}
             onClick={openCompressTool}
             aria-pressed={activeTool === 'compress'}
-            title="图片压缩（视觉无损 / 严格无损 / WebP）"
+            title={tr(
+              '图片压缩（视觉无损 / 严格无损 / WebP）',
+              'Compress image (Visually Lossless / Strict Lossless / WebP)'
+            )}
             className={`inline-flex items-center gap-1 px-2 py-1 rounded-md transition-colors disabled:opacity-35 cursor-pointer ${
               activeTool === 'compress'
                 ? 'bg-accent text-white'
@@ -955,7 +1010,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
             }`}
           >
             <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>压缩</span>
+            <span>{tr('压缩', 'Compress')}</span>
           </button>
 
           {/* 2. Crop */}
@@ -964,7 +1019,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
             disabled={!fileBytes || isSvg}
             onClick={openCropTool}
             aria-pressed={activeTool === 'crop'}
-            title="自由或按比例裁剪图片"
+            title={tr('自由或按比例裁剪图片', 'Crop image freely or by aspect ratio')}
             className={`inline-flex items-center gap-1 px-2 py-1 rounded-md transition-colors disabled:opacity-35 cursor-pointer ${
               activeTool === 'crop'
                 ? 'bg-accent text-white'
@@ -972,7 +1027,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
             }`}
           >
             <Crop className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>裁剪</span>
+            <span>{tr('裁剪', 'Crop')}</span>
           </button>
 
           {/* 3. Watermark Removal */}
@@ -981,7 +1036,10 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
             disabled={!fileBytes || isSvg}
             onClick={openWatermarkTool}
             aria-pressed={activeTool === 'watermark'}
-            title="离线去水印（文档平铺去水印 + 画笔涂抹局部修复）"
+            title={tr(
+              '离线去水印（文档平铺去水印 + 画笔涂抹局部修复）',
+              'Offline watermark removal (Document de-watermark + Brush inpaint)'
+            )}
             className={`inline-flex items-center gap-1 px-2 py-1 rounded-md transition-colors disabled:opacity-35 cursor-pointer ${
               activeTool === 'watermark'
                 ? 'bg-accent text-white'
@@ -989,7 +1047,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
             }`}
           >
             <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>去水印</span>
+            <span>{tr('去水印', 'Watermark')}</span>
           </button>
 
           {(canUndo || canRedo) && (
@@ -999,7 +1057,8 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
                 type="button"
                 disabled={!canUndo}
                 onClick={handleUndo}
-                title="撤销图片修改 (Ctrl+Z)"
+                aria-label={tr('撤销图片修改', 'Undo image edit')}
+                title={tr('撤销图片修改 (Ctrl+Z)', 'Undo image edit (Ctrl+Z)')}
                 className="p-1 rounded-md text-ink-secondary hover:text-ink hover:bg-subtle disabled:opacity-35 cursor-pointer"
               >
                 <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1008,7 +1067,8 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
                 type="button"
                 disabled={!canRedo}
                 onClick={handleRedo}
-                title="重做 (Ctrl+Y)"
+                aria-label={tr('重做图片修改', 'Redo image edit')}
+                title={tr('重做 (Ctrl+Y)', 'Redo (Ctrl+Y)')}
                 className="p-1 rounded-md text-ink-secondary hover:text-ink hover:bg-subtle disabled:opacity-35 cursor-pointer"
               >
                 <Redo2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1032,39 +1092,43 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
                 });
                 onInsertIntoDocument(file);
               }}
-              title="将当前图片（含裁剪/压缩/去水印结果）一键插入最近编辑的 Markdown 文稿"
+              title={tr(
+                '将当前图片（含裁剪/压缩/去水印结果）一键插入最近编辑的 Markdown 文稿',
+                'Insert current image (including edits) into active Markdown document'
+              )}
               className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-hairline bg-canvas text-ink-secondary hover:text-ink hover:bg-subtle disabled:opacity-40 cursor-pointer"
             >
               <FileOutput className="w-3 h-3" aria-hidden="true" />
-              <span>插入文稿</span>
+              <span>{tr('插入文稿', 'Insert')}</span>
             </button>
           )}
           {hasUnsavedEdit && isNative && filePath && (
             <button
               type="button"
               onClick={() => void handleSaveImage(false)}
-              title="直接覆盖保存原图片文件"
+              title={tr('直接覆盖保存原图片文件', 'Overwrite original image file')}
               className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-accent text-white hover:opacity-90 cursor-pointer"
             >
               <Save className="w-3 h-3" aria-hidden="true" />
-              <span>覆盖保存</span>
+              <span>{tr('覆盖保存', 'Save')}</span>
             </button>
           )}
           <button
             type="button"
             disabled={!fileBytes}
             onClick={() => void handleSaveImage(true)}
-            title="另存为新图片文件"
+            title={tr('另存为新图片文件', 'Save as a new image file')}
             className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-hairline bg-canvas text-ink-secondary hover:text-ink hover:bg-subtle disabled:opacity-40 cursor-pointer"
           >
             <Download className="w-3 h-3" aria-hidden="true" />
-            <span>另存</span>
+            <span>{tr('另存', 'Save As')}</span>
           </button>
           <button
             type="button"
             disabled={!fileBytes}
             onClick={() => void handleCopyImage()}
-            title="复制图片到剪贴板"
+            aria-label={tr('复制图片到剪贴板', 'Copy image to clipboard')}
+            title={tr('复制图片到剪贴板', 'Copy image to clipboard')}
             className="p-1.5 rounded-md border border-hairline bg-canvas text-ink-secondary hover:text-ink hover:bg-subtle disabled:opacity-40 cursor-pointer"
           >
             <Copy className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1073,7 +1137,8 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
             <button
               type="button"
               onClick={() => onRevealDoc(filePath)}
-              title="打开所在文件夹"
+              aria-label={tr('打开所在文件夹', 'Reveal in folder')}
+              title={tr('打开所在文件夹', 'Reveal in folder')}
               className="p-1.5 rounded-md border border-hairline bg-canvas text-ink-secondary hover:text-ink hover:bg-subtle cursor-pointer"
             >
               <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1096,9 +1161,9 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
             <div className="inline-flex rounded-lg border border-hairline bg-canvas p-0.5">
               {(
                 [
-                  { id: 'visual', label: '视觉无损（推荐）' },
-                  { id: 'strict', label: '严格无损' },
-                  { id: 'webp', label: '高画质 WebP' },
+                  { id: 'visual', label: tr('视觉无损（推荐）', 'Visually Lossless') },
+                  { id: 'strict', label: tr('严格无损', 'Strict Lossless') },
+                  { id: 'webp', label: tr('高画质 WebP', 'High-Quality WebP') },
                 ] as Array<{ id: CompressMode; label: string }>
               ).map((tab) => (
                 <button
@@ -1118,7 +1183,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
 
             {compressMode !== 'strict' && (
               <label className="inline-flex items-center gap-1.5 text-ink-secondary">
-                <span>画质</span>
+                <span>{tr('画质', 'Quality')}</span>
                 <input
                   type="range"
                   min={60}
@@ -1141,15 +1206,18 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
                 </span>
                 <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-medium">
                   {compressOutcome.savedBytes > 0
-                    ? `节省 ${formatBytes(compressOutcome.savedBytes)} (-${compressOutcome.savedPercent}%)`
-                    : '已是当前模式最优体积'}
+                    ? tr(
+                        `节省 ${formatBytes(compressOutcome.savedBytes)} (-${compressOutcome.savedPercent}%)`,
+                        `Saved ${formatBytes(compressOutcome.savedBytes)} (-${compressOutcome.savedPercent}%)`
+                      )
+                    : tr('已是当前模式最优体积', 'Optimal size for this mode')}
                 </span>
                 <span className="text-[11px] text-ink-muted">
                   ({compressOutcome.engine})
                 </span>
               </div>
             ) : (
-              <span className="text-ink-muted">{busyMsg || '计算中...'}</span>
+              <span className="text-ink-muted">{busyMsg || tr('计算中...', 'Calculating...')}</span>
             )}
           </div>
 
@@ -1160,11 +1228,13 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
                 onMouseDown={() => setHoldingCompare(true)}
                 onMouseUp={() => setHoldingCompare(false)}
                 onMouseLeave={() => setHoldingCompare(false)}
-                title="按住鼠标查看压缩前原图对比清晰度"
+                title={tr('按住鼠标查看压缩前原图对比清晰度', 'Hold to compare with original image')}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-hairline bg-canvas text-ink-secondary hover:text-ink cursor-pointer"
               >
                 <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{holdingCompare ? '原图中' : '按住对比'}</span>
+                <span>
+                  {holdingCompare ? tr('原图中', 'Original') : tr('按住对比', 'Hold to Compare')}
+                </span>
               </button>
             )}
             <button
@@ -1174,10 +1244,11 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-accent text-white hover:opacity-90 disabled:opacity-40 cursor-pointer"
             >
               <Check className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>应用压缩</span>
+              <span>{tr('应用压缩', 'Apply')}</span>
             </button>
             <button
               type="button"
+              aria-label={tr('关闭压缩面板', 'Close compression bar')}
               onClick={() => {
                 setActiveTool('none');
                 setPreviewPendingResult(null);
@@ -1194,7 +1265,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
       {activeTool === 'crop' && (
         <div className="no-print px-4 py-2 border-b border-hairline bg-surface/95 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
           <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="font-medium text-ink mr-1">裁剪比例:</span>
+            <span className="font-medium text-ink mr-1">{tr('裁剪比例:', 'Aspect Ratio:')}</span>
             {(['free', '1:1', '4:3', '16:9', '3:2'] as CropAspect[]).map((preset) => (
               <button
                 key={preset}
@@ -1206,12 +1277,13 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
                     : 'border-hairline bg-canvas text-ink-secondary hover:text-ink'
                 }`}
               >
-                {preset === 'free' ? '自由' : preset}
+                {preset === 'free' ? tr('自由', 'Free') : preset}
               </button>
             ))}
             {cropPixelDims && (
               <span className="ml-2 text-[11px] text-ink-muted tabular-nums">
-                输出：{cropPixelDims.w} × {cropPixelDims.h} px
+                {tr('输出：', 'Output: ')}
+                {cropPixelDims.w} × {cropPixelDims.h} px
               </span>
             )}
           </div>
@@ -1223,14 +1295,14 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-accent text-white hover:opacity-90 disabled:opacity-40 cursor-pointer"
             >
               <Check className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>确认裁剪</span>
+              <span>{tr('确认裁剪', 'Apply Crop')}</span>
             </button>
             <button
               type="button"
               onClick={() => setActiveTool('none')}
               className="px-2 py-1 rounded-md border border-hairline text-ink-secondary hover:text-ink hover:bg-subtle cursor-pointer"
             >
-              取消
+              {tr('取消', 'Cancel')}
             </button>
           </div>
         </div>
@@ -1253,7 +1325,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
                     : 'text-ink-muted hover:text-ink'
                 }`}
               >
-                文档/白底一键去水印
+                {tr('文档/白底一键去水印', 'Document Auto De-watermark')}
               </button>
               <button
                 type="button"
@@ -1265,14 +1337,14 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
                 }`}
               >
                 <Paintbrush className="w-3 h-3" aria-hidden="true" />
-                <span>画笔涂抹去角标</span>
+                <span>{tr('画笔涂抹去角标', 'Brush Inpaint')}</span>
               </button>
             </div>
 
             {wmMode === 'document' ? (
               <>
                 <label className="inline-flex items-center gap-1.5 text-ink-secondary">
-                  <span>强度</span>
+                  <span>{tr('强度', 'Strength')}</span>
                   <input
                     type="range"
                     min={10}
@@ -1290,7 +1362,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
                     onChange={(e) => setWmPreserveRed(e.target.checked)}
                     className="w-3.5 h-3.5 accent-accent cursor-pointer"
                   />
-                  <span>保留红章</span>
+                  <span>{tr('保留红章', 'Keep Red Stamps')}</span>
                 </label>
                 <button
                   type="button"
@@ -1298,13 +1370,13 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
                   onClick={() => void handleRunDocumentWatermarkPreview()}
                   className="px-2.5 py-1 rounded-md border border-accent/40 bg-accent/10 text-accent font-medium hover:bg-accent/15 disabled:opacity-40 cursor-pointer"
                 >
-                  生成预览
+                  {tr('生成预览', 'Preview')}
                 </button>
               </>
             ) : (
               <>
                 <label className="inline-flex items-center gap-1.5 text-ink-secondary">
-                  <span>画笔</span>
+                  <span>{tr('画笔', 'Brush')}</span>
                   <input
                     type="range"
                     min={8}
@@ -1321,7 +1393,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
                   onClick={() => setBrushStrokes((prev) => prev.slice(0, -1))}
                   className="px-2 py-1 rounded-md border border-hairline text-ink-secondary hover:text-ink hover:bg-subtle disabled:opacity-35 cursor-pointer"
                 >
-                  撤一笔
+                  {tr('撤一笔', 'Undo Stroke')}
                 </button>
                 <button
                   type="button"
@@ -1330,7 +1402,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-hairline text-ink-secondary hover:text-ink hover:bg-subtle disabled:opacity-35 cursor-pointer"
                 >
                   <Eraser className="w-3 h-3" aria-hidden="true" />
-                  <span>清空</span>
+                  <span>{tr('清空', 'Clear')}</span>
                 </button>
                 <button
                   type="button"
@@ -1338,7 +1410,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
                   onClick={() => void handleRunBrushWatermarkRepair()}
                   className="px-2.5 py-1 rounded-md border border-accent/40 bg-accent/10 text-accent font-medium hover:bg-accent/15 disabled:opacity-40 cursor-pointer"
                 >
-                  开始修复 ({brushStrokes.length})
+                  {tr(`开始修复 (${brushStrokes.length})`, `Repair (${brushStrokes.length})`)}
                 </button>
               </>
             )}
@@ -1351,11 +1423,13 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
                 onMouseDown={() => setHoldingCompare(true)}
                 onMouseUp={() => setHoldingCompare(false)}
                 onMouseLeave={() => setHoldingCompare(false)}
-                title="按住鼠标查看原图对比"
+                title={tr('按住鼠标查看原图对比', 'Hold to compare with original image')}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-hairline bg-canvas text-ink-secondary hover:text-ink cursor-pointer"
               >
                 <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{holdingCompare ? '原图中' : '按住对比'}</span>
+                <span>
+                  {holdingCompare ? tr('原图中', 'Original') : tr('按住对比', 'Hold to Compare')}
+                </span>
               </button>
             )}
             <button
@@ -1365,7 +1439,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-accent text-white hover:opacity-90 disabled:opacity-40 cursor-pointer"
             >
               <Check className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>应用</span>
+              <span>{tr('应用', 'Apply')}</span>
             </button>
             <button
               type="button"
@@ -1376,7 +1450,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
               }}
               className="px-2 py-1 rounded-md border border-hairline text-ink-secondary hover:text-ink hover:bg-subtle cursor-pointer"
             >
-              取消
+              {tr('取消', 'Cancel')}
             </button>
           </div>
         </div>
@@ -1429,13 +1503,15 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
       >
         {loading && !showFastStage && (
           <div className="absolute inset-0 flex items-center justify-center text-xs text-ink-muted">
-            正在加载图片...
+            {tr('正在加载图片...', 'Loading image...')}
           </div>
         )}
         {!loading && errorMsg && (
           <div className="absolute inset-0 flex items-center justify-center p-6">
             <div className="max-w-md mx-auto p-5 rounded-xl border border-hairline bg-surface text-center space-y-2">
-              <p className="text-sm font-medium text-ink">无法读取该图片文件</p>
+              <p className="text-sm font-medium text-ink">
+                {tr('无法读取该图片文件', 'Unable to read image file')}
+              </p>
               <p className="text-xs text-ink-muted leading-relaxed">{errorMsg}</p>
             </div>
           </div>
@@ -1443,7 +1519,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
         {showFastStage && !isOverlayEditMode && (
           <img
             src={displayedSrc!}
-            alt={title || '图片预览'}
+            alt={title || tr('图片预览', 'Image View')}
             data-testid="image-viewer-img"
             draggable={false}
             onError={() => {
@@ -1486,7 +1562,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
           >
             <img
               src={displayedSrc}
-              alt={title || '图片编辑预览'}
+              alt={title || tr('图片编辑预览', 'Image Edit Preview')}
               draggable={false}
               style={{
                 maxWidth:
@@ -1685,8 +1761,8 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
                   e.stopPropagation();
                   onNavigateSibling(-1);
                 }}
-                aria-label="上一张图片"
-                title="上一张图片 (←)"
+                aria-label={tr('上一张图片', 'Previous image')}
+                title={tr('上一张图片 (←)', 'Previous image (←)')}
                 className="no-print absolute left-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full border border-hairline bg-surface/80 hover:bg-surface text-ink-secondary hover:text-ink shadow-md backdrop-blur-xs flex items-center justify-center opacity-55 hover:opacity-100 transition-all cursor-pointer"
               >
                 <ChevronLeft className="w-5 h-5" aria-hidden="true" />
@@ -1697,8 +1773,8 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
                   e.stopPropagation();
                   onNavigateSibling(1);
                 }}
-                aria-label="下一张图片"
-                title="下一张图片 (→)"
+                aria-label={tr('下一张图片', 'Next image')}
+                title={tr('下一张图片 (→)', 'Next image (→)')}
                 className="no-print absolute right-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full border border-hairline bg-surface/80 hover:bg-surface text-ink-secondary hover:text-ink shadow-md backdrop-blur-xs flex items-center justify-center opacity-55 hover:opacity-100 transition-all cursor-pointer"
               >
                 <ChevronRight className="w-5 h-5" aria-hidden="true" />

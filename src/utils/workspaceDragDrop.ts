@@ -1,7 +1,9 @@
+import { useSyncExternalStore } from 'react';
 import type { WorkspaceTreeEntry } from './localFileBridge';
 import type { ProjectFileTypeId } from './projectFilter';
 
 export const WORKSPACE_OPEN_MIME = 'application/x-marklite-open-target';
+export const SIDEBAR_POINTER_DRAG_THRESHOLD_PX = 8;
 
 export type ViewportDropZone = 'primary' | 'secondary';
 
@@ -23,6 +25,52 @@ export type SidebarDragOpenPayload =
       filePath: string;
       title: string;
     };
+
+export type PointerDropHitTarget =
+  | {
+      kind: 'folder-move';
+      folderKey: string;
+      folderId: string;
+      sourcePath: string;
+      targetDir: string;
+    }
+  | {
+      kind: 'secondary-pane';
+    }
+  | {
+      kind: 'header-tabs';
+    }
+  | {
+      kind: 'main-viewport';
+      zone: ViewportDropZone;
+    };
+
+export interface PointerDropCandidateDescriptor {
+  dropTarget?: 'main-viewport' | 'secondary-pane' | 'header-tabs';
+  rect?: { left: number; width: number };
+  folderDropKey?: string;
+  folderId?: string;
+  folderTargetDir?: string;
+}
+
+export interface ActiveSidebarPointerDragState {
+  payload: SidebarDragOpenPayload;
+  label: string;
+  fileNameHint: string;
+  clientX: number;
+  clientY: number;
+  hitTarget: PointerDropHitTarget | null;
+}
+
+export interface SidebarPointerDropHandlers {
+  getHasSecondarySplit: () => boolean;
+  onDropPayload: (payload: SidebarDragOpenPayload, zone: ViewportDropZone) => void;
+  onMoveFileToDir?: (
+    folderId: string,
+    sourcePath: string,
+    targetDir: string
+  ) => void;
+}
 
 export interface WorkspaceFolderTargetSource {
   id: string;
@@ -63,6 +111,44 @@ export function setActiveSidebarDragPayload(
 
 export function getActiveSidebarDragPayload(): SidebarDragOpenPayload | null {
   return activeSidebarDragPayload;
+}
+
+export function getSidebarDragDisplayLabel(payload: SidebarDragOpenPayload): string {
+  if (payload.kind === 'workspace-entry') return payload.name;
+  return payload.title;
+}
+
+export function getSidebarDragFileNameHint(payload: SidebarDragOpenPayload): string {
+  if (payload.kind === 'workspace-entry') {
+    return payload.fullPath || payload.relativePath || payload.name;
+  }
+  if (payload.kind === 'recent-file') {
+    return payload.filePath || payload.title;
+  }
+  return payload.title;
+}
+
+export function hasExceededPointerDragThreshold(
+  startX: number,
+  startY: number,
+  clientX: number,
+  clientY: number,
+  thresholdPx = SIDEBAR_POINTER_DRAG_THRESHOLD_PX
+): boolean {
+  return Math.hypot(clientX - startX, clientY - startY) >= thresholdPx;
+}
+
+export function isSameParentDirectory(
+  sourceFilePath: string,
+  targetDirPath: string
+): boolean {
+  const normSrc = sourceFilePath.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const normTarget = targetDirPath.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  if (!normSrc || !normTarget) return false;
+  if (normSrc === normTarget) return true;
+  const lastSlash = normSrc.lastIndexOf('/');
+  const parentDir = lastSlash > 0 ? normSrc.slice(0, lastSlash) : '';
+  return parentDir === normTarget;
 }
 
 export function serializeSidebarDragPayload(
@@ -234,6 +320,303 @@ export function resolveViewportDropZone(
   if (!rect || rect.width <= 0) return 'primary';
   const ratio = (clientX - rect.left) / rect.width;
   return ratio >= 0.72 ? 'secondary' : 'primary';
+}
+
+/**
+ * Pure topmost-first hit-test resolver for pointer-driven Sidebar drag-and-drop.
+ * Bypasses Win32 WebView2 / Tauri OLE `IDropTarget` interception completely so dragging
+ * files from the Sidebar into the main viewport, right split zone, secondary pane,
+ * tab strip, or target folder works identically in desktop Tauri and web browsers.
+ */
+export function resolvePointerDropTargetFromDescriptors(
+  descriptors: readonly PointerDropCandidateDescriptor[],
+  clientX: number,
+  options: {
+    hasSecondarySplit: boolean;
+    nativeMoveFilePath?: string;
+  }
+): PointerDropHitTarget | null {
+  for (const item of descriptors) {
+    if (
+      item.folderDropKey &&
+      item.folderId &&
+      item.folderTargetDir &&
+      options.nativeMoveFilePath &&
+      !isSameParentDirectory(options.nativeMoveFilePath, item.folderTargetDir)
+    ) {
+      return {
+        kind: 'folder-move',
+        folderKey: item.folderDropKey,
+        folderId: item.folderId,
+        sourcePath: options.nativeMoveFilePath,
+        targetDir: item.folderTargetDir,
+      };
+    }
+    if (item.dropTarget === 'secondary-pane') {
+      return { kind: 'secondary-pane' };
+    }
+    if (item.dropTarget === 'header-tabs') {
+      return { kind: 'header-tabs' };
+    }
+    if (item.dropTarget === 'main-viewport') {
+      const zone = resolveViewportDropZone(
+        item.rect ?? { left: 0, width: 0 },
+        clientX,
+        options.hasSecondarySplit
+      );
+      return { kind: 'main-viewport', zone };
+    }
+  }
+  return null;
+}
+
+// --- Subscribable Pointer-Event Sidebar Drag Session Store ---
+
+let activePointerDragState: ActiveSidebarPointerDragState | null = null;
+let activePointerCleanup: (() => void) | null = null;
+let registeredDropHandlers: SidebarPointerDropHandlers | null = null;
+const pointerDragListeners = new Set<() => void>();
+
+function notifyPointerDragListeners(): void {
+  for (const listener of pointerDragListeners) {
+    listener();
+  }
+}
+
+function setPointerDragState(next: ActiveSidebarPointerDragState | null): void {
+  if (activePointerDragState === next) return;
+  activePointerDragState = next;
+  notifyPointerDragListeners();
+}
+
+export function getSidebarPointerDragState(): ActiveSidebarPointerDragState | null {
+  return activePointerDragState;
+}
+
+export function subscribeSidebarPointerDrag(listener: () => void): () => void {
+  pointerDragListeners.add(listener);
+  return () => {
+    pointerDragListeners.delete(listener);
+  };
+}
+
+export function useSidebarPointerDragState(): ActiveSidebarPointerDragState | null {
+  return useSyncExternalStore(
+    subscribeSidebarPointerDrag,
+    getSidebarPointerDragState,
+    () => null
+  );
+}
+
+export function registerSidebarPointerDropHandlers(
+  handlers: SidebarPointerDropHandlers | null
+): () => void {
+  registeredDropHandlers = handlers;
+  return () => {
+    if (registeredDropHandlers === handlers) {
+      registeredDropHandlers = null;
+    }
+  };
+}
+
+function collectDropDescriptorsAtPoint(
+  clientX: number,
+  clientY: number
+): PointerDropCandidateDescriptor[] {
+  if (typeof document === 'undefined') return [];
+  const rawElements =
+    typeof document.elementsFromPoint === 'function'
+      ? document.elementsFromPoint(clientX, clientY)
+      : (() => {
+          const single = document.elementFromPoint(clientX, clientY);
+          return single ? [single] : [];
+        })();
+
+  const seen = new Set<HTMLElement>();
+  const descriptors: PointerDropCandidateDescriptor[] = [];
+
+  for (const el of rawElements) {
+    let cur: Element | null = el;
+    while (cur) {
+      if (cur instanceof HTMLElement && !seen.has(cur)) {
+        seen.add(cur);
+        const folderDropKey = cur.dataset.sidebarFolderKey;
+        const folderId = cur.dataset.sidebarFolderId;
+        const folderTargetDir = cur.dataset.sidebarFolderDir;
+        const dropTargetRaw = cur.dataset.sidebarDropTarget;
+        const dropTarget =
+          dropTargetRaw === 'main-viewport' ||
+          dropTargetRaw === 'secondary-pane' ||
+          dropTargetRaw === 'header-tabs'
+            ? dropTargetRaw
+            : undefined;
+
+        if (folderDropKey || dropTarget) {
+          const domRect =
+            dropTarget === 'main-viewport' ? cur.getBoundingClientRect() : undefined;
+          descriptors.push({
+            dropTarget,
+            rect: domRect ? { left: domRect.left, width: domRect.width } : undefined,
+            folderDropKey,
+            folderId,
+            folderTargetDir,
+          });
+        }
+      }
+      cur = cur.parentElement;
+    }
+  }
+  return descriptors;
+}
+
+export function suppressNextWindowClickOnce(): void {
+  if (typeof window === 'undefined') return;
+  let removed = false;
+  const onCaptureClick = (ev: MouseEvent) => {
+    if (removed) return;
+    removed = true;
+    window.removeEventListener('click', onCaptureClick, true);
+    ev.preventDefault();
+    ev.stopPropagation();
+  };
+  window.addEventListener('click', onCaptureClick, true);
+  window.setTimeout(() => {
+    if (!removed) {
+      removed = true;
+      window.removeEventListener('click', onCaptureClick, true);
+    }
+  }, 100);
+}
+
+/**
+ * Initiates a pointer-driven Sidebar file drag session on `onPointerDown`.
+ * - Moves < 8px: zero interference; normal single `<button onClick>` fires immediately.
+ * - Moves >= 8px: activates floating drag ghost & drop-zone hit-testing across
+ *   main viewport, right-edge split zone, SecondarySplitPane, TopHeader tabs, and Sidebar folders.
+ */
+export function beginSidebarPointerDrag(
+  e: { button: number; clientX: number; clientY: number },
+  payload: SidebarDragOpenPayload,
+  options?: { nativeMoveFilePath?: string }
+): void {
+  if (typeof window === 'undefined' || e.button !== 0) return;
+
+  activePointerCleanup?.();
+
+  const startX = e.clientX;
+  const startY = e.clientY;
+  const label = getSidebarDragDisplayLabel(payload);
+  const fileNameHint = getSidebarDragFileNameHint(payload);
+  const prevUserSelect =
+    typeof document !== 'undefined' ? document.body.style.userSelect : '';
+  let isDragging = false;
+  let finished = false;
+
+  const computeHit = (clientX: number, clientY: number): PointerDropHitTarget | null => {
+    const descriptors = collectDropDescriptorsAtPoint(clientX, clientY);
+    const hasSecondarySplit = Boolean(
+      registeredDropHandlers?.getHasSecondarySplit()
+    );
+    return resolvePointerDropTargetFromDescriptors(descriptors, clientX, {
+      hasSecondarySplit,
+      nativeMoveFilePath: options?.nativeMoveFilePath,
+    });
+  };
+
+  const preventNativeDrag = (de: DragEvent) => {
+    de.preventDefault();
+  };
+
+  const cleanup = () => {
+    if (finished) return;
+    finished = true;
+    window.removeEventListener('pointermove', onPointerMove, true);
+    window.removeEventListener('pointerup', onPointerUp, true);
+    window.removeEventListener('pointercancel', onPointerCancel, true);
+    window.removeEventListener('dragstart', preventNativeDrag, true);
+    window.removeEventListener('keydown', onKeyDown, true);
+    window.removeEventListener('blur', onPointerCancel);
+    if (isDragging && typeof document !== 'undefined') {
+      document.body.style.userSelect = prevUserSelect;
+    }
+    if (activePointerCleanup === cleanup) {
+      activePointerCleanup = null;
+    }
+    setActiveSidebarDragPayload(null);
+    setPointerDragState(null);
+  };
+
+  const onPointerMove = (mv: PointerEvent) => {
+    if (finished) return;
+    if (!isDragging) {
+      if (!hasExceededPointerDragThreshold(startX, startY, mv.clientX, mv.clientY)) {
+        return;
+      }
+      isDragging = true;
+      setActiveSidebarDragPayload(payload);
+      if (typeof document !== 'undefined') {
+        document.body.style.userSelect = 'none';
+      }
+      window.getSelection?.()?.removeAllRanges();
+    }
+    mv.preventDefault();
+    const hitTarget = computeHit(mv.clientX, mv.clientY);
+    setPointerDragState({
+      payload,
+      label,
+      fileNameHint,
+      clientX: mv.clientX,
+      clientY: mv.clientY,
+      hitTarget,
+    });
+  };
+
+  const onPointerUp = (up: PointerEvent) => {
+    if (finished) return;
+    const wasDragging = isDragging;
+    const finalHit = wasDragging ? computeHit(up.clientX, up.clientY) : null;
+    const handlers = registeredDropHandlers;
+    cleanup();
+
+    if (!wasDragging) return;
+
+    suppressNextWindowClickOnce();
+
+    if (!finalHit || !handlers) return;
+    if (finalHit.kind === 'folder-move') {
+      handlers.onMoveFileToDir?.(
+        finalHit.folderId,
+        finalHit.sourcePath,
+        finalHit.targetDir
+      );
+    } else if (finalHit.kind === 'secondary-pane') {
+      handlers.onDropPayload(payload, 'secondary');
+    } else if (finalHit.kind === 'header-tabs') {
+      handlers.onDropPayload(payload, 'primary');
+    } else if (finalHit.kind === 'main-viewport') {
+      handlers.onDropPayload(payload, finalHit.zone);
+    }
+  };
+
+  const onPointerCancel = () => {
+    cleanup();
+  };
+
+  const onKeyDown = (ke: KeyboardEvent) => {
+    if (ke.key === 'Escape' && isDragging) {
+      ke.preventDefault();
+      ke.stopPropagation();
+      cleanup();
+    }
+  };
+
+  activePointerCleanup = cleanup;
+  window.addEventListener('pointermove', onPointerMove, true);
+  window.addEventListener('pointerup', onPointerUp, true);
+  window.addEventListener('pointercancel', onPointerCancel, true);
+  window.addEventListener('dragstart', preventNativeDrag, true);
+  window.addEventListener('keydown', onKeyDown, true);
+  window.addEventListener('blur', onPointerCancel);
 }
 
 export function collectSiblingNamesInTree(

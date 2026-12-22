@@ -25,9 +25,11 @@ import {
 } from '../utils/newFileTemplates';
 import {
   extractSidebarDragPayload,
+  hasExceededPointerDragThreshold,
   hasSidebarOpenDrag,
   setActiveSidebarDragPayload,
-  startClickSafeDragSession,
+  suppressNextWindowClickOnce,
+  useSidebarPointerDragState,
   type SidebarDragOpenPayload,
 } from '../utils/workspaceDragDrop';
 import { BrandMark } from './BrandMark';
@@ -292,7 +294,8 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
   todoViewMode = 'outline',
   onTodoViewModeChange,
 }) => {
-  const { language, isEn, toggleLanguage, tr } = useI18n();
+  const { language, isEn, setLanguage, tr } = useI18n();
+  const pointerDrag = useSidebarPointerDragState();
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
   const [isMaximized, setIsMaximized] = useState(false);
@@ -352,7 +355,13 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
     };
   }, [logoMenuOpen, wordMenuOpen, newFileMenuOpen]);
 
-  const tabDragFinisherRef = useRef<(() => void) | null>(null);
+  const tabPointerCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      tabPointerCleanupRef.current?.();
+    };
+  }, []);
 
   const startRenameTab = (doc: MarkdownDocument) => {
     setEditingTabId(doc.id);
@@ -556,24 +565,6 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                   role="menuitem"
                   onClick={() => {
                     setLogoMenuOpen(false);
-                    toggleLanguage();
-                  }}
-                  className="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <span className="flex items-center gap-2">
-                    <Globe className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
-                    <span>{tr('界面语言', 'Language')}</span>
-                  </span>
-                  <span className="text-[10px] font-mono text-ink-muted shrink-0">
-                    {isEn ? 'EN / 中文' : '中文 / EN'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setLogoMenuOpen(false);
                     onOpenSettings();
                   }}
                   className="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
@@ -601,10 +592,53 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                   <span className="text-[10px] text-ink-muted shrink-0">Ctrl+/</span>
                 </button>
 
+                <div
+                  role="group"
+                  aria-label={tr('界面语言切换', 'Interface Language')}
+                  className="w-full flex items-center justify-between gap-3 px-2.5 py-1 rounded-lg whitespace-nowrap"
+                >
+                  <span className="flex items-center gap-2 text-ink-secondary">
+                    <Globe className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+                    <span>{tr('界面语言', 'Language')}</span>
+                  </span>
+                  <div className="inline-flex items-center rounded-md border border-hairline bg-canvas p-0.5 shrink-0">
+                    <button
+                      type="button"
+                      aria-pressed={!isEn}
+                      onClick={() => {
+                        setLanguage('zh-CN');
+                        setLogoMenuOpen(false);
+                      }}
+                      className={`px-1.5 py-0.5 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                        !isEn
+                          ? 'bg-accent text-white shadow-2xs'
+                          : 'text-ink-muted hover:text-ink'
+                      }`}
+                    >
+                      中文
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={isEn}
+                      onClick={() => {
+                        setLanguage('en-US');
+                        setLogoMenuOpen(false);
+                      }}
+                      className={`px-1.5 py-0.5 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                        isEn
+                          ? 'bg-accent text-white shadow-2xs'
+                          : 'text-ink-muted hover:text-ink'
+                      }`}
+                    >
+                      EN
+                    </button>
+                  </div>
+                </div>
+
                 <div className="my-1 h-px bg-hairline" aria-hidden="true" />
 
                 <div className="px-2.5 py-1 text-[11px] text-ink-muted">
-                  Version {APP_VERSION}
+                  {tr('版本', 'Version')} {APP_VERSION}
                 </div>
                 <button
                   type="button"
@@ -663,6 +697,7 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
 
         {/* Left-Center: Multi-Document Tabs + Draggable Window Region */}
         <div
+          data-sidebar-drop-target={onDropSidebarPayload ? 'header-tabs' : undefined}
           onDragOver={(e) => {
             if (!onDropSidebarPayload || !hasSidebarOpenDrag(e.dataTransfer)) return;
             e.preventDefault();
@@ -678,7 +713,11 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
               onDropSidebarPayload(payload);
             }
           }}
-          className="flex-1 min-w-0 h-full flex items-center gap-1"
+          className={`flex-1 min-w-0 h-full flex items-center gap-1 rounded-md transition-colors ${
+            pointerDrag?.hitTarget?.kind === 'header-tabs'
+              ? 'bg-accent/10 ring-1 ring-dashed ring-accent'
+              : ''
+          }`}
         >
           <div
             ref={tabListRef}
@@ -703,44 +742,77 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                   role="tab"
                   aria-selected={isActive}
                   data-tab-context-target="1"
-                  draggable={!isEditing}
-                  onDragStart={(e) => {
-                    tabDragFinisherRef.current?.();
-                    setDraggedTabId(doc.id);
-                    e.dataTransfer.effectAllowed = 'move';
-                    e.dataTransfer.setData('text/plain', doc.id);
-                    tabDragFinisherRef.current = startClickSafeDragSession(
-                      e.clientX,
-                      e.clientY,
-                      () => {
-                        if (!isActive) onSelectDoc(doc.id);
+                  data-doc-tab-id={doc.id}
+                  onPointerDown={(e) => {
+                    if (isEditing || e.button !== 0 || documents.length < 2) return;
+                    const targetEl = e.target as HTMLElement | null;
+                    if (targetEl?.closest('button, input')) return;
+
+                    tabPointerCleanupRef.current?.();
+                    const startX = e.clientX;
+                    const startY = e.clientY;
+                    let dragging = false;
+                    let currentOverId: string | null = null;
+                    let cleaned = false;
+
+                    const resolveHoverTabId = (cx: number, cy: number): string | null => {
+                      const hit = document.elementFromPoint(cx, cy);
+                      const tabNode = hit instanceof HTMLElement
+                        ? (hit.closest('[data-doc-tab-id]') as HTMLElement | null)
+                        : null;
+                      const id = tabNode?.dataset.docTabId || null;
+                      return id && id !== doc.id ? id : null;
+                    };
+
+                    const cleanup = () => {
+                      if (cleaned) return;
+                      cleaned = true;
+                      window.removeEventListener('pointermove', onMove, true);
+                      window.removeEventListener('pointerup', onUp, true);
+                      window.removeEventListener('pointercancel', cleanup, true);
+                      if (tabPointerCleanupRef.current === cleanup) {
+                        tabPointerCleanupRef.current = null;
                       }
-                    );
-                  }}
-                  onDragOver={(e) => {
-                    if (!draggedTabId || draggedTabId === doc.id) return;
-                    e.preventDefault();
-                    setDragOverTabId(doc.id);
-                  }}
-                  onDragLeave={() => {
-                    if (dragOverTabId === doc.id) setDragOverTabId(null);
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    const fromId = draggedTabId || e.dataTransfer.getData('text/plain');
-                    setDraggedTabId(null);
-                    setDragOverTabId(null);
-                    if (fromId && fromId !== doc.id) {
-                      onReorderDocs(fromId, doc.id);
-                    }
-                  }}
-                  onDragEnd={() => {
-                    setDraggedTabId(null);
-                    setDragOverTabId(null);
-                    const finisher = tabDragFinisherRef.current;
-                    tabDragFinisherRef.current = null;
-                    finisher?.();
+                      setDraggedTabId(null);
+                      setDragOverTabId(null);
+                    };
+
+                    const onMove = (mv: PointerEvent) => {
+                      if (cleaned) return;
+                      if (!dragging) {
+                        if (!hasExceededPointerDragThreshold(startX, startY, mv.clientX, mv.clientY)) {
+                          return;
+                        }
+                        dragging = true;
+                        setDraggedTabId(doc.id);
+                      }
+                      mv.preventDefault();
+                      const nextOver = resolveHoverTabId(mv.clientX, mv.clientY);
+                      if (nextOver !== currentOverId) {
+                        currentOverId = nextOver;
+                        setDragOverTabId(nextOver);
+                      }
+                    };
+
+                    const onUp = (up: PointerEvent) => {
+                      if (cleaned) return;
+                      const wasDragging = dragging;
+                      const dropTargetId = wasDragging
+                        ? resolveHoverTabId(up.clientX, up.clientY) ?? currentOverId
+                        : null;
+                      cleanup();
+                      if (wasDragging) {
+                        suppressNextWindowClickOnce();
+                        if (dropTargetId && dropTargetId !== doc.id) {
+                          onReorderDocs(doc.id, dropTargetId);
+                        }
+                      }
+                    };
+
+                    tabPointerCleanupRef.current = cleanup;
+                    window.addEventListener('pointermove', onMove, true);
+                    window.addEventListener('pointerup', onUp, true);
+                    window.addEventListener('pointercancel', cleanup, true);
                   }}
                   title={
                     doc.filePath

@@ -7,6 +7,7 @@ import {
   extractSidebarDragPayload,
   hasSidebarOpenDrag,
   setActiveSidebarDragPayload,
+  useSidebarPointerDragState,
   type SidebarDragOpenPayload,
 } from '../utils/workspaceDragDrop';
 import { FileTypeIcon } from './FileTypeIcon';
@@ -86,6 +87,11 @@ export const SecondarySplitPane: React.FC<SecondarySplitPaneProps> = ({
   const [todoViewMode, setTodoViewMode] = useState<'outline' | 'board'>('outline');
   const [dxfViewMode, setDxfViewMode] = useState<'preview' | 'source'>('preview');
   const [isDropActive, setIsDropActive] = useState(false);
+  const pointerDrag = useSidebarPointerDragState();
+  const isPointerDropActive = Boolean(
+    onDropSidebarPayload && pointerDrag?.hitTarget?.kind === 'secondary-pane'
+  );
+  const showDropOverlay = isDropActive || isPointerDropActive;
 
   const widthStyle: React.CSSProperties =
     typeof widthPercent === 'number'
@@ -94,6 +100,7 @@ export const SecondarySplitPane: React.FC<SecondarySplitPaneProps> = ({
 
   return (
     <section
+      data-sidebar-drop-target={onDropSidebarPayload ? 'secondary-pane' : undefined}
       aria-label={tr(
         `对照分栏：${secondaryDoc.title || '无标题'}`,
         `Reference Split: ${secondaryDoc.title || 'Untitled'}`
@@ -127,7 +134,7 @@ export const SecondarySplitPane: React.FC<SecondarySplitPaneProps> = ({
       }}
       className="no-print min-w-[260px] max-w-[75%] min-h-0 flex flex-col border-l border-hairline bg-canvas relative"
     >
-      {isDropActive && (
+      {showDropOverlay && (
         <div className="pointer-events-none absolute inset-2 z-40 rounded-xl border-2 border-dashed border-accent bg-canvas/80 flex items-center justify-center">
           <span className="px-3 py-1.5 rounded-lg border border-hairline bg-surface text-xs font-medium text-ink shadow-sm">
             {tr('松开在此对照分栏打开', 'Drop to open in reference split')}
