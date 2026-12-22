@@ -2,6 +2,11 @@
 
 记录 MarkLite 桌面端与网页版各版本的重点功能迭代与问题修复。
 
+## v0.6.6 (2026-12-22)
+
+### 新增与优化
+- feat(workspace): enhance sidebar drag-and-drop and localize image viewer errors (36dcdd1)
+
 ## v0.6.5 (2026-12-22)
 
 ### 新增与优化
