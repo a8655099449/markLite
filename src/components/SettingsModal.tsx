@@ -60,12 +60,15 @@ import {
   type MemoryTrendSample,
 } from '../utils/memoryMonitor';
 import {
+  CLIPBOARD_HOTKEY_PRESETS,
+  DEFAULT_CLIPBOARD_HOTKEY,
   DEFAULT_QUICK_LAUNCHER_HOTKEY,
   QUICK_LAUNCHER_HOTKEY_PRESETS,
   formatHeldModifiers,
   formatKeyboardEventToHotkey,
   getAppMemoryStatsNative,
   getAutoLaunchEnabledNative,
+  getClipboardHotkeyStatusNative,
   getPdfRuntimeStatus,
   getQuickLauncherHotkeyStatusNative,
   getWindowsPreviewHandlerStatus,
@@ -79,6 +82,7 @@ import {
   removePdfRuntime,
   restoreWindowsDefaultPreviews,
   setAutoLaunchEnabledNative,
+  setClipboardHotkeyNative,
   setImageContextMenu,
   setMarkdownContextMenu,
   setQuickLauncherHotkeyNative,
@@ -87,7 +91,10 @@ import {
   type GlobalHotkeyStatus,
   type PdfRuntimeStatus,
 } from '../utils/localFileBridge';
-import { FILE_TYPE_ICON_SHOWCASE } from '../utils/quickLauncherHotkey';
+import {
+  FILE_TYPE_ICON_SHOWCASE,
+  hotkeysConflict,
+} from '../utils/quickLauncherHotkey';
 import {
   WINDOWS_PREVIEW_GROUPS,
   countEnabledWindowsPreviewGroups,
@@ -332,8 +339,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [webdavBusy, setWebdavBusy] = useState<'push' | 'pull' | null>(null);
   const [hotkeyStatus, setHotkeyStatus] = useState<GlobalHotkeyStatus | null>(null);
   const [hotkeyBusy, setHotkeyBusy] = useState(false);
-  const [recordingHotkey, setRecordingHotkey] = useState(false);
+  const [clipboardHotkeyStatus, setClipboardHotkeyStatus] =
+    useState<GlobalHotkeyStatus | null>(null);
+  const [clipboardHotkeyBusy, setClipboardHotkeyBusy] = useState(false);
+  const [recordingHotkeyTarget, setRecordingHotkeyTarget] = useState<
+    null | 'launcher' | 'clipboard'
+  >(null);
   const [recordingModifiers, setRecordingModifiers] = useState('');
+  const [hotkeyConflictHint, setHotkeyConflictHint] = useState<string | null>(null);
   const [iconRefreshBusy, setIconRefreshBusy] = useState(false);
   const [autoLaunchEnabled, setAutoLaunchEnabled] = useState(false);
   const [autoLaunchBusy, setAutoLaunchBusy] = useState(false);
@@ -400,8 +413,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!open || !isNative) return;
     void getPdfRuntimeStatus().then(setPdfExtStatus);
     void getQuickLauncherHotkeyStatusNative().then(setHotkeyStatus);
+    void getClipboardHotkeyStatusNative().then(setClipboardHotkeyStatus);
     void getAutoLaunchEnabledNative().then(setAutoLaunchEnabled);
     setAutoLaunchHint(null);
+    setHotkeyConflictHint(null);
   }, [open, isNative]);
 
   useEffect(() => {
@@ -419,56 +434,82 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     void getWindowsPreviewHandlerStatus().then(setPreviewStatus);
   }, [open, isWindowsNative]);
 
-  const cancelHotkeyRecording = () => {
-    setRecordingHotkey(false);
-    setRecordingModifiers('');
-    if (isNative && settings.quickLauncherHotkeyEnabled !== false) {
+  const restorePausedHotkey = (target: 'launcher' | 'clipboard') => {
+    if (!isNative) return;
+    if (target === 'launcher' && settings.quickLauncherHotkeyEnabled !== false) {
       const restoreKey =
         settings.quickLauncherHotkey || DEFAULT_QUICK_LAUNCHER_HOTKEY;
       void setQuickLauncherHotkeyNative(restoreKey, { persist: false }).then(
         setHotkeyStatus
       );
+    } else if (
+      target === 'clipboard' &&
+      settings.clipboardHotkeyEnabled !== false
+    ) {
+      const restoreKey =
+        settings.clipboardHotkey || DEFAULT_CLIPBOARD_HOTKEY;
+      void setClipboardHotkeyNative(restoreKey, { persist: false }).then(
+        setClipboardHotkeyStatus
+      );
+    }
+  };
+
+  const cancelHotkeyRecording = () => {
+    const prevTarget = recordingHotkeyTarget;
+    setRecordingHotkeyTarget(null);
+    setRecordingModifiers('');
+    if (prevTarget) {
+      restorePausedHotkey(prevTarget);
+    }
+  };
+
+  const startHotkeyRecording = (target: 'launcher' | 'clipboard') => {
+    if (recordingHotkeyTarget === target) return;
+    if (recordingHotkeyTarget && recordingHotkeyTarget !== target) {
+      restorePausedHotkey(recordingHotkeyTarget);
+    }
+    setHotkeyConflictHint(null);
+    setRecordingModifiers('');
+    setRecordingHotkeyTarget(target);
+    if (isNative) {
+      if (target === 'launcher') {
+        void setQuickLauncherHotkeyNative('', { persist: false });
+      } else {
+        void setClipboardHotkeyNative('', { persist: false });
+      }
     }
   };
 
   useEffect(() => {
-    if (recordingHotkey && activeCategory !== 'about') {
-      setRecordingHotkey(false);
+    if (recordingHotkeyTarget && activeCategory !== 'about') {
+      const prevTarget = recordingHotkeyTarget;
+      setRecordingHotkeyTarget(null);
       setRecordingModifiers('');
-      if (isNative && settings.quickLauncherHotkeyEnabled !== false) {
-        const restoreKey =
-          settings.quickLauncherHotkey || DEFAULT_QUICK_LAUNCHER_HOTKEY;
-        void setQuickLauncherHotkeyNative(restoreKey, { persist: false }).then(
-          setHotkeyStatus
-        );
-      }
+      restorePausedHotkey(prevTarget);
     }
   }, [
     activeCategory,
-    recordingHotkey,
+    recordingHotkeyTarget,
     isNative,
     settings.quickLauncherHotkey,
     settings.quickLauncherHotkeyEnabled,
+    settings.clipboardHotkey,
+    settings.clipboardHotkeyEnabled,
   ]);
 
   useEffect(() => {
     if (!open) {
-      if (recordingHotkey) {
-        setRecordingHotkey(false);
+      if (recordingHotkeyTarget) {
+        const prevTarget = recordingHotkeyTarget;
+        setRecordingHotkeyTarget(null);
         setRecordingModifiers('');
-        if (isNative && settings.quickLauncherHotkeyEnabled !== false) {
-          const restoreKey =
-            settings.quickLauncherHotkey || DEFAULT_QUICK_LAUNCHER_HOTKEY;
-          void setQuickLauncherHotkeyNative(restoreKey, { persist: false }).then(
-            setHotkeyStatus
-          );
-        }
+        restorePausedHotkey(prevTarget);
       }
       return;
     }
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (recordingHotkey) {
+      if (recordingHotkeyTarget) {
         e.preventDefault();
         e.stopPropagation();
         if (e.key === 'Escape') {
@@ -480,16 +521,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           setRecordingModifiers(formatHeldModifiers(e));
           return;
         }
-        setRecordingHotkey(false);
-        setRecordingModifiers('');
-        onUpdateSettings({
-          quickLauncherHotkey: captured,
-          quickLauncherHotkeyEnabled: true,
-        });
-        if (isNative) {
-          void setQuickLauncherHotkeyNative(captured, { persist: true }).then(
-            setHotkeyStatus
+        const otherShortcut =
+          recordingHotkeyTarget === 'launcher'
+            ? settings.clipboardHotkeyEnabled !== false
+              ? settings.clipboardHotkey || DEFAULT_CLIPBOARD_HOTKEY
+              : ''
+            : settings.quickLauncherHotkeyEnabled !== false
+              ? settings.quickLauncherHotkey || DEFAULT_QUICK_LAUNCHER_HOTKEY
+              : '';
+        if (hotkeysConflict(captured, otherShortcut)) {
+          setHotkeyConflictHint(
+            tr(
+              `「${captured}」与另一项热键冲突，请选择不同组合键`,
+              `"${captured}" conflicts with the other shortcut — please pick a different key`
+            )
           );
+          cancelHotkeyRecording();
+          return;
+        }
+        const activeTarget = recordingHotkeyTarget;
+        setHotkeyConflictHint(null);
+        setRecordingHotkeyTarget(null);
+        setRecordingModifiers('');
+        if (activeTarget === 'launcher') {
+          onUpdateSettings({
+            quickLauncherHotkey: captured,
+            quickLauncherHotkeyEnabled: true,
+          });
+          if (isNative) {
+            void setQuickLauncherHotkeyNative(captured, { persist: true }).then(
+              setHotkeyStatus
+            );
+          }
+        } else {
+          onUpdateSettings({
+            clipboardHotkey: captured,
+            clipboardHotkeyEnabled: true,
+          });
+          if (isNative) {
+            void setClipboardHotkeyNative(captured, { persist: true }).then(
+              setClipboardHotkeyStatus
+            );
+          }
         }
         return;
       }
@@ -500,7 +573,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
-      if (!recordingHotkey) return;
+      if (!recordingHotkeyTarget) return;
       e.preventDefault();
       e.stopPropagation();
       setRecordingModifiers(formatHeldModifiers(e));
@@ -515,11 +588,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [
     open,
     onClose,
-    recordingHotkey,
+    recordingHotkeyTarget,
     onUpdateSettings,
     isNative,
     settings.quickLauncherHotkey,
     settings.quickLauncherHotkeyEnabled,
+    settings.clipboardHotkey,
+    settings.clipboardHotkeyEnabled,
+    tr,
   ]);
 
   useEffect(() => {
@@ -2758,43 +2834,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <div
                             role="button"
                             tabIndex={0}
-                            onClick={() => {
-                              if (recordingHotkey) return;
-                              setRecordingModifiers('');
-                              setRecordingHotkey(true);
-                              // Pause active OS global hotkey without clearing persisted config on disk
-                              if (isNative) {
-                                void setQuickLauncherHotkeyNative('', {
-                                  persist: false,
-                                });
-                              }
-                            }}
+                            onClick={() => startHotkeyRecording('launcher')}
                             onKeyDown={(e) => {
-                              if (!recordingHotkey && (e.key === 'Enter' || e.key === ' ')) {
+                              if (
+                                recordingHotkeyTarget !== 'launcher' &&
+                                (e.key === 'Enter' || e.key === ' ')
+                              ) {
                                 e.preventDefault();
-                                setRecordingModifiers('');
-                                setRecordingHotkey(true);
-                                if (isNative) {
-                                  void setQuickLauncherHotkeyNative('', {
-                                    persist: false,
-                                  });
-                                }
+                                startHotkeyRecording('launcher');
                               }
                             }}
                             className={`h-8 px-3 rounded-lg border text-xs font-mono inline-flex items-center gap-2 transition-colors cursor-pointer select-none ${
-                              recordingHotkey
+                              recordingHotkeyTarget === 'launcher'
                                 ? 'border-accent bg-accent/10 text-accent font-semibold ring-2 ring-accent/25'
                                 : 'border-hairline bg-canvas text-ink hover:border-strong'
                             }`}
                           >
                             <span>
-                              {recordingHotkey
+                              {recordingHotkeyTarget === 'launcher'
                                 ? recordingModifiers
                                   ? `${recordingModifiers} + …`
                                   : tr('请直接按下新组合键（Esc 取消）…', 'Press new shortcut (Esc to cancel)…')
                                 : settings.quickLauncherHotkey || DEFAULT_QUICK_LAUNCHER_HOTKEY}
                             </span>
-                            {recordingHotkey && (
+                            {recordingHotkeyTarget === 'launcher' && (
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -2823,7 +2886,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 key={preset}
                                 type="button"
                                 onClick={() => {
-                                  setRecordingHotkey(false);
+                                  const clipKey =
+                                    settings.clipboardHotkeyEnabled !== false
+                                      ? settings.clipboardHotkey || DEFAULT_CLIPBOARD_HOTKEY
+                                      : '';
+                                  if (hotkeysConflict(preset, clipKey)) {
+                                    setHotkeyConflictHint(
+                                      tr(
+                                        `「${preset}」与剪贴板热键冲突，请先更改剪贴板热键`,
+                                        `"${preset}" conflicts with the Clipboard shortcut`
+                                      )
+                                    );
+                                    return;
+                                  }
+                                  setHotkeyConflictHint(null);
+                                  setRecordingHotkeyTarget(null);
                                   setRecordingModifiers('');
                                   onUpdateSettings({
                                     quickLauncherHotkey: preset,
@@ -2869,7 +2946,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             </div>
                             {!hotkeyStatus.registered &&
                               hotkeyStatus.supported &&
-                              !recordingHotkey && (
+                              recordingHotkeyTarget !== 'launcher' && (
                                 <button
                                   type="button"
                                   disabled={hotkeyBusy}
@@ -2901,6 +2978,252 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         )}
                       </div>
                     )}
+                  </div>
+
+                  {/* Dedicated Clipboard History Global Hotkey & Auto-Paste */}
+                  <div className="rounded-xl border border-hairline bg-surface p-3.5 space-y-2.5">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-medium text-ink">
+                          {tr('剪贴板历史独立热键', 'Clipboard History Dedicated Hotkey')}
+                        </div>
+                        <div className="text-[11px] text-ink-muted">
+                          {isNative
+                            ? tr(
+                                '在任意应用中一键直达剪贴板历史面板，支持回车自动粘贴回原窗口',
+                                'Summon Clipboard History directly from anywhere with one-key auto-paste back to the previous window'
+                              )
+                            : tr(
+                                '一键直接打开剪贴板历史标签页（桌面客户端支持系统级全局呼出与自动粘贴）',
+                                'Open Clipboard History directly via a dedicated shortcut (system-wide hotkey & auto-paste on desktop)'
+                              )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={settings.clipboardHotkeyEnabled !== false}
+                        aria-label={tr('启用剪贴板历史独立热键', 'Enable Clipboard History Hotkey')}
+                        onClick={() => {
+                          const nextEnabled = settings.clipboardHotkeyEnabled === false;
+                          const curKey =
+                            settings.clipboardHotkey || DEFAULT_CLIPBOARD_HOTKEY;
+                          onUpdateSettings({
+                            clipboardHotkeyEnabled: nextEnabled,
+                            clipboardHotkey: curKey,
+                          });
+                          if (isNative) {
+                            void setClipboardHotkeyNative(nextEnabled ? curKey : '').then(
+                              setClipboardHotkeyStatus
+                            );
+                          }
+                        }}
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                          settings.clipboardHotkeyEnabled !== false
+                            ? 'bg-accent'
+                            : 'bg-hairline'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-surface shadow-xs transition-transform ${
+                            settings.clipboardHotkeyEnabled !== false
+                              ? 'translate-x-4.5'
+                              : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {settings.clipboardHotkeyEnabled !== false && (
+                      <div className="space-y-2 pt-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div
+                            role="button"
+                            tabIndex={0}
+                            aria-label={tr('录制剪贴板历史热键', 'Record clipboard history hotkey')}
+                            onClick={() => startHotkeyRecording('clipboard')}
+                            onKeyDown={(e) => {
+                              if (
+                                recordingHotkeyTarget !== 'clipboard' &&
+                                (e.key === 'Enter' || e.key === ' ')
+                              ) {
+                                e.preventDefault();
+                                startHotkeyRecording('clipboard');
+                              }
+                            }}
+                            className={`h-8 px-3 rounded-lg border text-xs font-mono inline-flex items-center gap-2 transition-colors cursor-pointer select-none ${
+                              recordingHotkeyTarget === 'clipboard'
+                                ? 'border-accent bg-accent/10 text-accent font-semibold ring-2 ring-accent/25'
+                                : 'border-hairline bg-canvas text-ink hover:border-strong'
+                            }`}
+                          >
+                            <span>
+                              {recordingHotkeyTarget === 'clipboard'
+                                ? recordingModifiers
+                                  ? `${recordingModifiers} + …`
+                                  : tr('请直接按下新组合键（Esc 取消）…', 'Press new shortcut (Esc to cancel)…')
+                                : settings.clipboardHotkey || DEFAULT_CLIPBOARD_HOTKEY}
+                            </span>
+                            {recordingHotkeyTarget === 'clipboard' && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  cancelHotkeyRecording();
+                                }}
+                                className="text-[10px] font-sans font-normal underline text-ink-muted hover:text-ink cursor-pointer"
+                              >
+                                {tr('取消', 'Cancel')}
+                              </button>
+                            )}
+                          </div>
+
+                          {CLIPBOARD_HOTKEY_PRESETS.map((preset) => {
+                            const active =
+                              (settings.clipboardHotkey || DEFAULT_CLIPBOARD_HOTKEY)
+                                .toLowerCase() === preset.toLowerCase();
+                            return (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={() => {
+                                  const launcherKey =
+                                    settings.quickLauncherHotkeyEnabled !== false
+                                      ? settings.quickLauncherHotkey ||
+                                        DEFAULT_QUICK_LAUNCHER_HOTKEY
+                                      : '';
+                                  if (hotkeysConflict(preset, launcherKey)) {
+                                    setHotkeyConflictHint(
+                                      tr(
+                                        `「${preset}」与超级面板热键冲突，请换一个组合键`,
+                                        `"${preset}" conflicts with the Super Panel shortcut`
+                                      )
+                                    );
+                                    return;
+                                  }
+                                  setHotkeyConflictHint(null);
+                                  setRecordingHotkeyTarget(null);
+                                  setRecordingModifiers('');
+                                  onUpdateSettings({
+                                    clipboardHotkey: preset,
+                                    clipboardHotkeyEnabled: true,
+                                  });
+                                  if (isNative) {
+                                    void setClipboardHotkeyNative(preset, {
+                                      persist: true,
+                                    }).then(setClipboardHotkeyStatus);
+                                  }
+                                }}
+                                className={`h-7 px-2 rounded-md border text-[11px] font-mono transition-colors cursor-pointer ${
+                                  active
+                                    ? 'border-accent bg-accent/10 text-accent font-medium'
+                                    : 'border-hairline bg-surface text-ink-muted hover:text-ink hover:bg-subtle'
+                                }`}
+                              >
+                                {preset}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {hotkeyConflictHint && (
+                          <div className="text-[11px] text-amber-600 dark:text-amber-400">
+                            {hotkeyConflictHint}
+                          </div>
+                        )}
+
+                        {isNative && clipboardHotkeyStatus && (
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div
+                              className={`text-[11px] ${
+                                clipboardHotkeyStatus.error
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : clipboardHotkeyStatus.registered
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-ink-muted'
+                              }`}
+                            >
+                              {clipboardHotkeyStatus.error
+                                ? clipboardHotkeyStatus.error
+                                : clipboardHotkeyStatus.registered
+                                  ? tr(
+                                      `剪贴板热键「${clipboardHotkeyStatus.shortcut}」已生效（重启后自动恢复）`,
+                                      `Clipboard hotkey "${clipboardHotkeyStatus.shortcut}" is active (auto-restored on restart)`
+                                    )
+                                  : tr('剪贴板热键已暂停', 'Clipboard hotkey is paused')}
+                            </div>
+                            {!clipboardHotkeyStatus.registered &&
+                              clipboardHotkeyStatus.supported &&
+                              recordingHotkeyTarget !== 'clipboard' && (
+                                <button
+                                  type="button"
+                                  disabled={clipboardHotkeyBusy}
+                                  onClick={async () => {
+                                    setClipboardHotkeyBusy(true);
+                                    try {
+                                      const curKey =
+                                        settings.clipboardHotkey ||
+                                        DEFAULT_CLIPBOARD_HOTKEY;
+                                      const nextStatus =
+                                        await setClipboardHotkeyNative(curKey, {
+                                          persist: true,
+                                        });
+                                      setClipboardHotkeyStatus(nextStatus);
+                                    } finally {
+                                      setClipboardHotkeyBusy(false);
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-hairline bg-canvas hover:bg-subtle text-[11px] text-ink-secondary hover:text-ink disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                >
+                                  <RefreshCw
+                                    className={`w-3 h-3 ${clipboardHotkeyBusy ? 'animate-spin' : ''}`}
+                                    aria-hidden="true"
+                                  />
+                                  <span>{tr('重新注册', 'Re-register')}</span>
+                                </button>
+                              )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="pt-2 border-t border-hairline/70 flex items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-medium text-ink">
+                          {tr('回车自动粘贴回原窗口', 'Auto-Paste to Previous Window on Enter')}
+                        </div>
+                        <div className="text-[11px] text-ink-muted">
+                          {tr(
+                            '选中剪贴板条目按 Enter 后自动写入剪贴板并粘贴回上一个活动窗口（Shift+Enter 仅复制）',
+                            'Pressing Enter copies and immediately pastes back into the previous window (Shift+Enter copies only)'
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={settings.clipboardAutoPaste !== false}
+                        aria-label={tr('启用回车自动粘贴回原窗口', 'Enable auto-paste to previous window on Enter')}
+                        onClick={() =>
+                          onUpdateSettings({
+                            clipboardAutoPaste: settings.clipboardAutoPaste === false,
+                          })
+                        }
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                          settings.clipboardAutoPaste !== false
+                            ? 'bg-accent'
+                            : 'bg-hairline'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-surface shadow-xs transition-transform ${
+                            settings.clipboardAutoPaste !== false
+                              ? 'translate-x-4.5'
+                              : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
                   </div>
 
                   <SettingToggleRow

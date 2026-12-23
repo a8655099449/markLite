@@ -21,6 +21,7 @@ import {
   Trash2,
   X,
 } from './ThemedIcons';
+import { AlignLeft, Archive, ArchiveRestore, Bell, BellOff, Flag } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { compressImageFile } from '../utils/imageStore';
 import { resolveImageSrc } from '../utils/markdown';
@@ -71,14 +72,18 @@ import {
   todoBoardToMarkdown,
   todoItemsToMarkdown,
   todoSplitsToMarkdown,
+  toggleBoardSplitArchived,
   toggleBoardSplitCollapsed,
+  updateBoardDocumentMeta,
   updateBoardSplitItems,
+  updateBoardSplitMeta,
   type KanbanCardProjection,
   type TodoBoardDocument,
   type TodoCardImage,
   type TodoInlinePriority,
   type TodoOutlineItem,
   type TodoSplitPane,
+  type TodoSplitPriority,
   type TodoTaskStatus,
   type TodoViewMode,
 } from '../utils/todoCodec';
@@ -102,6 +107,51 @@ export interface TodoBoardViewerProps {
 }
 
 type TodoStatusFilter = 'all' | 'todo' | 'done';
+
+const SPLIT_PRIORITY_OPTIONS: ReadonlyArray<{
+  id: TodoSplitPriority;
+  zh: string;
+  en: string;
+  dotClass: string;
+  pillClass: string;
+}> = [
+  {
+    id: 'urgent',
+    zh: '紧急',
+    en: 'Urgent',
+    dotClass: 'bg-red-500',
+    pillClass:
+      'border-red-500/35 bg-red-500/12 text-red-600 dark:text-red-400',
+  },
+  {
+    id: 'high',
+    zh: '高优',
+    en: 'High',
+    dotClass: 'bg-amber-500',
+    pillClass:
+      'border-amber-500/35 bg-amber-500/12 text-amber-600 dark:text-amber-400',
+  },
+  {
+    id: 'medium',
+    zh: '中',
+    en: 'Medium',
+    dotClass: 'bg-sky-500',
+    pillClass:
+      'border-sky-500/35 bg-sky-500/12 text-sky-600 dark:text-sky-400',
+  },
+  {
+    id: 'low',
+    zh: '低',
+    en: 'Low',
+    dotClass: 'bg-ink-muted/60',
+    pillClass: 'border-hairline bg-subtle text-ink-muted',
+  },
+];
+
+function getSplitPriorityOption(priority?: TodoSplitPriority) {
+  if (!priority) return null;
+  return SPLIT_PRIORITY_OPTIONS.find((opt) => opt.id === priority) || null;
+}
 
 interface PendingFocusRequest {
   itemId: string;
@@ -359,6 +409,9 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
     const [activeSplitId, setActiveSplitId] = useState<string>(PRIMARY_TODO_SPLIT_ID);
     const [copiedSplitId, setCopiedSplitId] = useState<string | null>(null);
     const [confirmCloseSplitId, setConfirmCloseSplitId] = useState<string | null>(null);
+    const [archivedDrawerOpen, setArchivedDrawerOpen] = useState<boolean>(false);
+    const [openPriorityMenuId, setOpenPriorityMenuId] = useState<string | null>(null);
+    const [editingDescSplitIds, setEditingDescSplitIds] = useState<Record<string, boolean>>({});
 
     // Outline Focus & Inline Edit state
     const [focusedId, setFocusedId] = useState<string | null>(null);
@@ -417,11 +470,32 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
     const composingRef = useRef<boolean>(false);
     const mainInputRefs = useRef<Map<string, HTMLTextAreaElement>>(new Map());
     const noteTextareaRefs = useRef<Map<string, HTMLTextAreaElement>>(new Map());
+    const splitDescInputRefs = useRef<Map<string, HTMLTextAreaElement>>(new Map());
     const searchInputRef = useRef<HTMLInputElement>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const pendingFocusRef = useRef<PendingFocusRequest | null>(null);
     const suppressNextCardClickRef = useRef<boolean>(false);
     const fetchedLocalImgKeysRef = useRef<Set<string>>(new Set());
+
+    useEffect(() => {
+      if (!openPriorityMenuId) return;
+      const handleOutsidePointerDown = (e: PointerEvent) => {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('[data-todo-priority-popover="true"]')) return;
+        setOpenPriorityMenuId(null);
+      };
+      const handleEscape = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          setOpenPriorityMenuId(null);
+        }
+      };
+      window.addEventListener('pointerdown', handleOutsidePointerDown);
+      window.addEventListener('keydown', handleEscape);
+      return () => {
+        window.removeEventListener('pointerdown', handleOutsidePointerDown);
+        window.removeEventListener('keydown', handleEscape);
+      };
+    }, [openPriorityMenuId]);
 
     const requestItemFocus = useCallback(
       (
@@ -627,7 +701,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
         const paneStats = computeTodoStats(pane.items);
         const paneCollapsed = computeCollapsedState(pane.items);
         const matchedSet = filterOutlineItems(pane.items, {
-          status: statusFilter,
+          status: pane.archived ? 'all' : statusFilter,
           tag: activeTag,
           highPriorityOnly,
           query: searchQuery,
@@ -656,6 +730,17 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
       splitPanes,
       statusFilter,
     ]);
+
+    const activeSplitPaneViews = useMemo(
+      () => splitPaneViews.filter((v) => !v.pane.archived),
+      [splitPaneViews]
+    );
+    const archivedSplitPaneViews = useMemo(
+      () => splitPaneViews.filter((v) => Boolean(v.pane.archived)),
+      [splitPaneViews]
+    );
+    const isArchivedDrawerExpanded =
+      archivedDrawerOpen || statusFilter === 'done';
 
     const aggregateCollapsibleInfo = useMemo(() => {
       let collapsibleCount = 0;
@@ -736,14 +821,49 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
       [commitBoard, parsed.parseError]
     );
 
-    const anySplitPaneCollapsed = useMemo(
-      () => splitPanes.some((p) => Boolean(p.collapsed)),
+    const handleToggleSplitArchived = useCallback(
+      (splitId: string, forceArchived?: boolean) => {
+        if (readOnly || parsed.parseError) return;
+        const targetPane = splitPanes.find((p) => p.id === splitId);
+        const willArchive =
+          typeof forceArchived === 'boolean'
+            ? forceArchived
+            : !targetPane?.archived;
+        commitBoard((prev) =>
+          toggleBoardSplitArchived(prev, splitId, willArchive)
+        );
+        setConfirmCloseSplitId(null);
+        const paneName = targetPane?.title?.trim() || tr('分栏', 'Split');
+        onNotify?.(
+          willArchive
+            ? tr(
+                `已归档「${paneName}」并标记为已完成`,
+                `Archived "${paneName}" as completed`
+              )
+            : tr(
+                `已取消归档「${paneName}」`,
+                `Restored "${paneName}" from archive`
+              )
+        );
+      },
+      [commitBoard, onNotify, parsed.parseError, readOnly, splitPanes, tr]
+    );
+
+    const activeSplitPanes = useMemo(
+      () => splitPanes.filter((p) => !p.archived),
       [splitPanes]
     );
 
+    const anySplitPaneCollapsed = useMemo(
+      () => activeSplitPanes.some((p) => Boolean(p.collapsed)),
+      [activeSplitPanes]
+    );
+
     const allSplitPanesCollapsed = useMemo(
-      () => splitPanes.length > 0 && splitPanes.every((p) => Boolean(p.collapsed)),
-      [splitPanes]
+      () =>
+        activeSplitPanes.length > 0 &&
+        activeSplitPanes.every((p) => Boolean(p.collapsed)),
+      [activeSplitPanes]
     );
 
     const handleToggleAllSplitsCollapsed = useCallback(() => {
@@ -899,14 +1019,15 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
       return filterParts.length > 0 ? filterParts.join(' · ') : undefined;
     }, [activeTag, activeViewMode, highPriorityOnly, searchQuery, statusFilter, tr]);
 
-    // One-click copy a SINGLE Split pane's filtered tasks as Markdown
+    // One-click copy a SINGLE Split pane's filtered tasks as Markdown (including split priority & description)
     const handleCopySingleSplitMarkdown = useCallback(
       async (pane: TodoSplitPane, matchedSet: Set<number>) => {
         const selectedItems = pane.items.filter((_, idx) => matchedSet.has(idx));
         const taskCount = selectedItems.filter(
           (it) => it.kind === 'task' && !isBlankPlaceholderBoard([it])
         ).length;
-        if (taskCount === 0) {
+        const hasDescription = Boolean(pane.description && pane.description.trim());
+        if (taskCount === 0 && !hasDescription) {
           onNotify?.(
             tr(
               `「${pane.title}」当前筛选下暂无可复制的待办`,
@@ -919,6 +1040,9 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
           pane.title?.trim() || board.title?.trim() || fallbackTitle;
         const markdown = todoItemsToMarkdown(headingTitle, selectedItems, {
           filterSummary: buildCurrentFilterSummary(),
+          description: pane.description,
+          priority: pane.priority,
+          isEn,
         });
         const ok = await copyTodoMarkdownSafe(markdown);
         if (ok) {
@@ -936,7 +1060,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
           onNotify?.(tr('复制失败，请检查剪贴板权限', 'Failed to copy to clipboard'));
         }
       },
-      [board.title, buildCurrentFilterSummary, fallbackTitle, onNotify, tr]
+      [board.title, buildCurrentFilterSummary, fallbackTitle, isEn, onNotify, tr]
     );
 
     // One-click copy currently filtered todo items across the document as clean Markdown
@@ -954,7 +1078,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
           }
         }
         taskCount = selectedItems.filter((it) => it.kind === 'task').length;
-        if (taskCount === 0) {
+        if (taskCount === 0 && !activeKanbanPane.description?.trim()) {
           onNotify?.(tr('当前筛选结果为空，暂无可复制的待办', 'No filtered tasks to copy'));
           return;
         }
@@ -963,6 +1087,9 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
           : board.title || fallbackTitle;
         markdown = todoItemsToMarkdown(targetTitle, selectedItems, {
           filterSummary,
+          description: activeKanbanPane.description,
+          priority: activeKanbanPane.priority ?? board.priority,
+          isEn,
         });
       } else if (!isMultiSplit) {
         const primaryView = splitPaneViews[0];
@@ -972,31 +1099,47 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
         taskCount = selectedItems.filter(
           (it) => it.kind === 'task' && !isBlankPlaceholderBoard(selectedItems)
         ).length;
-        if (taskCount === 0) {
+        const primaryDesc = primaryView?.pane.description;
+        if (taskCount === 0 && !primaryDesc?.trim()) {
           onNotify?.(tr('当前筛选结果为空，暂无可复制的待办', 'No filtered tasks to copy'));
           return;
         }
         markdown = todoItemsToMarkdown(board.title || fallbackTitle, selectedItems, {
           filterSummary,
+          description: primaryDesc,
+          priority: primaryView?.pane.priority ?? board.priority,
+          isEn,
         });
       } else {
-        const entries: Array<{ title: string; items: TodoOutlineItem[] }> = [];
+        const entries: Array<{
+          title: string;
+          description?: string;
+          priority?: TodoSplitPriority;
+          items: TodoOutlineItem[];
+        }> = [];
         for (const view of splitPaneViews) {
           const subset = view.pane.items.filter((_, idx) => view.matchedSet.has(idx));
           const count = subset.filter(
             (it) => it.kind === 'task' && !isBlankPlaceholderBoard(subset)
           ).length;
-          if (count > 0) {
+          if (count > 0 || (Boolean(view.pane.description?.trim()) && !hasNarrowingSearchFilter)) {
             taskCount += count;
-            entries.push({ title: view.pane.title, items: subset });
+            entries.push({
+              title: view.pane.title,
+              description: view.pane.description,
+              priority: view.pane.priority,
+              items: subset,
+            });
           }
         }
-        if (taskCount === 0) {
+        if (entries.length === 0) {
           onNotify?.(tr('当前筛选结果为空，暂无可复制的待办', 'No filtered tasks to copy'));
           return;
         }
         markdown = todoSplitsToMarkdown(board.title || fallbackTitle, entries, {
           filterSummary,
+          priority: board.priority,
+          isEn,
         });
       }
 
@@ -1014,11 +1157,16 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
         onNotify?.(tr('复制失败，请检查剪贴板权限', 'Failed to copy to clipboard'));
       }
     }, [
+      activeKanbanPane.description,
+      activeKanbanPane.priority,
       activeKanbanPane.title,
       activeViewMode,
+      board.priority,
       board.title,
       buildCurrentFilterSummary,
       fallbackTitle,
+      hasNarrowingSearchFilter,
+      isEn,
       isMultiSplit,
       kanbanCards,
       onNotify,
@@ -1914,7 +2062,9 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
               className={
                 seg.priority === 'urgent'
                   ? 'inline-flex items-center px-1.5 py-0.5 rounded bg-red-500/12 text-red-600 dark:text-red-400 text-[11px] leading-4 font-medium align-middle'
-                  : 'inline-flex items-center px-1.5 py-0.5 rounded bg-amber-500/12 text-amber-600 dark:text-amber-400 text-[11px] leading-4 font-medium align-middle'
+                  : seg.priority === 'low'
+                    ? 'inline-flex items-center px-1.5 py-0.5 rounded bg-subtle text-ink-muted text-[11px] leading-4 font-medium align-middle'
+                    : 'inline-flex items-center px-1.5 py-0.5 rounded bg-amber-500/12 text-amber-600 dark:text-amber-400 text-[11px] leading-4 font-medium align-middle'
               }
             >
               {seg.raw}
@@ -2187,13 +2337,182 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                 </button>
               )}
 
+              {/* File-level Priority selector (setting Low hides filename pending badge) */}
+              {!readOnly && !parsed.parseError && (() => {
+                const boardPriOpt = getSplitPriorityOption(board.priority);
+                const isBoardPriOpen = openPriorityMenuId === 'board';
+                return (
+                  <div className="relative shrink-0" data-todo-priority-popover="true">
+                    <button
+                      type="button"
+                      data-testid="todo-board-priority-btn"
+                      aria-haspopup="menu"
+                      aria-expanded={isBoardPriOpen}
+                      aria-label={tr('设置待办文件优先级', 'Set file priority')}
+                      title={
+                        boardPriOpt
+                          ? tr(
+                              `文件优先级：${boardPriOpt.zh}（点击修改，设为低优时文件名不显示未完成角标）`,
+                              `File priority: ${boardPriOpt.en} (click to change; Low hides filename badge)`
+                            )
+                          : tr(
+                              '设置待办文件优先级（设为低优时文件名不显示未完成角标）',
+                              'Set file priority (Low hides filename badge)'
+                            )
+                      }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOpenPriorityMenuId((cur) => (cur === 'board' ? null : 'board'));
+                      }}
+                      className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        boardPriOpt
+                          ? boardPriOpt.pillClass
+                          : 'border-transparent text-ink-muted hover:text-ink hover:bg-subtle'
+                      }`}
+                    >
+                      <Flag className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      {boardPriOpt && <span>{tr(boardPriOpt.zh, boardPriOpt.en)}</span>}
+                    </button>
+
+                    {isBoardPriOpen && (
+                      <div
+                        role="menu"
+                        data-testid="todo-board-priority-menu"
+                        className="absolute right-0 top-full mt-1 z-30 w-44 rounded-lg border border-hairline bg-surface shadow-lg py-1 text-xs"
+                      >
+                        <div className="px-2.5 py-1 text-[10px] font-medium text-ink-muted select-none">
+                          {tr('文件优先级', 'File Priority')}
+                        </div>
+                        {SPLIT_PRIORITY_OPTIONS.map((opt) => {
+                          const isSelected = board.priority === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={isSelected}
+                              data-testid={`todo-board-priority-option-${opt.id}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                commitBoard((prev) =>
+                                  updateBoardDocumentMeta(prev, {
+                                    priority: isSelected ? null : opt.id,
+                                  })
+                                );
+                                setOpenPriorityMenuId(null);
+                                onNotify?.(
+                                  isSelected
+                                    ? tr('已清除文件优先级', 'Cleared file priority')
+                                    : opt.id === 'low'
+                                      ? tr(
+                                          '已设为低优先级（文件名将隐藏未完成角标）',
+                                          'Set to Low priority (filename badge hidden)'
+                                        )
+                                      : tr(
+                                          `文件优先级已设为：${opt.zh}`,
+                                          `File priority set to ${opt.en}`
+                                        )
+                                );
+                              }}
+                              className={`w-full px-2.5 py-1.5 flex items-center gap-2 text-left hover:bg-subtle transition-colors cursor-pointer ${
+                                isSelected ? 'text-ink font-medium bg-subtle/60' : 'text-ink-secondary'
+                              }`}
+                            >
+                              <span
+                                className={`w-2 h-2 rounded-full shrink-0 ${opt.dotClass}`}
+                                aria-hidden="true"
+                              />
+                              <span className="flex-1 truncate">
+                                {tr(opt.zh, opt.en)}
+                                {opt.id === 'low' && (
+                                  <span className="ml-1 text-[10px] text-ink-muted font-normal">
+                                    {tr('不显示角标', 'no badge')}
+                                  </span>
+                                )}
+                              </span>
+                              {isSelected && (
+                                <Check className="w-3 h-3 text-accent shrink-0" aria-hidden="true" />
+                              )}
+                            </button>
+                          );
+                        })}
+                        {board.priority && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            data-testid="todo-board-priority-option-clear"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              commitBoard((prev) =>
+                                updateBoardDocumentMeta(prev, { priority: null })
+                              );
+                              setOpenPriorityMenuId(null);
+                            }}
+                            className="w-full mt-0.5 pt-1 border-t border-hairline/70 px-2.5 py-1.5 text-left text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+                          >
+                            {tr('清除优先级', 'Clear priority')}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* Toggle filename unfinished-count dot/badge visibility */}
+              {!readOnly && !parsed.parseError && (
+                <button
+                  type="button"
+                  data-testid="todo-toggle-pending-badge"
+                  aria-pressed={!board.hidePendingBadge}
+                  aria-label={
+                    board.hidePendingBadge
+                      ? tr('开启文件名未完成角标', 'Show filename pending badge')
+                      : tr('关闭文件名未完成角标', 'Hide filename pending badge')
+                  }
+                  title={
+                    board.hidePendingBadge
+                      ? tr(
+                          '已关闭文件名未完成数量角标（点击重新开启）',
+                          'Filename pending badge is hidden (click to show)'
+                        )
+                      : tr(
+                          '在文件名显示未完成数量角标（点击关闭）',
+                          'Showing pending count badge on filename (click to hide)'
+                        )
+                  }
+                  onClick={() => {
+                    const nextHidden = !board.hidePendingBadge;
+                    commitBoard((prev) =>
+                      updateBoardDocumentMeta(prev, { hidePendingBadge: nextHidden })
+                    );
+                    onNotify?.(
+                      nextHidden
+                        ? tr('已关闭此文件的未完成角标显示', 'Hidden pending badge for this file')
+                        : tr('已开启此文件的未完成角标显示', 'Enabled pending badge for this file')
+                    );
+                  }}
+                  className={`w-7 h-7 rounded-md flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                    board.hidePendingBadge
+                      ? 'text-ink-muted/65 bg-subtle/80 hover:text-ink'
+                      : 'text-accent bg-accent-soft/60 hover:bg-accent-soft'
+                  }`}
+                >
+                  {board.hidePendingBadge ? (
+                    <BellOff className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <Bell className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                </button>
+              )}
+
               {/* Export to Markdown */}
               {onConvertToMarkdown && (
                 <button
                   type="button"
                   onClick={() =>
                     onConvertToMarkdown(
-                      todoBoardToMarkdown(board),
+                      todoBoardToMarkdown(board, { isEn }),
                       `${board.title || tr('待办清单', 'Todo List')} (Markdown)`
                     )
                   }
@@ -2766,12 +3085,16 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                 className={
                                   card.priority === 'urgent'
                                     ? 'text-red-600 dark:text-red-400 font-semibold leading-4'
-                                    : 'text-amber-600 dark:text-amber-400 font-semibold leading-4'
+                                    : card.priority === 'low'
+                                      ? 'text-ink-muted font-medium leading-4'
+                                      : 'text-amber-600 dark:text-amber-400 font-semibold leading-4'
                                 }
                               >
                                 {card.priority === 'urgent'
                                   ? tr('紧急', 'Urgent')
-                                  : tr('高优', 'High')}
+                                  : card.priority === 'low'
+                                    ? tr('低优', 'Low')
+                                    : tr('高优', 'High')}
                               </span>
                             )}
 
@@ -2952,6 +3275,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                   {(
                     [
                       { id: null, zh: '普通', en: 'Normal' },
+                      { id: 'low', zh: '低', en: 'Low' },
                       { id: 'high', zh: '高优', en: 'High' },
                       { id: 'urgent', zh: '紧急', en: 'Urgent' },
                     ] as ReadonlyArray<{
@@ -3440,13 +3764,8 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
             {activeViewMode === 'board' && renderKanbanBoardView()}
 
             {/* Mode 1: Minimalist Paper Outline Stream (Single Pane or Vertical Collapsible Multi-Split) */}
-            {activeViewMode === 'outline' && !parsed.parseError && (
-              <div
-                className={
-                  isMultiSplit ? 'mt-4 flex flex-col gap-3.5' : 'mt-3'
-                }
-              >
-                {splitPaneViews.map((view) => {
+            {activeViewMode === 'outline' && !parsed.parseError && (() => {
+              const renderOutlineSplitPane = (view: (typeof splitPaneViews)[number]) => {
                   const {
                     pane,
                     paneStats,
@@ -3455,11 +3774,13 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                     visibleIndices: paneVisibleIndices,
                   } = view;
                   const splitId = pane.id;
+                  const isArchivedSplit = Boolean(pane.archived);
+                  const showSplitChrome = isMultiSplit || isArchivedSplit;
                   const isActivePane = resolvedActiveSplitId === splitId;
                   const isThisSplitCopied = copiedSplitId === splitId;
                   const isConfirmingClose = confirmCloseSplitId === splitId;
                   const isSplitBlank = isOutlineEffectivelyEmpty(pane.items);
-                  const isSplitCollapsed = isMultiSplit && Boolean(pane.collapsed);
+                  const isSplitCollapsed = showSplitChrome && Boolean(pane.collapsed);
                   const isTaskDropInsideThisSplit =
                     dropIndicator?.splitId === splitId &&
                     dropIndicator.position === 'inside';
@@ -3475,9 +3796,10 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                     <section
                       key={splitId}
                       data-testid={`todo-split-pane-${splitId}`}
+                      data-archived={isArchivedSplit ? 'true' : 'false'}
                       data-todo-split-drop-id={splitId}
                       aria-label={
-                        isMultiSplit
+                        showSplitChrome
                           ? `${tr('分栏', 'Split')}: ${pane.title}`
                           : board.title || fallbackTitle
                       }
@@ -3491,7 +3813,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                           setActiveSplitId(splitId);
                         }
                         if (
-                          isMultiSplit &&
+                          showSplitChrome &&
                           !isSplitCollapsed &&
                           e.target === e.currentTarget &&
                           !readOnly
@@ -3500,15 +3822,17 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                         }
                       }}
                       className={
-                        isMultiSplit
+                        showSplitChrome
                           ? `relative rounded-xl border ${
                               isSplitCollapsed ? 'px-3.5 py-2.5' : 'p-4'
                             } flex flex-col transition-colors ${
                               isTaskDropInsideThisSplit
                                 ? 'border-accent bg-accent/8 ring-2 ring-accent/25'
-                                : isActivePane
-                                  ? 'border-accent/45 bg-surface'
-                                  : 'border-hairline bg-canvas/70 hover:border-hairline'
+                                : isArchivedSplit
+                                  ? 'border-emerald-500/25 bg-subtle/45'
+                                  : isActivePane
+                                    ? 'border-accent/45 bg-surface'
+                                    : 'border-hairline bg-canvas/70 hover:border-hairline'
                             } ${
                               isSplitBeingDragged
                                 ? 'opacity-45 ring-1 ring-dashed ring-accent/60'
@@ -3530,8 +3854,8 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                         />
                       )}
 
-                      {/* Individual Split Header (shown when 2+ splits exist) */}
-                      {isMultiSplit && (
+                      {/* Individual Split Header (shown when 2+ splits exist or split is archived) */}
+                      {showSplitChrome && (
                         <div
                           className={`${
                             isSplitCollapsed
@@ -3540,7 +3864,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                           } flex flex-wrap items-center justify-between gap-2`}
                         >
                           <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                            {!readOnly && (
+                            {!readOnly && isMultiSplit && (
                               <span
                                 role="button"
                                 tabIndex={-1}
@@ -3641,6 +3965,143 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                               className="min-w-0 flex-1 text-sm font-semibold text-ink bg-transparent outline-none truncate focus:underline underline-offset-4 placeholder:text-ink-muted/50"
                             />
 
+                            {(() => {
+                              const splitPriOpt = getSplitPriorityOption(pane.priority);
+                              const isSplitPriOpen = openPriorityMenuId === splitId;
+                              if (readOnly && !splitPriOpt) return null;
+                              return (
+                                <div
+                                  className="relative shrink-0"
+                                  data-todo-priority-popover="true"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <button
+                                    type="button"
+                                    disabled={readOnly}
+                                    data-testid={`todo-split-priority-btn-${splitId}`}
+                                    aria-haspopup="menu"
+                                    aria-expanded={isSplitPriOpen}
+                                    aria-label={tr(
+                                      `设置分栏「${pane.title}」优先级`,
+                                      `Set priority for split "${pane.title}"`
+                                    )}
+                                    title={
+                                      splitPriOpt
+                                        ? tr(
+                                            `分栏优先级：${splitPriOpt.zh}（复制分栏时自动带入）`,
+                                            `Split priority: ${splitPriOpt.en} (included when copying split)`
+                                          )
+                                        : tr(
+                                            '设置分栏优先级（复制时带入；设为低优不计入文件名角标）',
+                                            'Set split priority (included on copy; Low excluded from filename badge)'
+                                          )
+                                    }
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setOpenPriorityMenuId((cur) =>
+                                        cur === splitId ? null : splitId
+                                      );
+                                    }}
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                                      splitPriOpt
+                                        ? splitPriOpt.pillClass
+                                        : 'border-hairline/80 bg-canvas text-ink-muted hover:text-ink hover:border-accent/45'
+                                    }`}
+                                  >
+                                    <Flag className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                    <span>
+                                      {splitPriOpt
+                                        ? tr(splitPriOpt.zh, splitPriOpt.en)
+                                        : tr('优先级', 'Priority')}
+                                    </span>
+                                  </button>
+
+                                  {isSplitPriOpen && !readOnly && (
+                                    <div
+                                      role="menu"
+                                      data-testid={`todo-split-priority-menu-${splitId}`}
+                                      className="absolute left-0 top-full mt-1 z-30 w-44 rounded-lg border border-hairline bg-surface shadow-lg py-1 text-xs"
+                                    >
+                                      <div className="px-2.5 py-1 text-[10px] font-medium text-ink-muted select-none">
+                                        {tr('分栏优先级', 'Split Priority')}
+                                      </div>
+                                      {SPLIT_PRIORITY_OPTIONS.map((opt) => {
+                                        const isSelected = pane.priority === opt.id;
+                                        return (
+                                          <button
+                                            key={opt.id}
+                                            type="button"
+                                            role="menuitemradio"
+                                            aria-checked={isSelected}
+                                            data-testid={`todo-split-priority-option-${splitId}-${opt.id}`}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              commitBoard((prev) =>
+                                                updateBoardSplitMeta(prev, splitId, {
+                                                  priority: isSelected ? null : opt.id,
+                                                })
+                                              );
+                                              setOpenPriorityMenuId(null);
+                                            }}
+                                            className={`w-full px-2.5 py-1.5 flex items-center gap-2 text-left hover:bg-subtle transition-colors cursor-pointer ${
+                                              isSelected
+                                                ? 'text-ink font-medium bg-subtle/60'
+                                                : 'text-ink-secondary'
+                                            }`}
+                                          >
+                                            <span
+                                              className={`w-2 h-2 rounded-full shrink-0 ${opt.dotClass}`}
+                                              aria-hidden="true"
+                                            />
+                                            <span className="flex-1 truncate">
+                                              {tr(opt.zh, opt.en)}
+                                              {opt.id === 'low' && (
+                                                <span className="ml-1 text-[10px] text-ink-muted font-normal">
+                                                  {tr('不计角标', 'no badge')}
+                                                </span>
+                                              )}
+                                            </span>
+                                            {isSelected && (
+                                              <Check
+                                                className="w-3 h-3 text-accent shrink-0"
+                                                aria-hidden="true"
+                                              />
+                                            )}
+                                          </button>
+                                        );
+                                      })}
+                                      {pane.priority && (
+                                        <button
+                                          type="button"
+                                          role="menuitem"
+                                          data-testid={`todo-split-priority-option-${splitId}-clear`}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            commitBoard((prev) =>
+                                              updateBoardSplitMeta(prev, splitId, {
+                                                priority: null,
+                                              })
+                                            );
+                                            setOpenPriorityMenuId(null);
+                                          }}
+                                          className="w-full mt-0.5 pt-1 border-t border-hairline/70 px-2.5 py-1.5 text-left text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+                                        >
+                                          {tr('清除优先级', 'Clear priority')}
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
+
+                            {isArchivedSplit && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 text-[10px] font-medium whitespace-nowrap shrink-0 select-none">
+                                <Check className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                <span>{tr('已归档', 'Archived')}</span>
+                              </span>
+                            )}
+
                             {isTaskDropInsideThisSplit && (
                               <span className="text-[11px] font-medium text-accent whitespace-nowrap shrink-0 select-none">
                                 {tr('松开移入此分栏', 'Drop into split')}
@@ -3648,10 +4109,15 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                             )}
 
                             <span className="text-[11px] text-ink-muted font-mono tabular-nums whitespace-nowrap shrink-0">
-                              {tr(
-                                `未完成 ${paneStats.remaining}/${paneStats.total}`,
-                                `${paneStats.remaining}/${paneStats.total}`
-                              )}
+                              {isArchivedSplit
+                                ? tr(
+                                    `已完成 ${paneStats.done}/${paneStats.total}`,
+                                    `Done ${paneStats.done}/${paneStats.total}`
+                                  )
+                                : tr(
+                                    `未完成 ${paneStats.remaining}/${paneStats.total}`,
+                                    `${paneStats.remaining}/${paneStats.total}`
+                                  )}
                             </span>
                           </div>
 
@@ -3691,8 +4157,52 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                               </>
                             ) : (
                               <>
+                                {!readOnly && (
+                                  <button
+                                    type="button"
+                                    data-testid={`todo-split-desc-btn-${splitId}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (isSplitCollapsed) {
+                                        handleToggleSplitCollapsed(splitId);
+                                      }
+                                      setEditingDescSplitIds((prev) => ({
+                                        ...prev,
+                                        [splitId]: true,
+                                      }));
+                                      window.setTimeout(() => {
+                                        const el = splitDescInputRefs.current.get(splitId);
+                                        if (el) {
+                                          autoResizeTextarea(el, 20);
+                                          el.focus();
+                                        }
+                                      }, 0);
+                                    }}
+                                    aria-label={tr(
+                                      `编辑分栏「${pane.title}」描述`,
+                                      `Edit description for split "${pane.title}"`
+                                    )}
+                                    title={tr(
+                                      '添加或编辑分栏描述（复制分栏时自动带入）',
+                                      'Add or edit split description (included when copying)'
+                                    )}
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                                      pane.description?.trim()
+                                        ? 'border-accent/35 bg-accent-soft/50 text-accent'
+                                        : 'border-hairline bg-canvas text-ink-secondary hover:text-ink hover:border-accent/50'
+                                    }`}
+                                  >
+                                    <AlignLeft
+                                      className="w-3 h-3 shrink-0"
+                                      aria-hidden="true"
+                                    />
+                                    <span>{tr('描述', 'Desc')}</span>
+                                  </button>
+                                )}
+
                                 <button
                                   type="button"
+                                  data-testid={`todo-split-copy-btn-${splitId}`}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     void handleCopySingleSplitMarkdown(
@@ -3705,8 +4215,8 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                     `Copy "${pane.title}"`
                                   )}
                                   title={tr(
-                                    `仅复制「${pane.title}」当前筛选的待办内容`,
-                                    `Copy filtered tasks from "${pane.title}" only`
+                                    `仅复制「${pane.title}」的优先级、描述与当前筛选待办`,
+                                    `Copy priority, description, and filtered tasks from "${pane.title}"`
                                   )}
                                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                                     isThisSplitCopied
@@ -3738,6 +4248,61 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                     type="button"
                                     onClick={(e) => {
                                       e.stopPropagation();
+                                      handleToggleSplitArchived(splitId);
+                                    }}
+                                    aria-label={
+                                      isArchivedSplit
+                                        ? tr(
+                                            `取消归档分栏 ${pane.title}`,
+                                            `Restore archived split ${pane.title}`
+                                          )
+                                        : tr(
+                                            `归档分栏 ${pane.title}`,
+                                            `Archive split ${pane.title}`
+                                          )
+                                    }
+                                    title={
+                                      isArchivedSplit
+                                        ? tr(
+                                            '取消归档并恢复到活跃分栏',
+                                            'Restore split to active list'
+                                          )
+                                        : tr(
+                                            '归档整个分栏（标记为已完成并收起）',
+                                            'Archive split as completed'
+                                          )
+                                    }
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                                      isArchivedSplit
+                                        ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/18'
+                                        : 'border-hairline bg-canvas text-ink-secondary hover:text-emerald-600 dark:hover:text-emerald-400 hover:border-emerald-500/45'
+                                    }`}
+                                  >
+                                    {isArchivedSplit ? (
+                                      <>
+                                        <ArchiveRestore
+                                          className="w-3 h-3 shrink-0"
+                                          aria-hidden="true"
+                                        />
+                                        <span>{tr('取消归档', 'Restore')}</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Archive
+                                          className="w-3 h-3 shrink-0"
+                                          aria-hidden="true"
+                                        />
+                                        <span>{tr('归档', 'Archive')}</span>
+                                      </>
+                                    )}
+                                  </button>
+                                )}
+
+                                {!readOnly && isMultiSplit && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
                                       if (isSplitBlank) {
                                         handleCloseSplit(splitId, 'discard');
                                       } else {
@@ -3759,6 +4324,69 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                           </div>
                         </div>
                       )}
+
+                      {/* Collapsed split 1-line description preview */}
+                      {showSplitChrome && isSplitCollapsed && pane.description?.trim() && (
+                        <p className="mt-1 pl-7 text-xs text-ink-muted truncate">
+                          {pane.description.trim()}
+                        </p>
+                      )}
+
+                      {/* Expanded split description editor (automatically included when copying split) */}
+                      {showSplitChrome &&
+                        !isSplitCollapsed &&
+                        (Boolean(pane.description) ||
+                          Boolean(editingDescSplitIds[splitId])) && (
+                          <div className="mb-2.5 flex items-start gap-2 rounded-lg bg-subtle/45 border border-hairline/60 px-2.5 py-1.5">
+                            <AlignLeft
+                              className="w-3.5 h-3.5 mt-0.5 text-ink-muted/70 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <textarea
+                              rows={1}
+                              disabled={readOnly}
+                              data-testid={`todo-split-desc-input-${splitId}`}
+                              value={pane.description || ''}
+                              aria-label={tr(
+                                `分栏「${pane.title}」描述`,
+                                `Description for split "${pane.title}"`
+                              )}
+                              placeholder={tr(
+                                '添加分栏描述…（复制分栏时将自动带入）',
+                                'Add split description… (included when copying split)'
+                              )}
+                              ref={(el) => {
+                                if (el) {
+                                  splitDescInputRefs.current.set(splitId, el);
+                                  autoResizeTextarea(el, 20);
+                                } else {
+                                  splitDescInputRefs.current.delete(splitId);
+                                }
+                              }}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                autoResizeTextarea(e.currentTarget, 20);
+                                commitBoard((prev) =>
+                                  updateBoardSplitMeta(prev, splitId, {
+                                    description: val,
+                                  })
+                                );
+                              }}
+                              onBlur={() => {
+                                if (!pane.description?.trim()) {
+                                  setEditingDescSplitIds((prev) => {
+                                    if (!prev[splitId]) return prev;
+                                    const next = { ...prev };
+                                    delete next[splitId];
+                                    return next;
+                                  });
+                                }
+                              }}
+                              onClick={(e) => e.stopPropagation()}
+                              className="flex-1 min-w-0 text-xs leading-5 text-ink-secondary bg-transparent outline-none resize-none overflow-hidden break-words [overflow-wrap:anywhere] placeholder:text-ink-muted/55"
+                            />
+                          </div>
+                        )}
 
                       {!isSplitCollapsed && (
                       <div role="list" className="space-y-0.5">
@@ -4429,9 +5057,71 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                       )}
                     </section>
                   );
-                })}
-              </div>
-            )}
+              };
+
+              return (
+                <div
+                  className={
+                    isMultiSplit ? 'mt-4 flex flex-col gap-3.5' : 'mt-3'
+                  }
+                >
+                  {activeSplitPaneViews.map((view) => renderOutlineSplitPane(view))}
+
+                  {activeSplitPaneViews.length === 0 &&
+                    archivedSplitPaneViews.length > 0 && (
+                      <div className="rounded-xl border border-dashed border-hairline bg-canvas/50 px-4 py-6 text-center text-xs text-ink-muted flex flex-col items-center gap-2">
+                        <span>
+                          {tr(
+                            '当前全部分栏均已归档完成',
+                            'All split panes are archived as completed'
+                          )}
+                        </span>
+                        {!readOnly && (
+                          <button
+                            type="button"
+                            onClick={handleCreateNewSplit}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-hairline bg-surface text-ink hover:border-accent/60 transition-colors cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3" aria-hidden="true" />
+                            <span>{tr('新建分栏', 'New Split')}</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                  {archivedSplitPaneViews.length > 0 && (
+                    <div className="mt-2 pt-3 border-t border-hairline/70 flex flex-col gap-2.5">
+                      <button
+                        type="button"
+                        aria-expanded={isArchivedDrawerExpanded}
+                        onClick={() => setArchivedDrawerOpen((v) => !v)}
+                        className="inline-flex items-center gap-1.5 self-start px-2 py-1 rounded-md text-xs text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer select-none"
+                      >
+                        {isArchivedDrawerExpanded ? (
+                          <ChevronDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        )}
+                        <Archive className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+                        <span className="font-medium">
+                          {tr(
+                            `已归档分栏 (${archivedSplitPaneViews.length})`,
+                            `Archived Splits (${archivedSplitPaneViews.length})`
+                          )}
+                        </span>
+                      </button>
+                      {isArchivedDrawerExpanded && (
+                        <div className="flex flex-col gap-2.5">
+                          {archivedSplitPaneViews.map((view) =>
+                            renderOutlineSplitPane(view)
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         </div>
 

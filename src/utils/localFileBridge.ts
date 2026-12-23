@@ -3244,6 +3244,7 @@ export interface NativeDragDropPayload {
 }
 
 export const DEFAULT_QUICK_LAUNCHER_HOTKEY = 'Alt+Space';
+export const DEFAULT_CLIPBOARD_HOTKEY = 'Alt+Shift+V';
 
 export const QUICK_LAUNCHER_HOTKEY_PRESETS: readonly string[] = [
   'Alt+Space',
@@ -3251,6 +3252,13 @@ export const QUICK_LAUNCHER_HOTKEY_PRESETS: readonly string[] = [
   'Ctrl+Shift+Space',
   'Alt+Q',
   'Ctrl+`',
+];
+
+export const CLIPBOARD_HOTKEY_PRESETS: readonly string[] = [
+  'Alt+Shift+V',
+  'Ctrl+Alt+V',
+  'Alt+C',
+  'Ctrl+Shift+H',
 ];
 
 function normalizeKeyCodeForHotkey(e: KeyboardEvent): string | null {
@@ -3386,6 +3394,47 @@ export async function getQuickLauncherHotkeyConfigNative(): Promise<PersistedGlo
   }
 }
 
+export async function setClipboardHotkeyNative(
+  shortcut: string,
+  options?: { persist?: boolean }
+): Promise<GlobalHotkeyStatus | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  try {
+    return await invoke<GlobalHotkeyStatus>('set_clipboard_hotkey', {
+      shortcut,
+      persist: options?.persist ?? true,
+    });
+  } catch (err) {
+    return {
+      shortcut,
+      registered: false,
+      supported: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export async function getClipboardHotkeyStatusNative(): Promise<GlobalHotkeyStatus | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  try {
+    return await invoke<GlobalHotkeyStatus>('get_clipboard_hotkey_status');
+  } catch {
+    return null;
+  }
+}
+
+export async function getClipboardHotkeyConfigNative(): Promise<PersistedGlobalHotkeyConfig | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  try {
+    return await invoke<PersistedGlobalHotkeyConfig>('get_clipboard_hotkey_config');
+  } catch {
+    return null;
+  }
+}
+
 export function subscribeNativeDragDropEvent(
   onEvent: (payload: NativeDragDropPayload) => void
 ): () => void {
@@ -3494,6 +3543,26 @@ export async function writeNativeClipboardItemNative(
   try {
     const written = await invoke<boolean>('write_native_clipboard_item', { id });
     return { ok: Boolean(written) };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export async function pasteNativeClipboardItemNative(
+  id: string,
+  autoPaste = true
+): Promise<{ ok: boolean; error?: string }> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return { ok: false, error: 'Not running in desktop app' };
+  try {
+    const pasted = await invoke<boolean>('paste_native_clipboard_item', {
+      id,
+      autoPaste,
+    });
+    return { ok: Boolean(pasted) };
   } catch (err) {
     return {
       ok: false,

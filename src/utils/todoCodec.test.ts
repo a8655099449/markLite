@@ -6,6 +6,7 @@ import {
   addInlineTagToText,
   computeBoardAggregateStats,
   computeCollapsedState,
+  computeTodoFilePendingBadge,
   computeTodoStats,
   createInitialTodoBoard,
   createTodoOutlineItem,
@@ -29,6 +30,7 @@ import {
   outdentItemSubtree,
   parseInlineTokens,
   parseMultiLinePaste,
+  parseTodoFilePendingBadge,
   parseTodoJson,
   removeBoardSplitPane,
   removeInlineTagFromText,
@@ -43,8 +45,11 @@ import {
   todoBoardToMarkdown,
   todoItemsToMarkdown,
   todoSplitsToMarkdown,
+  toggleBoardSplitArchived,
   toggleBoardSplitCollapsed,
+  updateBoardDocumentMeta,
   updateBoardSplitItems,
+  updateBoardSplitMeta,
 } from './todoCodec';
 
 test('createInitialTodoBoard generates version 2 outline with 1 empty task row and zero sample junk', () => {
@@ -666,5 +671,230 @@ test('completely empty todo items are excluded from computeTodoStats, aggregate 
   assert.equal(agg.remaining, 1);
   assert.equal(agg.done, 0);
 });
+
+test('toggleBoardSplitArchived marks split tasks done, collapses split, preserves state across JSON/reorder/remove, and restores cleanly', () => {
+  let board = createInitialTodoBoard('迭代分栏');
+  board = updateBoardSplitItems(board, PRIMARY_TODO_SPLIT_ID, () => [
+    createTodoOutlineItem({ id: 'm1', kind: 'task', text: '旧迭代任务 A', done: false }),
+    createTodoOutlineItem({ id: 'm2', kind: 'task', text: '旧迭代任务 B', done: true }),
+    createTodoOutlineItem({ id: 'm-empty', kind: 'task', text: '', done: false }),
+  ]);
+
+  const s2 = addBoardSplitPane(board, '新迭代分栏', '旧迭代分栏');
+  board = s2.board;
+  const split2Id = s2.createdSplit.id;
+  board = updateBoardSplitItems(board, split2Id, () => [
+    createTodoOutlineItem({ id: 'n1', kind: 'task', text: '进行中任务 C', done: false }),
+  ]);
+
+  // 1. Archive primary split -> non-empty tasks become done, empty row stays untouched, archived+collapsed set
+  board = toggleBoardSplitArchived(board, PRIMARY_TODO_SPLIT_ID);
+  const panesAfterArchive = getBoardSplitPanes(board);
+  assert.equal(panesAfterArchive[0].archived, true);
+  assert.equal(typeof panesAfterArchive[0].archivedAt, 'number');
+  assert.equal(panesAfterArchive[0].collapsed, true);
+  assert.equal(panesAfterArchive[0].items[0].done, true);
+  assert.equal(panesAfterArchive[0].items[1].done, true);
+  assert.equal(panesAfterArchive[0].items[2].done, false);
+  assert.equal(panesAfterArchive[1].archived, undefined);
+  assert.equal(panesAfterArchive[1].items[0].done, false);
+
+  // Aggregate stats reflect archived split's tasks as completed (2 done + 1 todo = 3 total)
+  const aggStats = computeBoardAggregateStats(board);
+  assert.equal(aggStats.total, 3);
+  assert.equal(aggStats.done, 2);
+  assert.equal(aggStats.remaining, 1);
+
+  // 2. JSON round-trip preserves archived & archivedAt on primary and secondary splits
+  board = toggleBoardSplitArchived(board, split2Id, true);
+  const reparsed = parseTodoJson(serializeTodoBoard(board)).board;
+  const reparsedPanes = getBoardSplitPanes(reparsed);
+  assert.equal(reparsedPanes[0].archived, true);
+  assert.equal(typeof reparsedPanes[0].archivedAt, 'number');
+  assert.equal(reparsedPanes[1].archived, true);
+  assert.equal(reparsedPanes[1].items[0].done, true);
+
+  // 3. Unarchive split 2 -> clears archived, archivedAt, and collapsed; tasks remain done
+  let restored = toggleBoardSplitArchived(reparsed, split2Id, false);
+  assert.equal(getBoardSplitPanes(restored)[1].archived, undefined);
+  assert.equal(getBoardSplitPanes(restored)[1].archivedAt, undefined);
+  assert.equal(getBoardSplitPanes(restored)[1].collapsed, undefined);
+  assert.equal(getBoardSplitPanes(restored)[1].items[0].done, true);
+
+  // 4. setAllBoardSplitsCollapsed(false) only expands active splits, leaving archived split collapsed
+  restored = setAllBoardSplitsCollapsed(restored, true);
+  assert.equal(getBoardSplitPanes(restored)[1].collapsed, true);
+  restored = setAllBoardSplitsCollapsed(restored, false);
+  assert.equal(getBoardSplitPanes(restored)[0].collapsed, true);
+  assert.equal(getBoardSplitPanes(restored)[1].collapsed, undefined);
+
+  // 5. Reordering splits preserves archive flags onto the promoted main slot
+  const reordered = reorderBoardSplitPanes(restored, split2Id, PRIMARY_TODO_SPLIT_ID, 'before');
+  const orderedPanes = getBoardSplitPanes(reordered.board);
+  assert.equal(orderedPanes[0].title, '新迭代分栏');
+  assert.equal(orderedPanes[0].archived, undefined);
+  assert.equal(orderedPanes[1].title, '旧迭代分栏');
+  assert.equal(orderedPanes[1].archived, true);
+
+  // 6. Removing active split promotes remaining archived split with its archived flag intact
+  const afterRemove = removeBoardSplitPane(reordered.board, PRIMARY_TODO_SPLIT_ID, 'discard');
+  assert.equal(afterRemove.board.mainSplitArchived, true);
+  assert.equal(getBoardSplitPanes(afterRemove.board)[0].archived, true);
+});
+
+test('splits support description and priority metadata, survive JSON/reorder/remove, and include them in Markdown copy/export', () => {
+  let board = createInitialTodoBoard('split文件优化');
+  board = updateBoardSplitItems(board, PRIMARY_TODO_SPLIT_ID, () => [
+    createTodoOutlineItem({ id: 'a1', kind: 'task', text: '接口联调', done: false }),
+    createTodoOutlineItem({ id: 'a2', kind: 'task', text: '已完成任务', done: true }),
+  ]);
+
+  const s2 = addBoardSplitPane(board, '次要调研', '核心开发');
+  board = s2.board;
+  const split2Id = s2.createdSplit.id;
+  board = updateBoardSplitItems(board, split2Id, () => [
+    createTodoOutlineItem({ id: 'b1', kind: 'task', text: '竞品分析', done: false }),
+  ]);
+
+  // Set description + priority on both primary and secondary splits
+  board = updateBoardSplitMeta(board, PRIMARY_TODO_SPLIT_ID, {
+    description: '本周期聚焦核心架构与鉴权改造',
+    priority: 'high',
+  });
+  board = updateBoardSplitMeta(board, split2Id, {
+    description: '低优调研事项，不阻塞发版',
+    priority: 'low',
+  });
+
+  // JSON round-trip preserves split descriptions & priorities
+  const reparsed = parseTodoJson(serializeTodoBoard(board)).board;
+  const panes = getBoardSplitPanes(reparsed);
+  assert.equal(panes[0].description, '本周期聚焦核心架构与鉴权改造');
+  assert.equal(panes[0].priority, 'high');
+  assert.equal(panes[1].description, '低优调研事项，不阻塞发版');
+  assert.equal(panes[1].priority, 'low');
+
+  // Single-split Markdown copy directly includes priority and description
+  const singleCopyMd = todoItemsToMarkdown(
+    panes[0].title,
+    panes[0].items.filter((it) => !it.done),
+    {
+      filterSummary: '未完成',
+      description: panes[0].description,
+      priority: panes[0].priority,
+    }
+  );
+  assert.ok(singleCopyMd.includes('# 核心开发'));
+  assert.ok(singleCopyMd.includes('> 优先级：高优'));
+  assert.ok(singleCopyMd.includes('> 筛选条件：未完成'));
+  assert.ok(singleCopyMd.includes('本周期聚焦核心架构与鉴权改造'));
+  assert.ok(singleCopyMd.includes('- [ ] 接口联调'));
+
+  // Multi-split Markdown copy & full board export also carry split priority & description
+  const multiCopyMd = todoSplitsToMarkdown(
+    reparsed.title,
+    panes.map((p) => ({
+      title: p.title,
+      description: p.description,
+      priority: p.priority,
+      items: p.items.filter((it) => !it.done),
+    })),
+    { filterSummary: '未完成' }
+  );
+  assert.ok(multiCopyMd.includes('## 核心开发'));
+  assert.ok(multiCopyMd.includes('> 优先级：高优'));
+  assert.ok(multiCopyMd.includes('本周期聚焦核心架构与鉴权改造'));
+  assert.ok(multiCopyMd.includes('## 次要调研'));
+  assert.ok(multiCopyMd.includes('> 优先级：低'));
+  assert.ok(multiCopyMd.includes('低优调研事项，不阻塞发版'));
+
+  const exportedEn = todoBoardToMarkdown(reparsed, { isEn: true });
+  assert.ok(exportedEn.includes('> Priority: High'));
+  assert.ok(exportedEn.includes('> Priority: Low'));
+
+  // Reordering & removing primary split preserve split metadata onto promoted main split
+  const reordered = reorderBoardSplitPanes(reparsed, split2Id, PRIMARY_TODO_SPLIT_ID, 'before');
+  const orderedPanes = getBoardSplitPanes(reordered.board);
+  assert.equal(orderedPanes[0].priority, 'low');
+  assert.equal(orderedPanes[0].description, '低优调研事项，不阻塞发版');
+  assert.equal(orderedPanes[1].priority, 'high');
+  assert.equal(orderedPanes[1].description, '本周期聚焦核心架构与鉴权改造');
+
+  const removedMain = removeBoardSplitPane(reordered.board, PRIMARY_TODO_SPLIT_ID, 'discard');
+  assert.equal(removedMain.board.mainSplitPriority, 'high');
+  assert.equal(removedMain.board.mainSplitDescription, '本周期聚焦核心架构与鉴权改造');
+});
+
+test('computeTodoFilePendingBadge & parseTodoFilePendingBadge count unfinished tasks while excluding low priority splits/items, archived splits, and opted-out files', () => {
+  // Inline !low / !低 token parsing & round-trip
+  assert.equal(parseInlineTokens('顺手看下文档 !low').priority, 'low');
+  assert.equal(parseInlineTokens('顺手看下文档 !低').priority, 'low');
+  assert.equal(parseInlineTokens('顺手看下文档 !低优').priority, 'low');
+  const setLow = setInlinePriorityInText('顺手看下文档 !高优', 'low', false);
+  assert.equal(parseInlineTokens(setLow).priority, 'low');
+
+  let board = createInitialTodoBoard('待办角标测试');
+  board = updateBoardSplitItems(board, PRIMARY_TODO_SPLIT_ID, () => [
+    createTodoOutlineItem({ id: 't1', kind: 'task', text: '普通任务 A', done: false }),
+    createTodoOutlineItem({ id: 't2', kind: 'task', text: '高优任务 B !高优', done: false }),
+    createTodoOutlineItem({ id: 't3', kind: 'task', text: '低优任务 C !low', done: false }),
+    createTodoOutlineItem({ id: 't4', kind: 'task', text: '已完成任务 D', done: true }),
+    createTodoOutlineItem({ id: 't-empty', kind: 'task', text: '', done: false }),
+  ]);
+
+  const s2 = addBoardSplitPane(board, '低优池', '主力');
+  board = s2.board;
+  const split2Id = s2.createdSplit.id;
+  board = updateBoardSplitItems(board, split2Id, () => [
+    createTodoOutlineItem({ id: 'l1', kind: 'task', text: '低优分栏任务 1', done: false }),
+    createTodoOutlineItem({ id: 'l2', kind: 'task', text: '低优分栏任务 2', done: false }),
+  ]);
+  board = updateBoardSplitMeta(board, split2Id, { priority: 'low' });
+
+  const s3 = addBoardSplitPane(board, '已归档分栏', '主力');
+  board = s3.board;
+  const split3Id = s3.createdSplit.id;
+  board = updateBoardSplitItems(board, split3Id, () => [
+    createTodoOutlineItem({ id: 'arc1', kind: 'task', text: '旧任务', done: false }),
+  ]);
+  board = toggleBoardSplitArchived(board, split3Id, true);
+
+  // Active unfinished non-low tasks = t1 + t2 = 2; excludedLowCount = t3 + l1 + l2 = 3
+  const badge1 = computeTodoFilePendingBadge(board);
+  assert.equal(badge1.badgeCount, 2);
+  assert.equal(badge1.totalRemaining, 5);
+  assert.equal(badge1.excludedLowCount, 3);
+  assert.equal(badge1.showBadge, true);
+  assert.equal(badge1.highestPriority, 'high');
+
+  // Urgent split escalates highestPriority to 'urgent'
+  board = updateBoardSplitMeta(board, PRIMARY_TODO_SPLIT_ID, { priority: 'urgent' });
+  const badgeUrgent = parseTodoFilePendingBadge(serializeTodoBoard(board));
+  assert.ok(badgeUrgent);
+  assert.equal(badgeUrgent.badgeCount, 2);
+  assert.equal(badgeUrgent.highestPriority, 'urgent');
+  assert.equal(badgeUrgent.showBadge, true);
+
+  // Explicit per-file opt-out (`hidePendingBadge: true`) hides badge even when tasks remain
+  const hiddenBoard = updateBoardDocumentMeta(board, { hidePendingBadge: true });
+  const hiddenParsed = parseTodoFilePendingBadge(serializeTodoBoard(hiddenBoard));
+  assert.ok(hiddenParsed);
+  assert.equal(hiddenParsed.badgeCount, 0);
+  assert.equal(hiddenParsed.totalRemaining, 5);
+  assert.equal(hiddenParsed.showBadge, false);
+  assert.equal(hiddenParsed.hiddenReason, 'disabled');
+
+  // File-level priority 'low' also hides filename badge
+  const lowFileBoard = updateBoardDocumentMeta(board, { priority: 'low' });
+  const lowFileParsed = parseTodoFilePendingBadge(serializeTodoBoard(lowFileBoard));
+  assert.ok(lowFileParsed);
+  assert.equal(lowFileParsed.showBadge, false);
+  assert.equal(lowFileParsed.hiddenReason, 'file-low');
+
+  // Non-JSON / broken text returns null safely
+  assert.equal(parseTodoFilePendingBadge('{ broken'), null);
+});
+
+
 
 

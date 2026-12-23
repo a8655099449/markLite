@@ -41,6 +41,7 @@ import {
   launchInstalledAppNative,
   listInstalledAppsNative,
   listNativeClipboardHistoryNative,
+  pasteNativeClipboardItemNative,
   queryListeningPortsNative,
   readNativeClipboardImageDataUrlNative,
   recordNativeClipboardTextNative,
@@ -122,6 +123,7 @@ export interface CommandPaletteModalProps {
   diskIndexStatus?: DiskIndexStatus | null;
   commands: PaletteCommandItem[];
   standaloneWindow?: boolean;
+  clipboardAutoPaste?: boolean;
   focusNonce?: number;
   focusTrigger?: number;
   onClose: () => void;
@@ -356,6 +358,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   diskIndexStatus = null,
   commands,
   standaloneWindow = false,
+  clipboardAutoPaste = true,
   focusNonce = 0,
   focusTrigger = 0,
   onClose,
@@ -1328,9 +1331,27 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
     if (item.kind === 'clipboard-item') {
       const clip = item.entry;
-      if (shiftKey && onInsertIntoActiveDoc) {
+      const shouldAutoPasteIntoDoc =
+        !standaloneWindow &&
+        Boolean(onInsertIntoActiveDoc) &&
+        (clipboardAutoPaste ? !shiftKey : shiftKey);
+      const shouldAutoPasteNative =
+        standaloneWindow && clip.isNative && clipboardAutoPaste && !shiftKey;
+
+      if (shouldAutoPasteIntoDoc && onInsertIntoActiveDoc) {
         if (clip.kind === 'text') {
+          if (clip.isNative) {
+            void writeNativeClipboardItemNative(clip.id);
+          } else {
+            void copyTextToClipboardSafe(clip.text);
+          }
           onInsertIntoActiveDoc(clip.text);
+          notify(
+            tr(
+              `已粘贴：${clip.text.replace(/\s+/g, ' ').slice(0, 36)}`,
+              `Pasted: ${clip.text.replace(/\s+/g, ' ').slice(0, 36)}`
+            )
+          );
           onClose();
           return;
         }
@@ -1350,6 +1371,19 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           })();
           return;
         }
+      }
+
+      if (shouldAutoPasteNative) {
+        void pasteNativeClipboardItemNative(clip.id, true).then((res) => {
+          if (!res.ok) {
+            if (clip.kind === 'text') {
+              void handleCopyAction(clip.text, item.key);
+            } else {
+              notify(res.error || tr('自动粘贴剪贴板失败', 'Failed to auto-paste clipboard item'));
+            }
+          }
+        });
+        return;
       }
 
       if (clip.isNative) {
@@ -1462,6 +1496,18 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       );
     }
     if (effectiveTab === 'clipboard') {
+      if (standaloneWindow && clipboardAutoPaste) {
+        return tr(
+          `共 ${clipHistory.length} 条剪贴板记录 · Enter 自动粘贴回原窗口 · Shift+Enter 仅复制`,
+          `${clipHistory.length} clipboard items · Enter auto-pastes to previous window · Shift+Enter copy only`
+        );
+      }
+      if (!standaloneWindow && onInsertIntoActiveDoc && clipboardAutoPaste) {
+        return tr(
+          `共 ${clipHistory.length} 条剪贴板记录 · Enter 粘贴到当前文稿 · Shift+Enter 仅复制`,
+          `${clipHistory.length} clipboard items · Enter pastes into document · Shift+Enter copy only`
+        );
+      }
       return tr(
         `共 ${clipHistory.length} 条剪贴板记录 · Enter 复制${onInsertIntoActiveDoc ? ' · Shift+Enter 插入文稿' : ''}`,
         `${clipHistory.length} clipboard items · Enter to copy${onInsertIntoActiveDoc ? ' · Shift+Enter to insert' : ''}`
@@ -1497,10 +1543,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const panelBody = (
     <div
       ref={dialogRef}
+      data-testid={standaloneWindow ? 'standalone-super-panel' : 'modal-super-panel'}
       onClick={(e) => e.stopPropagation()}
       className={
         standaloneWindow
-          ? 'relative w-screen h-screen bg-surface text-ink flex flex-col overflow-hidden border border-hairline rounded-2xl'
+          ? 'relative w-screen h-screen bg-surface text-ink flex flex-col overflow-hidden'
           : 'relative w-full max-w-2xl rounded-2xl border border-hairline bg-surface shadow-2xl overflow-hidden flex flex-col max-h-[78vh]'
       }
     >
@@ -2474,7 +2521,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                           <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
                         </button>
                       )}
-                      {onInsertIntoActiveDoc && (
+                      {onInsertIntoActiveDoc && !clipboardAutoPaste && (
                         <button
                           type="button"
                           onClick={(e) => {
@@ -2485,6 +2532,19 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                           className="opacity-0 group-hover:opacity-100 px-1.5 py-0.5 rounded text-[10px] border border-hairline bg-surface text-ink-secondary hover:text-ink cursor-pointer whitespace-nowrap"
                         >
                           {tr('插入', 'Insert')}
+                        </button>
+                      )}
+                      {clipboardAutoPaste && (standaloneWindow || onInsertIntoActiveDoc) && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            activateItem(entry, true);
+                          }}
+                          title={tr('仅复制到剪贴板 (Shift+Enter)', 'Copy to clipboard only (Shift+Enter)')}
+                          className="opacity-0 group-hover:opacity-100 px-1.5 py-0.5 rounded text-[10px] border border-hairline bg-surface text-ink-secondary hover:text-ink cursor-pointer whitespace-nowrap"
+                        >
+                          {tr('仅复制', 'Copy')}
                         </button>
                       )}
                       <button
@@ -2538,9 +2598,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                       <span className="text-[10px] text-ink-muted ml-1 whitespace-nowrap">
                         {isCopied
                           ? tr('已复制', 'Copied')
-                          : entry.entry.kind === 'image'
-                            ? tr('复制图片', 'Copy Img')
-                            : tr('复制', 'Copy')}
+                          : clipboardAutoPaste && (standaloneWindow || onInsertIntoActiveDoc)
+                            ? tr('Enter 粘贴', 'Enter Paste')
+                            : entry.entry.kind === 'image'
+                              ? tr('复制图片', 'Copy Img')
+                              : tr('复制', 'Copy')}
                       </span>
                     </div>
                   </div>

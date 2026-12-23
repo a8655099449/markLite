@@ -16,8 +16,8 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Child;
 use std::process::{Command, Stdio};
 #[cfg(windows)]
-use std::sync::atomic::AtomicU32;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU32};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager};
@@ -32,9 +32,14 @@ const IMAGE_VIEWER_RESET_EVENT: &str = "marklite-image-viewer-reset";
 const WARM_IMAGE_VIEWER_LABEL: &str = "img-viewer-1";
 const WARM_QUICK_LAUNCHER_LABEL: &str = "quick-launcher";
 const WARM_WINDOW_IDLE_TTL_SECS: u64 = 180;
+const QUICK_LAUNCHER_IDLE_TTL_SECS: u64 = 1800;
 static WARM_IMAGE_HIDE_GEN: AtomicU64 = AtomicU64::new(0);
 static QUICK_LAUNCHER_HIDE_GEN: AtomicU64 = AtomicU64::new(0);
 static QUICK_LAUNCHER_LAST_SHOW_MS: AtomicU64 = AtomicU64::new(0);
+// 0 = apps, 1 = clipboard
+static QUICK_LAUNCHER_LAST_MODE: AtomicU8 = AtomicU8::new(0);
+#[cfg(windows)]
+static PREVIOUS_FOREGROUND_HWND: AtomicIsize = AtomicIsize::new(0);
 const QUICK_LAUNCHER_SHOW_EVENT: &str = "marklite-quick-launcher-show";
 const QUICK_APPEND_TODO_EVENT: &str = "marklite-quick-append-todo";
 const NATIVE_DRAG_DROP_EVENT: &str = "marklite-native-drag-drop";
@@ -54,8 +59,13 @@ fn schedule_idle_warm_window_reclaim(
     gen_counter: &'static AtomicU64,
 ) {
     let seq = gen_counter.fetch_add(1, Ordering::SeqCst) + 1;
+    let ttl_secs = if label == WARM_QUICK_LAUNCHER_LABEL {
+        QUICK_LAUNCHER_IDLE_TTL_SECS
+    } else {
+        WARM_WINDOW_IDLE_TTL_SECS
+    };
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(WARM_WINDOW_IDLE_TTL_SECS));
+        std::thread::sleep(std::time::Duration::from_secs(ttl_secs));
         if gen_counter.load(Ordering::SeqCst) != seq {
             return;
         }
@@ -630,6 +640,76 @@ fn allow_foreground_activation() {
 #[cfg(not(windows))]
 fn allow_foreground_activation() {}
 
+#[cfg(windows)]
+fn capture_previous_foreground_window() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> isize;
+    }
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd != 0 {
+        PREVIOUS_FOREGROUND_HWND.store(hwnd, Ordering::SeqCst);
+    }
+}
+
+#[cfg(not(windows))]
+fn capture_previous_foreground_window() {}
+
+#[cfg(windows)]
+fn restore_previous_window_and_paste(target_hwnd: isize) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn AllowSetForegroundWindow(dw_process_id: u32) -> i32;
+        fn IsWindow(hwnd: isize) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+        fn GetAsyncKeyState(v_key: i32) -> i16;
+        fn keybd_event(b_vk: u8, b_scan: u8, dw_flags: u32, dw_extra_info: usize);
+    }
+    const ASFW_ANY: u32 = 0xFFFF_FFFF;
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
+    const VK_CONTROL: u8 = 0x11;
+    const VK_V: u8 = 0x56;
+    const RELEASE_MODIFIERS: [u8; 8] = [
+        0x12, // VK_MENU (Alt)
+        0xA4, // VK_LMENU
+        0xA5, // VK_RMENU
+        0x10, // VK_SHIFT
+        0xA0, // VK_LSHIFT
+        0xA1, // VK_RSHIFT
+        0x5B, // VK_LWIN
+        0x5C, // VK_RWIN
+    ];
+
+    std::thread::spawn(move || {
+        // Wait briefly for the quick-launcher window to finish hiding
+        std::thread::sleep(std::time::Duration::from_millis(65));
+        unsafe {
+            if target_hwnd != 0 && IsWindow(target_hwnd) != 0 {
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+                let _ = SetForegroundWindow(target_hwnd);
+            }
+        }
+        // Let the previous foreground window regain keyboard focus
+        std::thread::sleep(std::time::Duration::from_millis(55));
+        unsafe {
+            // Release any lingering Alt/Shift/Win modifiers so Ctrl+V isn't altered
+            for vk in RELEASE_MODIFIERS {
+                if (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 {
+                    keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
+                }
+            }
+            keybd_event(VK_CONTROL, 0, 0, 0);
+            keybd_event(VK_V, 0, 0, 0);
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            keybd_event(VK_V, 0, KEYEVENTF_KEYUP, 0);
+            keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0);
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn restore_previous_window_and_paste(_target_hwnd: isize) {}
+
 fn focus_quick_launcher_webview(win: &tauri::WebviewWindow) {
     QUICK_LAUNCHER_LAST_SHOW_MS.store(current_epoch_ms(), Ordering::SeqCst);
     allow_foreground_activation();
@@ -640,10 +720,93 @@ fn focus_quick_launcher_webview(win: &tauri::WebviewWindow) {
     let _ = win.set_focus();
 }
 
-fn ensure_or_toggle_quick_launcher_window(app: &tauri::AppHandle, force_show: bool) {
+fn attach_quick_launcher_window_events(app: &tauri::AppHandle, win: &tauri::WebviewWindow) {
+    let app_handle = app.clone();
+    win.on_window_event(move |event| match event {
+        tauri::WindowEvent::CloseRequested { api, .. } => {
+            let life = app_handle.state::<AppLifecycleState>();
+            if !life.is_quitting.load(Ordering::Relaxed) {
+                api.prevent_close();
+                if let Some(w) = app_handle.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
+                    let _ = w.hide();
+                }
+                schedule_idle_warm_window_reclaim(
+                    app_handle.clone(),
+                    WARM_QUICK_LAUNCHER_LABEL,
+                    &QUICK_LAUNCHER_HIDE_GEN,
+                );
+            }
+        }
+        tauri::WindowEvent::Focused(false) => {
+            let elapsed = current_epoch_ms()
+                .saturating_sub(QUICK_LAUNCHER_LAST_SHOW_MS.load(Ordering::SeqCst));
+            if elapsed < 450 {
+                return;
+            }
+            if let Some(w) = app_handle.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
+                if w.is_visible().unwrap_or(false) {
+                    let _ = w.hide();
+                    schedule_idle_warm_window_reclaim(
+                        app_handle.clone(),
+                        WARM_QUICK_LAUNCHER_LABEL,
+                        &QUICK_LAUNCHER_HIDE_GEN,
+                    );
+                }
+            }
+        }
+        _ => {}
+    });
+}
+
+fn prewarm_quick_launcher_window(app: &tauri::AppHandle) {
+    if app.get_webview_window(WARM_QUICK_LAUNCHER_LABEL).is_some() {
+        return;
+    }
+    if let Ok(win) = tauri::WebviewWindowBuilder::new(
+        app,
+        WARM_QUICK_LAUNCHER_LABEL,
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .initialization_script(
+        "window.__MARKLITE_WINDOW_MODE__ = 'quick-launcher'; window.__MARKLITE_INITIAL_PANEL_MODE__ = 'apps';",
+    )
+    .title("MarkLite 超级面板")
+    .inner_size(700.0, 520.0)
+    .min_inner_size(520.0, 360.0)
+    .resizable(false)
+    .decorations(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .visible(false)
+    .focused(false)
+    .center()
+    .build()
+    {
+        attach_quick_launcher_window_events(app, &win);
+        schedule_idle_warm_window_reclaim(
+            app.clone(),
+            WARM_QUICK_LAUNCHER_LABEL,
+            &QUICK_LAUNCHER_HIDE_GEN,
+        );
+    }
+}
+
+fn ensure_or_toggle_quick_launcher_window(
+    app: &tauri::AppHandle,
+    force_show: bool,
+    target_mode: Option<&str>,
+) {
+    let requested_mode = match target_mode {
+        Some("clipboard") => "clipboard",
+        _ => "apps",
+    };
+    let requested_code: u8 = if requested_mode == "clipboard" { 1 } else { 0 };
+
     if let Some(win) = app.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
         let currently_visible = win.is_visible().unwrap_or(false);
-        if currently_visible && !force_show {
+        let last_mode = QUICK_LAUNCHER_LAST_MODE.load(Ordering::SeqCst);
+        if currently_visible && !force_show && (target_mode.is_none() || last_mode == requested_code)
+        {
             let _ = win.hide();
             schedule_idle_warm_window_reclaim(
                 app.clone(),
@@ -652,22 +815,32 @@ fn ensure_or_toggle_quick_launcher_window(app: &tauri::AppHandle, force_show: bo
             );
             return;
         }
+        if !currently_visible {
+            capture_previous_foreground_window();
+        }
+        QUICK_LAUNCHER_LAST_MODE.store(requested_code, Ordering::SeqCst);
         QUICK_LAUNCHER_HIDE_GEN.fetch_add(1, Ordering::SeqCst);
         let _ = win.center();
-        let _ = win.emit(QUICK_LAUNCHER_SHOW_EVENT, ());
+        let _ = win.emit(QUICK_LAUNCHER_SHOW_EVENT, requested_mode);
         focus_quick_launcher_webview(&win);
         return;
     }
 
+    capture_previous_foreground_window();
+    QUICK_LAUNCHER_LAST_MODE.store(requested_code, Ordering::SeqCst);
     QUICK_LAUNCHER_HIDE_GEN.fetch_add(1, Ordering::SeqCst);
     QUICK_LAUNCHER_LAST_SHOW_MS.store(current_epoch_ms(), Ordering::SeqCst);
     allow_foreground_activation();
+    let init_script = format!(
+        "window.__MARKLITE_WINDOW_MODE__ = 'quick-launcher'; window.__MARKLITE_INITIAL_PANEL_MODE__ = '{}';",
+        requested_mode
+    );
     if let Ok(win) = tauri::WebviewWindowBuilder::new(
         app,
         WARM_QUICK_LAUNCHER_LABEL,
         tauri::WebviewUrl::App("index.html".into()),
     )
-    .initialization_script("window.__MARKLITE_WINDOW_MODE__ = 'quick-launcher';")
+    .initialization_script(&init_script)
     .title("MarkLite 超级面板")
     .inner_size(700.0, 520.0)
     .min_inner_size(520.0, 360.0)
@@ -679,46 +852,14 @@ fn ensure_or_toggle_quick_launcher_window(app: &tauri::AppHandle, force_show: bo
     .center()
     .build()
     {
+        attach_quick_launcher_window_events(app, &win);
         focus_quick_launcher_webview(&win);
-        let app_handle = app.clone();
-        win.on_window_event(move |event| match event {
-            tauri::WindowEvent::CloseRequested { api, .. } => {
-                let life = app_handle.state::<AppLifecycleState>();
-                if !life.is_quitting.load(Ordering::Relaxed) {
-                    api.prevent_close();
-                    if let Some(w) = app_handle.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
-                        let _ = w.hide();
-                    }
-                    schedule_idle_warm_window_reclaim(
-                        app_handle.clone(),
-                        WARM_QUICK_LAUNCHER_LABEL,
-                        &QUICK_LAUNCHER_HIDE_GEN,
-                    );
-                }
-            }
-            tauri::WindowEvent::Focused(false) => {
-                let elapsed = current_epoch_ms()
-                    .saturating_sub(QUICK_LAUNCHER_LAST_SHOW_MS.load(Ordering::SeqCst));
-                if elapsed < 450 {
-                    return;
-                }
-                if let Some(w) = app_handle.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
-                    let _ = w.hide();
-                }
-                schedule_idle_warm_window_reclaim(
-                    app_handle.clone(),
-                    WARM_QUICK_LAUNCHER_LABEL,
-                    &QUICK_LAUNCHER_HIDE_GEN,
-                );
-            }
-            _ => {}
-        });
     }
 }
 
 #[tauri::command]
-fn toggle_quick_launcher(app: tauri::AppHandle) {
-    ensure_or_toggle_quick_launcher_window(&app, false);
+fn toggle_quick_launcher(app: tauri::AppHandle, mode: Option<String>) {
+    ensure_or_toggle_quick_launcher_window(&app, false, mode.as_deref());
 }
 
 #[tauri::command]
@@ -742,6 +883,8 @@ fn hide_quick_launcher(app: tauri::AppHandle) {
 
 const DEFAULT_QUICK_LAUNCHER_HOTKEY: &str = "Alt+Space";
 const HOTKEY_CONFIG_FILE: &str = "quick-launcher-hotkey.json";
+const DEFAULT_CLIPBOARD_HOTKEY: &str = "Alt+Shift+V";
+const CLIPBOARD_HOTKEY_CONFIG_FILE: &str = "clipboard-hotkey.json";
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -759,22 +902,41 @@ impl Default for PersistedHotkeyConfig {
     }
 }
 
-fn load_persisted_hotkey_config(data_dir: &Path) -> PersistedHotkeyConfig {
-    let path = data_dir.join(HOTKEY_CONFIG_FILE);
+fn default_clipboard_hotkey_config() -> PersistedHotkeyConfig {
+    PersistedHotkeyConfig {
+        enabled: true,
+        shortcut: DEFAULT_CLIPBOARD_HOTKEY.to_string(),
+    }
+}
+
+fn load_persisted_hotkey_config_file(
+    data_dir: &Path,
+    filename: &str,
+    default_shortcut: &str,
+) -> PersistedHotkeyConfig {
+    let fallback = PersistedHotkeyConfig {
+        enabled: true,
+        shortcut: default_shortcut.to_string(),
+    };
+    let path = data_dir.join(filename);
     let Ok(raw) = fs::read_to_string(&path) else {
-        return PersistedHotkeyConfig::default();
+        return fallback;
     };
     let Ok(mut cfg) = serde_json::from_str::<PersistedHotkeyConfig>(&raw) else {
-        return PersistedHotkeyConfig::default();
+        return fallback;
     };
     cfg.shortcut = cfg.shortcut.trim().to_string();
     if cfg.enabled && cfg.shortcut.is_empty() {
-        cfg.shortcut = DEFAULT_QUICK_LAUNCHER_HOTKEY.to_string();
+        cfg.shortcut = default_shortcut.to_string();
     }
     cfg
 }
 
-fn save_persisted_hotkey_config(data_dir: &Path, shortcut: &str) -> PersistedHotkeyConfig {
+fn save_persisted_hotkey_config_file(
+    data_dir: &Path,
+    filename: &str,
+    shortcut: &str,
+) -> PersistedHotkeyConfig {
     let trimmed = shortcut.trim();
     let cfg = if trimmed.is_empty() {
         PersistedHotkeyConfig {
@@ -788,8 +950,8 @@ fn save_persisted_hotkey_config(data_dir: &Path, shortcut: &str) -> PersistedHot
         }
     };
     let _ = fs::create_dir_all(data_dir);
-    let path = data_dir.join(HOTKEY_CONFIG_FILE);
-    let tmp = data_dir.join(format!("{HOTKEY_CONFIG_FILE}.tmp"));
+    let path = data_dir.join(filename);
+    let tmp = data_dir.join(format!("{filename}.tmp"));
     if let Ok(json) = serde_json::to_string_pretty(&cfg) {
         if fs::write(&tmp, &json).is_ok() {
             if fs::rename(&tmp, &path).is_err() {
@@ -803,16 +965,38 @@ fn save_persisted_hotkey_config(data_dir: &Path, shortcut: &str) -> PersistedHot
     cfg
 }
 
+fn load_persisted_hotkey_config(data_dir: &Path) -> PersistedHotkeyConfig {
+    load_persisted_hotkey_config_file(data_dir, HOTKEY_CONFIG_FILE, DEFAULT_QUICK_LAUNCHER_HOTKEY)
+}
+
+fn save_persisted_hotkey_config(data_dir: &Path, shortcut: &str) -> PersistedHotkeyConfig {
+    save_persisted_hotkey_config_file(data_dir, HOTKEY_CONFIG_FILE, shortcut)
+}
+
+fn load_persisted_clipboard_hotkey_config(data_dir: &Path) -> PersistedHotkeyConfig {
+    load_persisted_hotkey_config_file(
+        data_dir,
+        CLIPBOARD_HOTKEY_CONFIG_FILE,
+        DEFAULT_CLIPBOARD_HOTKEY,
+    )
+}
+
+fn save_persisted_clipboard_hotkey_config(data_dir: &Path, shortcut: &str) -> PersistedHotkeyConfig {
+    save_persisted_hotkey_config_file(data_dir, CLIPBOARD_HOTKEY_CONFIG_FILE, shortcut)
+}
+
 #[cfg(windows)]
 mod win_global_hotkey {
     use super::{
-        ensure_or_toggle_quick_launcher_window, load_persisted_hotkey_config,
-        save_persisted_hotkey_config, GlobalHotkeyStatus, PersistedHotkeyConfig,
+        default_clipboard_hotkey_config, ensure_or_toggle_quick_launcher_window,
+        load_persisted_clipboard_hotkey_config, load_persisted_hotkey_config,
+        save_persisted_clipboard_hotkey_config, save_persisted_hotkey_config, GlobalHotkeyStatus,
+        PersistedHotkeyConfig,
     };
     use std::collections::VecDeque;
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::{mpsc, Arc, Mutex};
     use std::thread;
 
@@ -829,6 +1013,8 @@ mod win_global_hotkey {
     const HWND_MESSAGE: isize = -3;
     const HOTKEY_ID: i32 = 0x4D4C;
     const RETRY_TIMER_ID: usize = 0x4D4D;
+    const CLIPBOARD_HOTKEY_ID: i32 = 0x4D4E;
+    const CLIPBOARD_RETRY_TIMER_ID: usize = 0x4D4F;
     const RETRY_INTERVAL_MS: u32 = 350;
     const MAX_RETRY_ATTEMPTS: u32 = 10;
     const ERROR_HOTKEY_ALREADY_REGISTERED: u32 = 1409;
@@ -898,8 +1084,15 @@ mod win_global_hotkey {
         fn GetLastError() -> u32;
     }
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum HotkeySlot {
+        Launcher,
+        Clipboard,
+    }
+
     enum HotkeyCommand {
         Set {
+            slot: HotkeySlot,
             shortcut: String,
             persist: bool,
             allow_retry: bool,
@@ -915,12 +1108,194 @@ mod win_global_hotkey {
         attempts: u32,
     }
 
+    struct SlotRuntime {
+        slot: HotkeySlot,
+        hotkey_id: i32,
+        retry_timer_id: usize,
+        is_registered: bool,
+        active_spec: Option<(u32, u32)>,
+        active_timer_id: usize,
+        pending_retry: Option<RetrySpec>,
+        status: Arc<Mutex<GlobalHotkeyStatus>>,
+        config: Arc<Mutex<PersistedHotkeyConfig>>,
+    }
+
+    impl SlotRuntime {
+        fn cancel_retry(&mut self, hwnd: isize) {
+            if self.active_timer_id != 0 {
+                unsafe {
+                    KillTimer(hwnd, self.active_timer_id);
+                }
+                self.active_timer_id = 0;
+            }
+            self.pending_retry = None;
+        }
+
+        fn unregister(&mut self, hwnd: isize) {
+            if self.is_registered {
+                unsafe {
+                    UnregisterHotKey(hwnd, self.hotkey_id);
+                }
+                self.is_registered = false;
+                self.active_spec = None;
+            }
+        }
+
+        fn handle_retry_timer(&mut self, hwnd: isize) {
+            if let Some(mut spec) = self.pending_retry.take() {
+                spec.attempts += 1;
+                let ok = unsafe {
+                    RegisterHotKey(hwnd, self.hotkey_id, spec.mods | MOD_NOREPEAT, spec.vk) != 0
+                };
+                if ok {
+                    unsafe {
+                        KillTimer(hwnd, self.active_timer_id);
+                    }
+                    self.active_timer_id = 0;
+                    self.is_registered = true;
+                    self.active_spec = Some((spec.mods, spec.vk));
+                    if let Ok(mut guard) = self.status.lock() {
+                        *guard = GlobalHotkeyStatus {
+                            shortcut: spec.canonical,
+                            registered: true,
+                            supported: true,
+                            error: None,
+                        };
+                    }
+                } else if spec.attempts < MAX_RETRY_ATTEMPTS {
+                    self.pending_retry = Some(spec);
+                } else {
+                    unsafe {
+                        KillTimer(hwnd, self.active_timer_id);
+                    }
+                    self.active_timer_id = 0;
+                }
+            } else if self.active_timer_id != 0 {
+                unsafe {
+                    KillTimer(hwnd, self.active_timer_id);
+                }
+                self.active_timer_id = 0;
+            }
+        }
+
+        fn apply_shortcut(
+            &mut self,
+            hwnd: isize,
+            data_dir: &Path,
+            shortcut: &str,
+            persist: bool,
+            allow_retry: bool,
+            other_active_spec: Option<(u32, u32)>,
+        ) -> GlobalHotkeyStatus {
+            if persist {
+                let saved = match self.slot {
+                    HotkeySlot::Launcher => save_persisted_hotkey_config(data_dir, shortcut),
+                    HotkeySlot::Clipboard => {
+                        save_persisted_clipboard_hotkey_config(data_dir, shortcut)
+                    }
+                };
+                if let Ok(mut cfg_guard) = self.config.lock() {
+                    *cfg_guard = saved;
+                }
+            }
+
+            self.cancel_retry(hwnd);
+
+            let trimmed = shortcut.trim();
+            let next_status = if trimmed.is_empty() {
+                self.unregister(hwnd);
+                GlobalHotkeyStatus {
+                    shortcut: String::new(),
+                    registered: false,
+                    supported: true,
+                    error: None,
+                }
+            } else {
+                match parse_hotkey_spec(trimmed) {
+                    Ok((mods, vk, canonical)) => {
+                        if other_active_spec == Some((mods, vk)) {
+                            self.unregister(hwnd);
+                            GlobalHotkeyStatus {
+                                shortcut: canonical.clone(),
+                                registered: false,
+                                supported: true,
+                                error: Some(format!(
+                                    "热键「{canonical}」与另一项全局热键冲突，请换一个组合键"
+                                )),
+                            }
+                        } else if self.is_registered && self.active_spec == Some((mods, vk)) {
+                            GlobalHotkeyStatus {
+                                shortcut: canonical,
+                                registered: true,
+                                supported: true,
+                                error: None,
+                            }
+                        } else {
+                            self.unregister(hwnd);
+                            let ok = unsafe {
+                                RegisterHotKey(hwnd, self.hotkey_id, mods | MOD_NOREPEAT, vk) != 0
+                            };
+                            if ok {
+                                self.is_registered = true;
+                                self.active_spec = Some((mods, vk));
+                                GlobalHotkeyStatus {
+                                    shortcut: canonical,
+                                    registered: true,
+                                    supported: true,
+                                    error: None,
+                                }
+                            } else {
+                                let err_code = unsafe { GetLastError() };
+                                if allow_retry && err_code == ERROR_HOTKEY_ALREADY_REGISTERED {
+                                    self.pending_retry = Some(RetrySpec {
+                                        mods,
+                                        vk,
+                                        canonical: canonical.clone(),
+                                        attempts: 0,
+                                    });
+                                    let timer_req = if hwnd != 0 { self.retry_timer_id } else { 0 };
+                                    self.active_timer_id = unsafe {
+                                        SetTimer(hwnd, timer_req, RETRY_INTERVAL_MS, 0)
+                                    };
+                                }
+                                GlobalHotkeyStatus {
+                                    shortcut: canonical.clone(),
+                                    registered: false,
+                                    supported: true,
+                                    error: Some(format!(
+                                        "热键「{canonical}」已被系统或其他软件占用，请换一个组合键"
+                                    )),
+                                }
+                            }
+                        }
+                    }
+                    Err(err_msg) => {
+                        self.unregister(hwnd);
+                        GlobalHotkeyStatus {
+                            shortcut: trimmed.to_string(),
+                            registered: false,
+                            supported: true,
+                            error: Some(err_msg),
+                        }
+                    }
+                }
+            };
+
+            if let Ok(mut guard) = self.status.lock() {
+                *guard = next_status.clone();
+            }
+            next_status
+        }
+    }
+
     pub struct GlobalHotkeyState {
         thread_id: u32,
         hwnd: isize,
         pending: Arc<Mutex<VecDeque<HotkeyCommand>>>,
         status: Arc<Mutex<GlobalHotkeyStatus>>,
         config: Arc<Mutex<PersistedHotkeyConfig>>,
+        clipboard_status: Arc<Mutex<GlobalHotkeyStatus>>,
+        clipboard_config: Arc<Mutex<PersistedHotkeyConfig>>,
     }
 
     fn to_wide_null(s: &str) -> Vec<u16> {
@@ -1029,7 +1404,7 @@ mod win_global_hotkey {
         }
         let (final_vk, final_key) = match (vk, key_label) {
             (Some(v), Some(k)) => (v, k),
-            _ => return Err("请按下一个主键（例如 Space、Q、K、F1~F12）".to_string()),
+            _ => return Err("请按下一个主键（例如 Space、V、Q、K、F1~F12）".to_string()),
         };
 
         let mut canonical = mod_labels.join("+");
@@ -1041,6 +1416,7 @@ mod win_global_hotkey {
     impl GlobalHotkeyState {
         pub fn new(app: tauri::AppHandle, data_dir: PathBuf) -> Self {
             let initial_cfg = load_persisted_hotkey_config(&data_dir);
+            let initial_clip_cfg = load_persisted_clipboard_hotkey_config(&data_dir);
             let pending: Arc<Mutex<VecDeque<HotkeyCommand>>> =
                 Arc::new(Mutex::new(VecDeque::new()));
             let status = Arc::new(Mutex::new(GlobalHotkeyStatus {
@@ -1055,10 +1431,24 @@ mod win_global_hotkey {
             }));
             let config = Arc::new(Mutex::new(initial_cfg.clone()));
 
+            let clipboard_status = Arc::new(Mutex::new(GlobalHotkeyStatus {
+                shortcut: if initial_clip_cfg.enabled {
+                    initial_clip_cfg.shortcut.clone()
+                } else {
+                    String::new()
+                },
+                registered: false,
+                supported: true,
+                error: None,
+            }));
+            let clipboard_config = Arc::new(Mutex::new(initial_clip_cfg.clone()));
+
             let (ready_tx, ready_rx) = mpsc::channel::<(u32, isize)>();
             let pending_bg = Arc::clone(&pending);
             let status_bg = Arc::clone(&status);
             let config_bg = Arc::clone(&config);
+            let clip_status_bg = Arc::clone(&clipboard_status);
+            let clip_config_bg = Arc::clone(&clipboard_config);
             let data_dir_bg = data_dir;
 
             thread::spawn(move || {
@@ -1066,7 +1456,6 @@ mod win_global_hotkey {
                 let class_name = to_wide_null("STATIC");
                 let win_title = to_wide_null("MarkLiteHotkey");
                 let hwnd = unsafe {
-                    // Force message queue creation before creating message-only window
                     PeekMessageW(&mut msg, 0, 0, 0, PM_NOREMOVE);
                     let created_hwnd = CreateWindowExW(
                         0,
@@ -1087,10 +1476,28 @@ mod win_global_hotkey {
                     created_hwnd
                 };
 
-                let mut is_registered = false;
-                let mut active_spec: Option<(u32, u32)> = None;
-                let mut active_timer_id: usize = 0;
-                let mut pending_retry: Option<RetrySpec> = None;
+                let mut launcher_rt = SlotRuntime {
+                    slot: HotkeySlot::Launcher,
+                    hotkey_id: HOTKEY_ID,
+                    retry_timer_id: RETRY_TIMER_ID,
+                    is_registered: false,
+                    active_spec: None,
+                    active_timer_id: 0,
+                    pending_retry: None,
+                    status: status_bg,
+                    config: config_bg,
+                };
+                let mut clipboard_rt = SlotRuntime {
+                    slot: HotkeySlot::Clipboard,
+                    hotkey_id: CLIPBOARD_HOTKEY_ID,
+                    retry_timer_id: CLIPBOARD_RETRY_TIMER_ID,
+                    is_registered: false,
+                    active_spec: None,
+                    active_timer_id: 0,
+                    pending_retry: None,
+                    status: clip_status_bg,
+                    config: clip_config_bg,
+                };
 
                 loop {
                     let ret = unsafe { GetMessageW(&mut msg, 0, 0, 0) };
@@ -1100,51 +1507,29 @@ mod win_global_hotkey {
                     if msg.message == WM_HOTKEY && msg.wparam == (HOTKEY_ID as usize) {
                         let app_for_ui = app.clone();
                         let _ = app.run_on_main_thread(move || {
-                            ensure_or_toggle_quick_launcher_window(&app_for_ui, false);
+                            ensure_or_toggle_quick_launcher_window(&app_for_ui, false, Some("apps"));
+                        });
+                    } else if msg.message == WM_HOTKEY
+                        && msg.wparam == (CLIPBOARD_HOTKEY_ID as usize)
+                    {
+                        let app_for_ui = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            ensure_or_toggle_quick_launcher_window(
+                                &app_for_ui,
+                                false,
+                                Some("clipboard"),
+                            );
                         });
                     } else if msg.message == WM_TIMER
-                        && active_timer_id != 0
-                        && msg.wparam == active_timer_id
+                        && launcher_rt.active_timer_id != 0
+                        && msg.wparam == launcher_rt.active_timer_id
                     {
-                        if let Some(mut spec) = pending_retry.take() {
-                            spec.attempts += 1;
-                            let ok = unsafe {
-                                RegisterHotKey(
-                                    hwnd,
-                                    HOTKEY_ID,
-                                    spec.mods | MOD_NOREPEAT,
-                                    spec.vk,
-                                ) != 0
-                            };
-                            if ok {
-                                unsafe {
-                                    KillTimer(hwnd, active_timer_id);
-                                }
-                                active_timer_id = 0;
-                                is_registered = true;
-                                active_spec = Some((spec.mods, spec.vk));
-                                if let Ok(mut guard) = status_bg.lock() {
-                                    *guard = GlobalHotkeyStatus {
-                                        shortcut: spec.canonical,
-                                        registered: true,
-                                        supported: true,
-                                        error: None,
-                                    };
-                                }
-                            } else if spec.attempts < MAX_RETRY_ATTEMPTS {
-                                pending_retry = Some(spec);
-                            } else {
-                                unsafe {
-                                    KillTimer(hwnd, active_timer_id);
-                                }
-                                active_timer_id = 0;
-                            }
-                        } else {
-                            unsafe {
-                                KillTimer(hwnd, active_timer_id);
-                            }
-                            active_timer_id = 0;
-                        }
+                        launcher_rt.handle_retry_timer(hwnd);
+                    } else if msg.message == WM_TIMER
+                        && clipboard_rt.active_timer_id != 0
+                        && msg.wparam == clipboard_rt.active_timer_id
+                    {
+                        clipboard_rt.handle_retry_timer(hwnd);
                     } else if msg.message == WM_APP_UPDATE_HOTKEY
                         || msg.message == WM_APP_SHUTDOWN
                     {
@@ -1159,157 +1544,53 @@ mod win_global_hotkey {
                             };
                             match cmd {
                                 HotkeyCommand::Shutdown(done_tx) => {
-                                    if active_timer_id != 0 {
-                                        unsafe {
-                                            KillTimer(hwnd, active_timer_id);
-                                        }
-                                        active_timer_id = 0;
-                                    }
-                                    pending_retry = None;
-                                    if is_registered {
-                                        unsafe {
-                                            UnregisterHotKey(hwnd, HOTKEY_ID);
-                                        }
-                                        is_registered = false;
-                                        active_spec = None;
-                                    }
+                                    launcher_rt.cancel_retry(hwnd);
+                                    launcher_rt.unregister(hwnd);
+                                    clipboard_rt.cancel_retry(hwnd);
+                                    clipboard_rt.unregister(hwnd);
                                     let _ = done_tx.send(());
                                     should_exit = true;
                                     break;
                                 }
                                 HotkeyCommand::Set {
+                                    slot,
                                     shortcut,
                                     persist,
                                     allow_retry,
                                     reply,
                                 } => {
-                                    if persist {
-                                        let saved = save_persisted_hotkey_config(
-                                            &data_dir_bg,
-                                            &shortcut,
-                                        );
-                                        if let Ok(mut cfg_guard) = config_bg.lock() {
-                                            *cfg_guard = saved;
+                                    let next_status = match slot {
+                                        HotkeySlot::Launcher => {
+                                            let other_spec = if clipboard_rt.is_registered {
+                                                clipboard_rt.active_spec
+                                            } else {
+                                                None
+                                            };
+                                            launcher_rt.apply_shortcut(
+                                                hwnd,
+                                                &data_dir_bg,
+                                                &shortcut,
+                                                persist,
+                                                allow_retry,
+                                                other_spec,
+                                            )
                                         }
-                                    }
-
-                                    if active_timer_id != 0 {
-                                        unsafe {
-                                            KillTimer(hwnd, active_timer_id);
-                                        }
-                                        active_timer_id = 0;
-                                    }
-                                    pending_retry = None;
-
-                                    let trimmed = shortcut.trim();
-                                    let next_status = if trimmed.is_empty() {
-                                        if is_registered {
-                                            unsafe {
-                                                UnregisterHotKey(hwnd, HOTKEY_ID);
-                                            }
-                                            is_registered = false;
-                                            active_spec = None;
-                                        }
-                                        GlobalHotkeyStatus {
-                                            shortcut: String::new(),
-                                            registered: false,
-                                            supported: true,
-                                            error: None,
-                                        }
-                                    } else {
-                                        match parse_hotkey_spec(trimmed) {
-                                            Ok((mods, vk, canonical)) => {
-                                                if is_registered && active_spec == Some((mods, vk))
-                                                {
-                                                    GlobalHotkeyStatus {
-                                                        shortcut: canonical,
-                                                        registered: true,
-                                                        supported: true,
-                                                        error: None,
-                                                    }
-                                                } else {
-                                                    if is_registered {
-                                                        unsafe {
-                                                            UnregisterHotKey(hwnd, HOTKEY_ID);
-                                                        }
-                                                        is_registered = false;
-                                                        active_spec = None;
-                                                    }
-                                                    let ok = unsafe {
-                                                        RegisterHotKey(
-                                                            hwnd,
-                                                            HOTKEY_ID,
-                                                            mods | MOD_NOREPEAT,
-                                                            vk,
-                                                        ) != 0
-                                                    };
-                                                    if ok {
-                                                        is_registered = true;
-                                                        active_spec = Some((mods, vk));
-                                                        GlobalHotkeyStatus {
-                                                            shortcut: canonical,
-                                                            registered: true,
-                                                            supported: true,
-                                                            error: None,
-                                                        }
-                                                    } else {
-                                                        let err_code = unsafe { GetLastError() };
-                                                        if allow_retry
-                                                            && err_code
-                                                                == ERROR_HOTKEY_ALREADY_REGISTERED
-                                                        {
-                                                            pending_retry = Some(RetrySpec {
-                                                                mods,
-                                                                vk,
-                                                                canonical: canonical.clone(),
-                                                                attempts: 0,
-                                                            });
-                                                            let timer_req = if hwnd != 0 {
-                                                                RETRY_TIMER_ID
-                                                            } else {
-                                                                0
-                                                            };
-                                                            active_timer_id = unsafe {
-                                                                SetTimer(
-                                                                    hwnd,
-                                                                    timer_req,
-                                                                    RETRY_INTERVAL_MS,
-                                                                    0,
-                                                                )
-                                                            };
-                                                        }
-                                                        GlobalHotkeyStatus {
-                                                            shortcut: canonical.clone(),
-                                                            registered: false,
-                                                            supported: true,
-                                                            error: Some(format!(
-                                                                "热键「{canonical}」已被系统或其他软件占用，请换一个组合键"
-                                                            )),
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            Err(err_msg) => {
-                                                if is_registered {
-                                                    unsafe {
-                                                        UnregisterHotKey(hwnd, HOTKEY_ID);
-                                                    }
-                                                    is_registered = false;
-                                                    active_spec = None;
-                                                }
-                                                GlobalHotkeyStatus {
-                                                    shortcut: trimmed.to_string(),
-                                                    registered: false,
-                                                    supported: true,
-                                                    error: Some(err_msg),
-                                                }
-                                            }
+                                        HotkeySlot::Clipboard => {
+                                            let other_spec = if launcher_rt.is_registered {
+                                                launcher_rt.active_spec
+                                            } else {
+                                                None
+                                            };
+                                            clipboard_rt.apply_shortcut(
+                                                hwnd,
+                                                &data_dir_bg,
+                                                &shortcut,
+                                                persist,
+                                                allow_retry,
+                                                other_spec,
+                                            )
                                         }
                                     };
-
-                                    if let Ok(mut guard) = status_bg.lock() {
-                                        *guard = next_status.clone();
-                                    }
                                     if let Some(tx) = reply {
                                         let _ = tx.send(next_status);
                                     }
@@ -1327,16 +1608,10 @@ mod win_global_hotkey {
                     }
                 }
 
-                if active_timer_id != 0 {
-                    unsafe {
-                        KillTimer(hwnd, active_timer_id);
-                    }
-                }
-                if is_registered {
-                    unsafe {
-                        UnregisterHotKey(hwnd, HOTKEY_ID);
-                    }
-                }
+                launcher_rt.cancel_retry(hwnd);
+                launcher_rt.unregister(hwnd);
+                clipboard_rt.cancel_retry(hwnd);
+                clipboard_rt.unregister(hwnd);
                 if hwnd != 0 {
                     unsafe {
                         DestroyWindow(hwnd);
@@ -1351,19 +1626,39 @@ mod win_global_hotkey {
                 pending,
                 status,
                 config,
+                clipboard_status,
+                clipboard_config,
             };
 
-            if initial_cfg.enabled && !initial_cfg.shortcut.trim().is_empty() && state.thread_id != 0
-            {
-                if let Ok(mut guard) = state.pending.lock() {
-                    guard.push_back(HotkeyCommand::Set {
-                        shortcut: initial_cfg.shortcut,
-                        persist: false,
-                        allow_retry: true,
-                        reply: None,
-                    });
+            let mut queued_any = false;
+            if state.thread_id != 0 {
+                if initial_cfg.enabled && !initial_cfg.shortcut.trim().is_empty() {
+                    if let Ok(mut guard) = state.pending.lock() {
+                        guard.push_back(HotkeyCommand::Set {
+                            slot: HotkeySlot::Launcher,
+                            shortcut: initial_cfg.shortcut,
+                            persist: false,
+                            allow_retry: true,
+                            reply: None,
+                        });
+                        queued_any = true;
+                    }
                 }
-                state.wake_thread(WM_APP_UPDATE_HOTKEY);
+                if initial_clip_cfg.enabled && !initial_clip_cfg.shortcut.trim().is_empty() {
+                    if let Ok(mut guard) = state.pending.lock() {
+                        guard.push_back(HotkeyCommand::Set {
+                            slot: HotkeySlot::Clipboard,
+                            shortcut: initial_clip_cfg.shortcut,
+                            persist: false,
+                            allow_retry: true,
+                            reply: None,
+                        });
+                        queued_any = true;
+                    }
+                }
+                if queued_any {
+                    state.wake_thread(WM_APP_UPDATE_HOTKEY);
+                }
             }
 
             state
@@ -1380,7 +1675,12 @@ mod win_global_hotkey {
             }
         }
 
-        pub fn set_shortcut(&self, shortcut: String, persist: bool) -> GlobalHotkeyStatus {
+        fn set_slot_shortcut(
+            &self,
+            slot: HotkeySlot,
+            shortcut: String,
+            persist: bool,
+        ) -> GlobalHotkeyStatus {
             if self.thread_id == 0 {
                 return GlobalHotkeyStatus {
                     shortcut,
@@ -1392,6 +1692,7 @@ mod win_global_hotkey {
             let (tx, rx) = mpsc::channel();
             if let Ok(mut guard) = self.pending.lock() {
                 guard.push_back(HotkeyCommand::Set {
+                    slot,
                     shortcut: shortcut.clone(),
                     persist,
                     allow_retry: true,
@@ -1400,7 +1701,14 @@ mod win_global_hotkey {
             }
             self.wake_thread(WM_APP_UPDATE_HOTKEY);
             rx.recv_timeout(std::time::Duration::from_secs(2))
-                .unwrap_or_else(|_| self.get_status())
+                .unwrap_or_else(|_| match slot {
+                    HotkeySlot::Launcher => self.get_status(),
+                    HotkeySlot::Clipboard => self.get_clipboard_status(),
+                })
+        }
+
+        pub fn set_shortcut(&self, shortcut: String, persist: bool) -> GlobalHotkeyStatus {
+            self.set_slot_shortcut(HotkeySlot::Launcher, shortcut, persist)
         }
 
         pub fn get_status(&self) -> GlobalHotkeyStatus {
@@ -1422,6 +1730,33 @@ mod win_global_hotkey {
                 .unwrap_or_default()
         }
 
+        pub fn set_clipboard_shortcut(
+            &self,
+            shortcut: String,
+            persist: bool,
+        ) -> GlobalHotkeyStatus {
+            self.set_slot_shortcut(HotkeySlot::Clipboard, shortcut, persist)
+        }
+
+        pub fn get_clipboard_status(&self) -> GlobalHotkeyStatus {
+            self.clipboard_status
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or(GlobalHotkeyStatus {
+                    shortcut: String::new(),
+                    registered: false,
+                    supported: true,
+                    error: None,
+                })
+        }
+
+        pub fn get_clipboard_config(&self) -> PersistedHotkeyConfig {
+            self.clipboard_config
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_else(default_clipboard_hotkey_config)
+        }
+
         pub fn shutdown(&self) {
             if self.thread_id == 0 {
                 return;
@@ -1439,8 +1774,9 @@ mod win_global_hotkey {
 #[cfg(not(windows))]
 mod win_global_hotkey {
     use super::{
-        load_persisted_hotkey_config, save_persisted_hotkey_config, GlobalHotkeyStatus,
-        PersistedHotkeyConfig,
+        default_clipboard_hotkey_config, load_persisted_clipboard_hotkey_config,
+        load_persisted_hotkey_config, save_persisted_clipboard_hotkey_config,
+        save_persisted_hotkey_config, GlobalHotkeyStatus, PersistedHotkeyConfig,
     };
     use std::path::PathBuf;
     use std::sync::Mutex;
@@ -1449,11 +1785,14 @@ mod win_global_hotkey {
         data_dir: PathBuf,
         status: Mutex<GlobalHotkeyStatus>,
         config: Mutex<PersistedHotkeyConfig>,
+        clipboard_status: Mutex<GlobalHotkeyStatus>,
+        clipboard_config: Mutex<PersistedHotkeyConfig>,
     }
 
     impl GlobalHotkeyState {
         pub fn new(_app: tauri::AppHandle, data_dir: PathBuf) -> Self {
             let initial_cfg = load_persisted_hotkey_config(&data_dir);
+            let initial_clip_cfg = load_persisted_clipboard_hotkey_config(&data_dir);
             Self {
                 data_dir,
                 status: Mutex::new(GlobalHotkeyStatus {
@@ -1467,6 +1806,17 @@ mod win_global_hotkey {
                     error: None,
                 }),
                 config: Mutex::new(initial_cfg),
+                clipboard_status: Mutex::new(GlobalHotkeyStatus {
+                    shortcut: if initial_clip_cfg.enabled {
+                        initial_clip_cfg.shortcut.clone()
+                    } else {
+                        String::new()
+                    },
+                    registered: false,
+                    supported: false,
+                    error: None,
+                }),
+                clipboard_config: Mutex::new(initial_clip_cfg),
             }
         }
 
@@ -1508,6 +1858,48 @@ mod win_global_hotkey {
                 .unwrap_or_default()
         }
 
+        pub fn set_clipboard_shortcut(
+            &self,
+            shortcut: String,
+            persist: bool,
+        ) -> GlobalHotkeyStatus {
+            if persist {
+                let saved = save_persisted_clipboard_hotkey_config(&self.data_dir, &shortcut);
+                if let Ok(mut g) = self.clipboard_config.lock() {
+                    *g = saved;
+                }
+            }
+            let next = GlobalHotkeyStatus {
+                shortcut,
+                registered: false,
+                supported: false,
+                error: Some("当前系统暂未启用系统级全局热键，可使用托盘菜单或窗口内快捷键".to_string()),
+            };
+            if let Ok(mut g) = self.clipboard_status.lock() {
+                *g = next.clone();
+            }
+            next
+        }
+
+        pub fn get_clipboard_status(&self) -> GlobalHotkeyStatus {
+            self.clipboard_status
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or(GlobalHotkeyStatus {
+                    shortcut: String::new(),
+                    registered: false,
+                    supported: false,
+                    error: None,
+                })
+        }
+
+        pub fn get_clipboard_config(&self) -> PersistedHotkeyConfig {
+            self.clipboard_config
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_else(default_clipboard_hotkey_config)
+        }
+
         pub fn shutdown(&self) {}
     }
 }
@@ -1535,6 +1927,29 @@ fn get_quick_launcher_hotkey_config(
     state: tauri::State<'_, GlobalHotkeyState>,
 ) -> PersistedHotkeyConfig {
     state.get_config()
+}
+
+#[tauri::command]
+fn set_clipboard_hotkey(
+    shortcut: String,
+    persist: Option<bool>,
+    state: tauri::State<'_, GlobalHotkeyState>,
+) -> GlobalHotkeyStatus {
+    state.set_clipboard_shortcut(shortcut, persist.unwrap_or(true))
+}
+
+#[tauri::command]
+fn get_clipboard_hotkey_status(
+    state: tauri::State<'_, GlobalHotkeyState>,
+) -> GlobalHotkeyStatus {
+    state.get_clipboard_status()
+}
+
+#[tauri::command]
+fn get_clipboard_hotkey_config(
+    state: tauri::State<'_, GlobalHotkeyState>,
+) -> PersistedHotkeyConfig {
+    state.get_clipboard_config()
 }
 
 #[tauri::command]
@@ -3142,10 +3557,9 @@ async fn read_native_clipboard_image_data_url(
     .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
-async fn write_native_clipboard_item(
-    id: String,
-    state: tauri::State<'_, Arc<SystemClipboardState>>,
+async fn write_clipboard_entry_to_os(
+    id: &str,
+    state: &Arc<SystemClipboardState>,
 ) -> Result<bool, String> {
     let target = state
         .entries
@@ -3158,7 +3572,7 @@ async fn write_native_clipboard_item(
 
     #[cfg(windows)]
     {
-        let state_arc = Arc::clone(&state);
+        let state_arc = Arc::clone(state);
         tauri::async_runtime::spawn_blocking(move || {
             state_arc.is_writing_self.store(true, Ordering::Release);
             let write_res: Result<u32, String> = (|| {
@@ -3196,6 +3610,44 @@ async fn write_native_clipboard_item(
         let _ = target;
         Ok(false)
     }
+}
+
+#[tauri::command]
+async fn write_native_clipboard_item(
+    id: String,
+    state: tauri::State<'_, Arc<SystemClipboardState>>,
+) -> Result<bool, String> {
+    write_clipboard_entry_to_os(&id, &state).await
+}
+
+#[tauri::command]
+async fn paste_native_clipboard_item(
+    id: String,
+    auto_paste: Option<bool>,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<SystemClipboardState>>,
+) -> Result<bool, String> {
+    let wrote = write_clipboard_entry_to_os(&id, &state).await?;
+    if let Some(ql) = app.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
+        let _ = ql.hide();
+        schedule_idle_warm_window_reclaim(
+            app.clone(),
+            WARM_QUICK_LAUNCHER_LABEL,
+            &QUICK_LAUNCHER_HIDE_GEN,
+        );
+    }
+    if wrote && auto_paste.unwrap_or(true) {
+        #[cfg(windows)]
+        {
+            let prev_hwnd = PREVIOUS_FOREGROUND_HWND.load(Ordering::SeqCst);
+            restore_previous_window_and_paste(prev_hwnd);
+        }
+        #[cfg(not(windows))]
+        {
+            restore_previous_window_and_paste(0);
+        }
+    }
+    Ok(wrote)
 }
 
 #[tauri::command]
@@ -9490,20 +9942,41 @@ fn main() {
             {
                 use tauri::menu::{Menu, MenuItem};
                 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-                if let (Ok(quick_item), Ok(show_item), Ok(settings_item), Ok(quit_item)) = (
+                if let (
+                    Ok(quick_item),
+                    Ok(clip_item),
+                    Ok(show_item),
+                    Ok(settings_item),
+                    Ok(quit_item),
+                ) = (
                     MenuItem::with_id(app, "quick_launcher", "打开超级面板", true, None::<&str>),
+                    MenuItem::with_id(app, "clipboard_history", "剪贴板历史", true, None::<&str>),
                     MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>),
                     MenuItem::with_id(app, "settings", "设置", true, None::<&str>),
                     MenuItem::with_id(app, "quit", "退出 MarkLite", true, None::<&str>),
                 ) {
-                    if let Ok(menu) = Menu::with_items(app, &[&quick_item, &show_item, &settings_item, &quit_item]) {
+                    if let Ok(menu) = Menu::with_items(
+                        app,
+                        &[&quick_item, &clip_item, &show_item, &settings_item, &quit_item],
+                    ) {
                         let mut builder = TrayIconBuilder::with_id("marklite-tray")
                             .tooltip("MarkLite")
                             .menu(&menu)
                             .show_menu_on_left_click(false)
                             .on_menu_event(|app_handle, event| match event.id().as_ref() {
                                 "quick_launcher" => {
-                                    ensure_or_toggle_quick_launcher_window(app_handle, true);
+                                    ensure_or_toggle_quick_launcher_window(
+                                        app_handle,
+                                        true,
+                                        Some("apps"),
+                                    );
+                                }
+                                "clipboard_history" => {
+                                    ensure_or_toggle_quick_launcher_window(
+                                        app_handle,
+                                        true,
+                                        Some("clipboard"),
+                                    );
                                 }
                                 "show" => {
                                     let _ = ensure_main_window(app_handle);
@@ -9574,6 +10047,22 @@ fn main() {
                 for img_path in &image_paths {
                     open_standalone_image_window(app.handle(), img_path);
                 }
+            }
+
+            // Pre-warm hidden Super Panel window right after main startup so the very first Alt+Space / Alt+Shift+V summon is instantaneous
+            if image_paths.is_empty() || !other_files.is_empty() {
+                let prewarm_handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(900));
+                    let life = prewarm_handle.state::<AppLifecycleState>();
+                    if life.is_quitting.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let h = prewarm_handle.clone();
+                    let _ = prewarm_handle.run_on_main_thread(move || {
+                        prewarm_quick_launcher_window(&h);
+                    });
+                });
             }
 
             #[cfg(target_os = "macos")]
@@ -9653,6 +10142,9 @@ fn main() {
             set_quick_launcher_hotkey,
             get_quick_launcher_hotkey_status,
             get_quick_launcher_hotkey_config,
+            set_clipboard_hotkey,
+            get_clipboard_hotkey_status,
+            get_clipboard_hotkey_config,
             quick_launcher_open_file,
             quick_launcher_append_todo,
             list_installed_apps,
@@ -9666,6 +10158,7 @@ fn main() {
             list_native_clipboard_history,
             record_native_clipboard_text,
             write_native_clipboard_item,
+            paste_native_clipboard_item,
             toggle_pin_native_clipboard_item,
             delete_native_clipboard_item,
             clear_unpinned_native_clipboard_items,

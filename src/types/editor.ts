@@ -106,6 +106,9 @@ export interface EditorSettings {
   closeToTray?: boolean;
   quickLauncherHotkey?: string;
   quickLauncherHotkeyEnabled?: boolean;
+  clipboardHotkey?: string;
+  clipboardHotkeyEnabled?: boolean;
+  clipboardAutoPaste?: boolean;
   customImageDir: string;
   imagePathStyle?: ImagePathStyle;
   imageHostEnabled?: boolean;

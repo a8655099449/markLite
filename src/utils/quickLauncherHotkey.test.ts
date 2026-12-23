@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  FALLBACK_CLIPBOARD_HOTKEY,
   FALLBACK_QUICK_LAUNCHER_HOTKEY,
   FILE_TYPE_ICON_SHOWCASE,
   computeHotkeyRetryDelayMs,
+  hotkeysConflict,
   normalizeQuickLauncherHotkeyConfig,
   reconcileHotkeySettingsWithNativeConfig,
   shouldRetryHotkeyRegistration,
@@ -120,3 +122,14 @@ test('FILE_TYPE_ICON_SHOWCASE lists all 14 unique OS document icon types', () =>
     assert.ok(item.labelEn.length > 0);
   }
 });
+
+test('FALLBACK_CLIPBOARD_HOTKEY and hotkeysConflict detect equivalent shortcut collisions case-insensitively', () => {
+  assert.equal(FALLBACK_CLIPBOARD_HOTKEY, 'Alt+Shift+V');
+  assert.equal(hotkeysConflict('Alt+Space', 'alt + space'), true);
+  assert.equal(hotkeysConflict('Alt+Shift+V', 'Shift+Alt+v'), true);
+  assert.equal(hotkeysConflict('Ctrl+Alt+V', 'Control+Alt+V'), true);
+  assert.equal(hotkeysConflict('Alt+Space', 'Alt+Shift+V'), false);
+  assert.equal(hotkeysConflict('', 'Alt+Space'), false);
+  assert.equal(hotkeysConflict(undefined, 'Alt+Space'), false);
+});
+

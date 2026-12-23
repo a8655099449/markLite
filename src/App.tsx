@@ -169,6 +169,7 @@ import {
   saveBrowserWorkspaceFolders,
 } from './utils/imageStore';
 import {
+  DEFAULT_CLIPBOARD_HOTKEY,
   DEFAULT_QUICK_LAUNCHER_HOTKEY,
   bindBrowserDocWorkspaceRoot,
   bindBrowserFileHandle,
@@ -203,7 +204,9 @@ import {
   pickCustomImageDirectory,
   pickDefaultDocDirectory,
   pickDiskSearchDirectoryNative,
+  getClipboardHotkeyConfigNative,
   getQuickLauncherHotkeyConfigNative,
+  setClipboardHotkeyNative,
   setCloseToTrayNative,
   setQuickLauncherHotkeyNative,
   pickWorkspaceMarkdownFolder,
@@ -449,6 +452,9 @@ function getDefaultSettings(): EditorSettings {
     closeToTray: true,
     quickLauncherHotkey: DEFAULT_QUICK_LAUNCHER_HOTKEY,
     quickLauncherHotkeyEnabled: true,
+    clipboardHotkey: DEFAULT_CLIPBOARD_HOTKEY,
+    clipboardHotkeyEnabled: true,
+    clipboardAutoPaste: true,
     customImageDir: '',
     imagePathStyle: 'absolute',
     imageHostEnabled: false,
@@ -555,6 +561,19 @@ function loadInitialSettings(): EditorSettings {
           typeof parsed.quickLauncherHotkeyEnabled === 'boolean'
             ? parsed.quickLauncherHotkeyEnabled
             : defaults.quickLauncherHotkeyEnabled,
+        clipboardHotkey:
+          typeof parsed.clipboardHotkey === 'string' &&
+          parsed.clipboardHotkey.trim()
+            ? parsed.clipboardHotkey.trim()
+            : defaults.clipboardHotkey,
+        clipboardHotkeyEnabled:
+          typeof parsed.clipboardHotkeyEnabled === 'boolean'
+            ? parsed.clipboardHotkeyEnabled
+            : defaults.clipboardHotkeyEnabled,
+        clipboardAutoPaste:
+          typeof parsed.clipboardAutoPaste === 'boolean'
+            ? parsed.clipboardAutoPaste
+            : defaults.clipboardAutoPaste,
         customImageDir:
           typeof parsed.customImageDir === 'string'
             ? parsed.customImageDir
@@ -1750,6 +1769,82 @@ export default function App() {
       }
     };
   }, [settings.quickLauncherHotkey, settings.quickLauncherHotkeyEnabled]);
+
+  useEffect(() => {
+    if (!isTauriNativeClient()) return;
+    let cancelled = false;
+    let hasExplicitLocalSetting = false;
+    try {
+      const raw = safeLocalStorage.getItem(STORAGE_KEYS.settings);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<EditorSettings>;
+        hasExplicitLocalSetting =
+          typeof parsed.clipboardHotkey === 'string' ||
+          typeof parsed.clipboardHotkeyEnabled === 'boolean';
+      }
+    } catch {
+      hasExplicitLocalSetting = false;
+    }
+    if (hasExplicitLocalSetting) return;
+    void getClipboardHotkeyConfigNative().then((nativeCfg) => {
+      if (cancelled || !nativeCfg) return;
+      const merged = reconcileHotkeySettingsWithNativeConfig(
+        {
+          enabled: settings.clipboardHotkeyEnabled !== false,
+          shortcut: settings.clipboardHotkey || DEFAULT_CLIPBOARD_HOTKEY,
+          hasExplicitLocalSetting: false,
+        },
+        nativeCfg
+      );
+      if (merged.adoptedFromNative) {
+        setSettings((prev) => ({
+          ...prev,
+          clipboardHotkey: merged.shortcut,
+          clipboardHotkeyEnabled: merged.enabled,
+        }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isTauriNativeClient()) return;
+    let cancelled = false;
+    let retryTimer: number | null = null;
+    const normalized = normalizeQuickLauncherHotkeyConfig(
+      {
+        enabled: settings.clipboardHotkeyEnabled,
+        shortcut: settings.clipboardHotkey,
+      },
+      DEFAULT_CLIPBOARD_HOTKEY
+    );
+    const shortcut = normalized.effectiveShortcut;
+
+    const syncWithRetry = async (attempt: number) => {
+      const status = await setClipboardHotkeyNative(shortcut, {
+        persist: true,
+      });
+      if (cancelled) return;
+      if (shouldRetryHotkeyRegistration(status, shortcut)) {
+        const delayMs = computeHotkeyRetryDelayMs(attempt);
+        if (delayMs !== null) {
+          retryTimer = window.setTimeout(() => {
+            void syncWithRetry(attempt + 1);
+          }, delayMs);
+        }
+      }
+    };
+
+    void syncWithRetry(0);
+    return () => {
+      cancelled = true;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+      }
+    };
+  }, [settings.clipboardHotkey, settings.clipboardHotkeyEnabled]);
 
   const updateDocumentContent = useCallback(
     (targetId: string, nextContent: string) => {
@@ -5195,6 +5290,21 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
+        settings.clipboardHotkeyEnabled !== false &&
+        matchesHotkeyEvent(
+          e,
+          settings.clipboardHotkey || DEFAULT_CLIPBOARD_HOTKEY
+        )
+      ) {
+        e.preventDefault();
+        setPaletteState((prev) =>
+          prev.open && prev.mode === 'clipboard'
+            ? { open: false, mode: 'clipboard' }
+            : { open: true, mode: 'clipboard' }
+        );
+        return;
+      }
+      if (
         settings.quickLauncherHotkeyEnabled !== false &&
         matchesHotkeyEvent(
           e,
@@ -5202,7 +5312,11 @@ export default function App() {
         )
       ) {
         e.preventDefault();
-        setPaletteState((prev) => ({ open: !prev.open, mode: 'apps' }));
+        setPaletteState((prev) =>
+          prev.open && prev.mode === 'apps'
+            ? { open: false, mode: 'apps' }
+            : { open: true, mode: 'apps' }
+        );
         return;
       }
       const isMod = e.metaKey || e.ctrlKey;
@@ -5403,6 +5517,8 @@ export default function App() {
     openSettingsAt,
     requestCloseDoc,
     settings.outlineOpen,
+    settings.clipboardHotkey,
+    settings.clipboardHotkeyEnabled,
     settings.quickLauncherHotkey,
     settings.quickLauncherHotkeyEnabled,
     settingsOpen,
@@ -8111,6 +8227,7 @@ export default function App() {
       <CommandPaletteModal
         open={paletteState.open}
         initialMode={paletteState.mode}
+        clipboardAutoPaste={settings.clipboardAutoPaste !== false}
         documents={documents}
         activeDocId={activeDoc.id}
         workspaceFolders={searchVisibleWorkspaceFolders}

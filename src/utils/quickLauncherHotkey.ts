@@ -18,8 +18,46 @@ export interface NormalizedHotkeyConfig {
 }
 
 export const FALLBACK_QUICK_LAUNCHER_HOTKEY = 'Alt+Space';
+export const FALLBACK_CLIPBOARD_HOTKEY = 'Alt+Shift+V';
 
 const RETRY_DELAYS_MS = [400, 800, 1500, 2500] as const;
+
+function canonicalizeHotkeyTokens(raw: string | null | undefined): string {
+  const parts = (raw || '')
+    .split('+')
+    .map((p) => p.trim().toLowerCase())
+    .filter(Boolean);
+  if (parts.length === 0) return '';
+  const mods = new Set<string>();
+  let mainKey = '';
+  for (const part of parts) {
+    if (part === 'ctrl' || part === 'control' || part === 'cmdorctrl') {
+      mods.add('ctrl');
+    } else if (part === 'alt' || part === 'option') {
+      mods.add('alt');
+    } else if (part === 'shift') {
+      mods.add('shift');
+    } else if (part === 'win' || part === 'meta' || part === 'super' || part === 'cmd') {
+      mods.add('win');
+    } else if (part === 'spacebar') {
+      mainKey = 'space';
+    } else {
+      mainKey = part;
+    }
+  }
+  const orderedMods = ['ctrl', 'alt', 'shift', 'win'].filter((m) => mods.has(m));
+  if (mainKey) orderedMods.push(mainKey);
+  return orderedMods.join('+');
+}
+
+export function hotkeysConflict(
+  a: string | null | undefined,
+  b: string | null | undefined
+): boolean {
+  const normA = canonicalizeHotkeyTokens(a);
+  const normB = canonicalizeHotkeyTokens(b);
+  return normA.length > 0 && normA === normB;
+}
 
 export function normalizeQuickLauncherHotkeyConfig(
   input: { enabled?: boolean; shortcut?: string } | null | undefined,

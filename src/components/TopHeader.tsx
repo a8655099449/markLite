@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   Command,
@@ -36,6 +36,11 @@ import { BrandMark } from './BrandMark';
 import { DocContextMenu } from './DocContextMenu';
 import { FileTypeIcon } from './FileTypeIcon';
 import { StyleIcon, type StyleIconName } from './StyleIcon';
+import { TodoPendingBadge } from './TodoPendingBadge';
+import {
+  parseTodoFilePendingBadge,
+  type TodoFilePendingBadge,
+} from '../utils/todoCodec';
 import {
   closeNativeWindow,
   isTauriNativeClient,
@@ -314,6 +319,18 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
   const tabListRef = useRef<HTMLDivElement>(null);
   const isNativeDesktop = isTauriNativeClient();
   const supportsFolderPicker = supportsWorkspaceFolderPicker();
+
+  const todoBadgesByDocId = useMemo(() => {
+    const map = new Map<string, TodoFilePendingBadge>();
+    for (const doc of documents) {
+      if (getDocumentKind(doc) !== 'todo') continue;
+      const badge = parseTodoFilePendingBadge(doc.content);
+      if (badge && badge.showBadge) {
+        map.set(doc.id, badge);
+      }
+    }
+    return map;
+  }, [documents]);
 
   useEffect(() => {
     if (!isNativeDesktop) return;
@@ -916,7 +933,10 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                       className="w-24 bg-subtle text-ink text-xs px-1 py-0.5 rounded focus:outline-none"
                     />
                   ) : (
-                    <span className="truncate min-w-0">{displayTitle}</span>
+                    <>
+                      <span className="truncate min-w-0">{displayTitle}</span>
+                      <TodoPendingBadge badge={todoBadgesByDocId.get(doc.id)} />
+                    </>
                   )}
 
                   <button

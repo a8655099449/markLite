@@ -17,7 +17,9 @@ export type TodoOutlineItemKind = 'task' | 'section';
 
 export type TodoTaskStatus = 'todo' | 'done';
 
-export type TodoInlinePriority = 'urgent' | 'high';
+export type TodoInlinePriority = 'urgent' | 'high' | 'low';
+
+export type TodoSplitPriority = 'urgent' | 'high' | 'medium' | 'low';
 
 export interface TodoCardImage {
   id: string;
@@ -29,7 +31,7 @@ export interface TodoCardImage {
 export interface TodoOutlineItem {
   id: string;
   kind: TodoOutlineItemKind; // 'task' = checkable todo; 'section' = lightweight group header (## )
-  text: string;              // single source of truth containing title + optional #tag / !高优 / !!紧急 / @date
+  text: string;              // single source of truth containing title + optional #tag / !高优 / !!紧急 / !低 / @date
   done: boolean;             // true when status === 'done' (always false for 'section')
   status?: TodoTaskStatus;   // 'todo' | 'done' (synced with `done`)
   depth: number;             // 0..4 (always 0 for 'section')
@@ -45,8 +47,12 @@ export const PRIMARY_TODO_SPLIT_ID = 'main';
 export interface TodoSplitPane {
   id: string;
   title: string;
+  description?: string;
+  priority?: TodoSplitPriority;
   items: TodoOutlineItem[];
   collapsed?: boolean;
+  archived?: boolean;
+  archivedAt?: number;
   updatedAt: number;
 }
 
@@ -54,8 +60,14 @@ export interface TodoBoardDocument {
   format: 'marklite-todo';
   version: 2;
   title: string;
+  priority?: TodoSplitPriority;
+  hidePendingBadge?: boolean;
   mainSplitTitle?: string;
+  mainSplitDescription?: string;
+  mainSplitPriority?: TodoSplitPriority;
   mainSplitCollapsed?: boolean;
+  mainSplitArchived?: boolean;
+  mainSplitArchivedAt?: number;
   items: TodoOutlineItem[];
   splits?: TodoSplitPane[];
   updatedAt: number;
@@ -365,6 +377,16 @@ function normalizeV2OutlineItem(raw: unknown, idx: number): TodoOutlineItem | nu
   });
 }
 
+function normalizeSplitPriority(raw: unknown): TodoSplitPriority | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'urgent' || lower === 'p0') return 'urgent';
+  if (lower === 'high' || lower === 'p1') return 'high';
+  if (lower === 'medium' || lower === 'normal' || lower === 'p2') return 'medium';
+  if (lower === 'low' || lower === 'p3') return 'low';
+  return undefined;
+}
+
 function normalizeSplitPane(raw: unknown, idx: number): TodoSplitPane | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
@@ -398,8 +420,21 @@ function normalizeSplitPane(raw: unknown, idx: number): TodoSplitPane | null {
         : [createTodoOutlineItem({ text: '' })],
     updatedAt,
   };
+  if (typeof obj.description === 'string' && obj.description.length > 0) {
+    pane.description = obj.description;
+  }
+  const priority = normalizeSplitPriority(obj.priority);
+  if (priority) {
+    pane.priority = priority;
+  }
   if (obj.collapsed) {
     pane.collapsed = true;
+  }
+  if (obj.archived) {
+    pane.archived = true;
+    if (typeof obj.archivedAt === 'number' && Number.isFinite(obj.archivedAt)) {
+      pane.archivedAt = obj.archivedAt;
+    }
   }
   return pane;
 }
@@ -734,14 +769,40 @@ export function parseTodoJson(rawText: string, fallbackTitle = '待办清单'): 
               : [createTodoOutlineItem({ text: '' })],
           updatedAt: resolvedUpdatedAt,
         };
+        const boardPriority = normalizeSplitPriority(obj.priority);
+        if (boardPriority) {
+          boardOut.priority = boardPriority;
+        }
+        if (obj.hidePendingBadge === true) {
+          boardOut.hidePendingBadge = true;
+        }
         if (
           mainSplitTitle !== undefined &&
           (normalizedSplits.length > 0 || mainSplitTitle.trim().length > 0)
         ) {
           boardOut.mainSplitTitle = mainSplitTitle;
         }
+        if (
+          typeof obj.mainSplitDescription === 'string' &&
+          obj.mainSplitDescription.length > 0
+        ) {
+          boardOut.mainSplitDescription = obj.mainSplitDescription;
+        }
+        const mainSplitPriority = normalizeSplitPriority(obj.mainSplitPriority);
+        if (mainSplitPriority) {
+          boardOut.mainSplitPriority = mainSplitPriority;
+        }
         if (obj.mainSplitCollapsed) {
           boardOut.mainSplitCollapsed = true;
+        }
+        if (obj.mainSplitArchived) {
+          boardOut.mainSplitArchived = true;
+          if (
+            typeof obj.mainSplitArchivedAt === 'number' &&
+            Number.isFinite(obj.mainSplitArchivedAt)
+          ) {
+            boardOut.mainSplitArchivedAt = obj.mainSplitArchivedAt;
+          }
         }
         if (normalizedSplits.length > 0) {
           boardOut.splits = normalizedSplits;
@@ -837,8 +898,32 @@ export function serializeTodoBoard(board: TodoBoardDocument): string {
     updatedAt: board.updatedAt || Date.now(),
   };
 
+  if (board.priority) {
+    clean.priority = board.priority;
+  }
+  if (board.hidePendingBadge) {
+    clean.hidePendingBadge = true;
+  }
+  if (
+    typeof board.mainSplitDescription === 'string' &&
+    board.mainSplitDescription.length > 0
+  ) {
+    clean.mainSplitDescription = board.mainSplitDescription;
+  }
+  if (board.mainSplitPriority) {
+    clean.mainSplitPriority = board.mainSplitPriority;
+  }
   if (board.mainSplitCollapsed) {
     clean.mainSplitCollapsed = true;
+  }
+  if (board.mainSplitArchived) {
+    clean.mainSplitArchived = true;
+    if (
+      typeof board.mainSplitArchivedAt === 'number' &&
+      Number.isFinite(board.mainSplitArchivedAt)
+    ) {
+      clean.mainSplitArchivedAt = board.mainSplitArchivedAt;
+    }
   }
 
   if (hasExtraSplits && board.splits) {
@@ -852,8 +937,23 @@ export function serializeTodoBoard(board: TodoBoardDocument): string {
         items: cleanItemsForSerialization(pane.items),
         updatedAt: pane.updatedAt || clean.updatedAt,
       };
+      if (typeof pane.description === 'string' && pane.description.length > 0) {
+        serializedPane.description = pane.description;
+      }
+      if (pane.priority) {
+        serializedPane.priority = pane.priority;
+      }
       if (pane.collapsed) {
         serializedPane.collapsed = true;
+      }
+      if (pane.archived) {
+        serializedPane.archived = true;
+        if (
+          typeof pane.archivedAt === 'number' &&
+          Number.isFinite(pane.archivedAt)
+        ) {
+          serializedPane.archivedAt = pane.archivedAt;
+        }
       }
       return serializedPane;
     });
@@ -882,8 +982,26 @@ export function getBoardSplitPanes(
     items: board.items,
     updatedAt: board.updatedAt,
   };
+  if (
+    typeof board.mainSplitDescription === 'string' &&
+    board.mainSplitDescription.length > 0
+  ) {
+    primary.description = board.mainSplitDescription;
+  }
+  if (board.mainSplitPriority) {
+    primary.priority = board.mainSplitPriority;
+  }
   if (board.mainSplitCollapsed) {
     primary.collapsed = true;
+  }
+  if (board.mainSplitArchived) {
+    primary.archived = true;
+    if (
+      typeof board.mainSplitArchivedAt === 'number' &&
+      Number.isFinite(board.mainSplitArchivedAt)
+    ) {
+      primary.archivedAt = board.mainSplitArchivedAt;
+    }
   }
   if (!board.splits || board.splits.length === 0) {
     return [primary];
@@ -998,6 +1116,94 @@ export function renameBoardSplitPane(
 }
 
 /**
+ * Updates metadata (`description` and/or `priority`) on a specific Split pane.
+ */
+export function updateBoardSplitMeta(
+  board: TodoBoardDocument,
+  splitId: string,
+  patch: { description?: string; priority?: TodoSplitPriority | null }
+): TodoBoardDocument {
+  const now = Date.now();
+  if (!splitId || splitId === PRIMARY_TODO_SPLIT_ID) {
+    const nextBoard: TodoBoardDocument = {
+      ...board,
+      updatedAt: now,
+    };
+    if ('description' in patch) {
+      if (patch.description && patch.description.length > 0) {
+        nextBoard.mainSplitDescription = patch.description;
+      } else {
+        delete nextBoard.mainSplitDescription;
+      }
+    }
+    if ('priority' in patch) {
+      if (patch.priority) {
+        nextBoard.mainSplitPriority = patch.priority;
+      } else {
+        delete nextBoard.mainSplitPriority;
+      }
+    }
+    return nextBoard;
+  }
+  if (!board.splits?.length) return board;
+  return {
+    ...board,
+    splits: board.splits.map((pane) => {
+      if (pane.id !== splitId) return pane;
+      const updatedPane: TodoSplitPane = {
+        ...pane,
+        updatedAt: now,
+      };
+      if ('description' in patch) {
+        if (patch.description && patch.description.length > 0) {
+          updatedPane.description = patch.description;
+        } else {
+          delete updatedPane.description;
+        }
+      }
+      if ('priority' in patch) {
+        if (patch.priority) {
+          updatedPane.priority = patch.priority;
+        } else {
+          delete updatedPane.priority;
+        }
+      }
+      return updatedPane;
+    }),
+    updatedAt: now,
+  };
+}
+
+/**
+ * Updates file-level `.todo` document metadata (`priority` and/or `hidePendingBadge`).
+ */
+export function updateBoardDocumentMeta(
+  board: TodoBoardDocument,
+  patch: { priority?: TodoSplitPriority | null; hidePendingBadge?: boolean }
+): TodoBoardDocument {
+  const now = Date.now();
+  const nextBoard: TodoBoardDocument = {
+    ...board,
+    updatedAt: now,
+  };
+  if ('priority' in patch) {
+    if (patch.priority) {
+      nextBoard.priority = patch.priority;
+    } else {
+      delete nextBoard.priority;
+    }
+  }
+  if ('hidePendingBadge' in patch) {
+    if (patch.hidePendingBadge) {
+      nextBoard.hidePendingBadge = true;
+    } else {
+      delete nextBoard.hidePendingBadge;
+    }
+  }
+  return nextBoard;
+}
+
+/**
  * Closes/removes a Split pane. When `mode === 'merge'`, non-blank items in the closed
  * split are appended into the remaining neighbor split so zero tasks are lost.
  * When only 1 split remains afterward, collapses cleanly back to a standard single-pane `.todo`.
@@ -1043,8 +1249,29 @@ export function removeBoardSplitPane(
     updatedAt: now,
   };
 
+  if (board.priority) {
+    nextBoard.priority = board.priority;
+  }
+  if (board.hidePendingBadge) {
+    nextBoard.hidePendingBadge = true;
+  }
+  if (newPrimary.description && newPrimary.description.length > 0) {
+    nextBoard.mainSplitDescription = newPrimary.description;
+  }
+  if (newPrimary.priority) {
+    nextBoard.mainSplitPriority = newPrimary.priority;
+  }
   if (newPrimary.collapsed) {
     nextBoard.mainSplitCollapsed = true;
+  }
+  if (newPrimary.archived) {
+    nextBoard.mainSplitArchived = true;
+    if (
+      typeof newPrimary.archivedAt === 'number' &&
+      Number.isFinite(newPrimary.archivedAt)
+    ) {
+      nextBoard.mainSplitArchivedAt = newPrimary.archivedAt;
+    }
   }
   if (newExtras.length > 0) {
     nextBoard.mainSplitTitle = newPrimary.title;
@@ -1108,7 +1335,82 @@ export function toggleBoardSplitCollapsed(
 }
 
 /**
- * Collapses or expands ALL Split panes in a `.todo` document simultaneously.
+ * Archives or unarchives a Split pane (`'main'` or extra split).
+ * Archiving marks the split as completed: all non-empty tasks inside are marked `done: true`,
+ * the split is flagged `archived: true` with `archivedAt`, and auto-collapsed to keep active work clean.
+ * Restoring clears `archived`/`archivedAt` and expands the split back into the active list.
+ */
+export function toggleBoardSplitArchived(
+  board: TodoBoardDocument,
+  splitId: string,
+  forceArchived?: boolean
+): TodoBoardDocument {
+  const now = Date.now();
+  const markAllNonEmptyDone = (items: readonly TodoOutlineItem[]): TodoOutlineItem[] =>
+    normalizeOutlineHierarchy(
+      items.map((item) => {
+        if (item.kind !== 'task' || isEmptyTodoTask(item)) return item;
+        const updated: TodoOutlineItem = {
+          ...item,
+          done: true,
+          updatedAt: now,
+        };
+        delete updated.status;
+        return updated;
+      })
+    );
+
+  if (!splitId || splitId === PRIMARY_TODO_SPLIT_ID) {
+    const nextArchived =
+      typeof forceArchived === 'boolean'
+        ? forceArchived
+        : !board.mainSplitArchived;
+    const nextBoard: TodoBoardDocument = {
+      ...board,
+      items: nextArchived ? markAllNonEmptyDone(board.items) : board.items,
+      updatedAt: now,
+    };
+    if (nextArchived) {
+      nextBoard.mainSplitArchived = true;
+      nextBoard.mainSplitArchivedAt = now;
+      nextBoard.mainSplitCollapsed = true;
+    } else {
+      delete nextBoard.mainSplitArchived;
+      delete nextBoard.mainSplitArchivedAt;
+      delete nextBoard.mainSplitCollapsed;
+    }
+    return nextBoard;
+  }
+
+  if (!board.splits?.length) return board;
+  return {
+    ...board,
+    splits: board.splits.map((pane) => {
+      if (pane.id !== splitId) return pane;
+      const nextArchived =
+        typeof forceArchived === 'boolean' ? forceArchived : !pane.archived;
+      const updatedPane: TodoSplitPane = {
+        ...pane,
+        items: nextArchived ? markAllNonEmptyDone(pane.items) : pane.items,
+        updatedAt: now,
+      };
+      if (nextArchived) {
+        updatedPane.archived = true;
+        updatedPane.archivedAt = now;
+        updatedPane.collapsed = true;
+      } else {
+        delete updatedPane.archived;
+        delete updatedPane.archivedAt;
+        delete updatedPane.collapsed;
+      }
+      return updatedPane;
+    }),
+    updatedAt: now,
+  };
+}
+
+/**
+ * Collapses or expands ALL non-archived Split panes in a `.todo` document simultaneously.
  */
 export function setAllBoardSplitsCollapsed(
   board: TodoBoardDocument,
@@ -1117,8 +1419,13 @@ export function setAllBoardSplitsCollapsed(
   const now = Date.now();
   const nextBoard: TodoBoardDocument = {
     ...board,
-    mainSplitCollapsed: collapsed ? true : undefined,
+    mainSplitCollapsed: board.mainSplitArchived
+      ? board.mainSplitCollapsed
+      : collapsed
+        ? true
+        : undefined,
     splits: board.splits?.map((pane) => {
+      if (pane.archived) return pane;
       const updatedPane: TodoSplitPane = {
         ...pane,
         collapsed: collapsed ? true : undefined,
@@ -1131,7 +1438,7 @@ export function setAllBoardSplitsCollapsed(
     }),
     updatedAt: now,
   };
-  if (!collapsed) {
+  if (!board.mainSplitArchived && !collapsed) {
     delete nextBoard.mainSplitCollapsed;
   }
   return nextBoard;
@@ -1194,8 +1501,23 @@ export function reorderBoardSplitPanes(
           : [createTodoOutlineItem({ text: '' })],
       updatedAt: pane.updatedAt || now,
     };
+    if (pane.description && pane.description.length > 0) {
+      out.description = pane.description;
+    }
+    if (pane.priority) {
+      out.priority = pane.priority;
+    }
     if (pane.collapsed) {
       out.collapsed = true;
+    }
+    if (pane.archived) {
+      out.archived = true;
+      if (
+        typeof pane.archivedAt === 'number' &&
+        Number.isFinite(pane.archivedAt)
+      ) {
+        out.archivedAt = pane.archivedAt;
+      }
     }
     return out;
   });
@@ -1212,8 +1534,29 @@ export function reorderBoardSplitPanes(
     splits: newExtras,
     updatedAt: now,
   };
+  if (board.priority) {
+    nextBoard.priority = board.priority;
+  }
+  if (board.hidePendingBadge) {
+    nextBoard.hidePendingBadge = true;
+  }
+  if (newPrimary.description && newPrimary.description.length > 0) {
+    nextBoard.mainSplitDescription = newPrimary.description;
+  }
+  if (newPrimary.priority) {
+    nextBoard.mainSplitPriority = newPrimary.priority;
+  }
   if (newPrimary.collapsed) {
     nextBoard.mainSplitCollapsed = true;
+  }
+  if (newPrimary.archived) {
+    nextBoard.mainSplitArchived = true;
+    if (
+      typeof newPrimary.archivedAt === 'number' &&
+      Number.isFinite(newPrimary.archivedAt)
+    ) {
+      nextBoard.mainSplitArchivedAt = newPrimary.archivedAt;
+    }
   }
 
   const nextActiveSplitId =
@@ -1357,6 +1700,7 @@ const IS_DELIMITER_CHUNK_RE = /^[\s，。；、！？：（）【】《》“”
 const TRAILING_ASCII_PUNCT_RE = /([,.;!?\])]+)$/;
 const URGENT_TOKEN_RE = /^(?:!!紧急|!!urgent|!!)$/i;
 const HIGH_TOKEN_RE = /^(?:!高优|!高|!high|!p0|!p1)$/i;
+const LOW_TOKEN_RE = /^(?:!低优|!低|!low|!p3)$/i;
 const TAG_TOKEN_RE = /^#([\p{L}\p{N}_\-/]+)$/u;
 const DUE_TOKEN_RE =
   /^@(今天|明天|后天|本周|下周|today|tomorrow|this-week|next-week|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}-\d{1,2}|\d{1,2}\/\d{1,2})$/i;
@@ -1372,7 +1716,7 @@ function pushTextSegment(segments: InlineSegment[], raw: string): void {
 }
 
 /**
- * Real-time non-destructive inline token parser for `#标签`, `!高优` / `!!紧急`,
+ * Real-time non-destructive inline token parser for `#标签`, `!高优` / `!!紧急` / `!低`,
  * and `@今天` / `@明天` / `@YYYY-MM-DD` / `@MM-DD`.
  * Never mutates the original string; ignores URLs (`http://a#b`), hex codes (`color:#fff`),
  * and email addresses (`user@domain.com`).
@@ -1415,6 +1759,15 @@ export function parseInlineTokens(text: string): ParsedInlineTokens {
         priority = 'high';
       }
       segments.push({ type: 'priority', raw: core, priority: 'high' });
+      pushTextSegment(segments, trailing);
+      continue;
+    }
+
+    if (LOW_TOKEN_RE.test(core)) {
+      if (priority === null) {
+        priority = 'low';
+      }
+      segments.push({ type: 'priority', raw: core, priority: 'low' });
       pushTextSegment(segments, trailing);
       continue;
     }
@@ -1505,9 +1858,13 @@ export function setInlinePriorityInText(
       ? isEn
         ? '!!urgent'
         : '!!紧急'
-      : isEn
-        ? '!high'
-        : '!高优';
+      : priority === 'high'
+        ? isEn
+          ? '!high'
+          : '!高优'
+        : isEn
+          ? '!low'
+          : '!低';
   return kept ? `${kept} ${token}` : token;
 }
 
@@ -2259,42 +2616,258 @@ function appendFormattedOutlineItems(
   }
 }
 
+export interface TodoFilePendingBadge {
+  /** Unfinished tasks counted for the filename badge (excludes empty rows, low-priority splits/tasks, archived splits). */
+  badgeCount: number;
+  /** Raw unfinished task count across the whole `.todo` file (including low-priority items). */
+  totalRemaining: number;
+  /** Unfinished tasks omitted from `badgeCount` because they or their split are marked `low`. */
+  excludedLowCount: number;
+  /** Whether the filename pending-count dot/badge should be rendered. */
+  showBadge: boolean;
+  /** Why `showBadge` is false, useful for informative tooltips. */
+  hiddenReason?: 'disabled' | 'file-low' | 'zero';
+  /** Highest priority among counted unfinished tasks/splits for subtle badge accenting. */
+  highestPriority: 'urgent' | 'high' | 'normal';
+}
+
+/**
+ * Computes the filename unfinished-task badge summary for a `.todo` board:
+ * - Excludes completely empty placeholder tasks and archived splits.
+ * - Excludes unfinished tasks in splits marked `priority: 'low'` or individual tasks tagged `!low` / `!低`.
+ * - Hides the badge entirely when the file has `hidePendingBadge: true` or file-level `priority: 'low'`.
+ */
+export function computeTodoFilePendingBadge(
+  board: TodoBoardDocument
+): TodoFilePendingBadge {
+  const panes = getBoardSplitPanes(board);
+  let totalRemaining = 0;
+  let badgeCount = 0;
+  let excludedLowCount = 0;
+  let highestPriority: 'urgent' | 'high' | 'normal' =
+    board.priority === 'urgent'
+      ? 'urgent'
+      : board.priority === 'high'
+        ? 'high'
+        : 'normal';
+
+  for (const pane of panes) {
+    if (pane.archived) continue;
+    const isLowSplit = pane.priority === 'low';
+    for (const item of pane.items) {
+      if (item.kind !== 'task' || isEmptyTodoTask(item)) continue;
+      if (getItemTaskStatus(item) === 'done') continue;
+      totalRemaining += 1;
+
+      const tokens = parseInlineTokens(item.text);
+      if (isLowSplit || tokens.priority === 'low') {
+        excludedLowCount += 1;
+        continue;
+      }
+
+      badgeCount += 1;
+      if (tokens.priority === 'urgent' || pane.priority === 'urgent') {
+        highestPriority = 'urgent';
+      } else if (
+        highestPriority !== 'urgent' &&
+        (tokens.priority === 'high' || pane.priority === 'high')
+      ) {
+        highestPriority = 'high';
+      }
+    }
+  }
+
+  if (board.hidePendingBadge) {
+    return {
+      badgeCount: 0,
+      totalRemaining,
+      excludedLowCount,
+      showBadge: false,
+      hiddenReason: 'disabled',
+      highestPriority: 'normal',
+    };
+  }
+
+  if (board.priority === 'low') {
+    return {
+      badgeCount: 0,
+      totalRemaining,
+      excludedLowCount: totalRemaining,
+      showBadge: false,
+      hiddenReason: 'file-low',
+      highestPriority: 'normal',
+    };
+  }
+
+  if (badgeCount <= 0) {
+    return {
+      badgeCount: 0,
+      totalRemaining,
+      excludedLowCount,
+      showBadge: false,
+      hiddenReason: 'zero',
+      highestPriority: 'normal',
+    };
+  }
+
+  return {
+    badgeCount,
+    totalRemaining,
+    excludedLowCount,
+    showBadge: true,
+    highestPriority,
+  };
+}
+
+/**
+ * Safely parses raw `.todo` JSON text and computes its filename pending-task badge.
+ * Returns `null` if the content cannot be parsed as valid `.todo` JSON.
+ */
+export function parseTodoFilePendingBadge(
+  rawText: string
+): TodoFilePendingBadge | null {
+  const trimmed = (rawText || '').trim();
+  if (!trimmed) {
+    return {
+      badgeCount: 0,
+      totalRemaining: 0,
+      excludedLowCount: 0,
+      showBadge: false,
+      hiddenReason: 'zero',
+      highestPriority: 'normal',
+    };
+  }
+  const parsed = parseTodoJson(trimmed);
+  if (parsed.parseError) return null;
+  return computeTodoFilePendingBadge(parsed.board);
+}
+
+export function formatTodoSplitPriorityLabel(
+  priority: TodoSplitPriority,
+  isEn = false
+): string {
+  switch (priority) {
+    case 'urgent':
+      return isEn ? 'Urgent' : '紧急';
+    case 'high':
+      return isEn ? 'High' : '高优';
+    case 'medium':
+      return isEn ? 'Medium' : '中';
+    case 'low':
+      return isEn ? 'Low' : '低';
+  }
+}
+
 /**
  * Exports a selected subset (or full list) of `.todo` outline items into clean indented GFM Markdown.
+ * Directly carries Split priority (`> 优先级：...`) and Split description when present.
  */
 export function todoItemsToMarkdown(
   title: string,
   items: readonly TodoOutlineItem[],
-  options?: { filterSummary?: string }
+  options?: {
+    filterSummary?: string;
+    description?: string;
+    priority?: TodoSplitPriority;
+    isEn?: boolean;
+  }
 ): string {
-  const lines: string[] = [`# ${title || '待办清单'}`, ''];
+  const isEn = Boolean(options?.isEn);
+  const lines: string[] = [`# ${title || (isEn ? 'Todo List' : '待办清单')}`, ''];
+  const quoteMeta: string[] = [];
+  if (options?.priority) {
+    quoteMeta.push(
+      isEn
+        ? `> Priority: ${formatTodoSplitPriorityLabel(options.priority, true)}`
+        : `> 优先级：${formatTodoSplitPriorityLabel(options.priority, false)}`
+    );
+  }
   if (options?.filterSummary && options.filterSummary.trim()) {
-    lines.push(`> 筛选条件：${options.filterSummary.trim()}`, '');
+    quoteMeta.push(
+      isEn
+        ? `> Filter: ${options.filterSummary.trim()}`
+        : `> 筛选条件：${options.filterSummary.trim()}`
+    );
+  }
+  if (quoteMeta.length > 0) {
+    lines.push(...quoteMeta, '');
+  }
+  if (options?.description && options.description.trim()) {
+    lines.push(options.description.trim(), '');
   }
   appendFormattedOutlineItems(lines, items, '##');
   return `${lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
 }
 
 /**
- * Exports multiple Split panes (each pre-filtered or unfiltered) into clean GFM Markdown.
+ * Exports multiple Split panes (each pre-filtered or unfiltered) into clean GFM Markdown,
+ * preserving each Split's priority and description.
  */
 export function todoSplitsToMarkdown(
   boardTitle: string,
-  paneEntries: ReadonlyArray<{ title: string; items: readonly TodoOutlineItem[] }>,
-  options?: { filterSummary?: string }
-): string {
-  if (paneEntries.length === 1) {
-    return todoItemsToMarkdown(boardTitle || paneEntries[0].title || '待办清单', paneEntries[0].items, options);
+  paneEntries: ReadonlyArray<{
+    title: string;
+    items: readonly TodoOutlineItem[];
+    description?: string;
+    priority?: TodoSplitPriority;
+  }>,
+  options?: {
+    filterSummary?: string;
+    priority?: TodoSplitPriority;
+    isEn?: boolean;
   }
-  const lines: string[] = [`# ${boardTitle || '待办清单'}`, ''];
+): string {
+  const isEn = Boolean(options?.isEn);
+  if (paneEntries.length === 1) {
+    return todoItemsToMarkdown(
+      boardTitle || paneEntries[0].title || (isEn ? 'Todo List' : '待办清单'),
+      paneEntries[0].items,
+      {
+        filterSummary: options?.filterSummary,
+        description: paneEntries[0].description,
+        priority: paneEntries[0].priority ?? options?.priority,
+        isEn,
+      }
+    );
+  }
+  const lines: string[] = [`# ${boardTitle || (isEn ? 'Todo List' : '待办清单')}`, ''];
+  const topQuotes: string[] = [];
+  if (options?.priority) {
+    topQuotes.push(
+      isEn
+        ? `> Priority: ${formatTodoSplitPriorityLabel(options.priority, true)}`
+        : `> 优先级：${formatTodoSplitPriorityLabel(options.priority, false)}`
+    );
+  }
   if (options?.filterSummary && options.filterSummary.trim()) {
-    lines.push(`> 筛选条件：${options.filterSummary.trim()}`, '');
+    topQuotes.push(
+      isEn
+        ? `> Filter: ${options.filterSummary.trim()}`
+        : `> 筛选条件：${options.filterSummary.trim()}`
+    );
+  }
+  if (topQuotes.length > 0) {
+    lines.push(...topQuotes, '');
   }
   for (const entry of paneEntries) {
     const hasTasks = !isOutlineEffectivelyEmpty(entry.items);
-    if (!hasTasks) continue;
-    lines.push('', `## ${entry.title.trim() || '分栏'}`, '');
-    appendFormattedOutlineItems(lines, entry.items, '###');
+    const hasDesc = Boolean(entry.description && entry.description.trim());
+    if (!hasTasks && !hasDesc) continue;
+    lines.push('', `## ${entry.title.trim() || (isEn ? 'Split' : '分栏')}`, '');
+    if (entry.priority) {
+      lines.push(
+        isEn
+          ? `> Priority: ${formatTodoSplitPriorityLabel(entry.priority, true)}`
+          : `> 优先级：${formatTodoSplitPriorityLabel(entry.priority, false)}`,
+        ''
+      );
+    }
+    if (hasDesc && entry.description) {
+      lines.push(entry.description.trim(), '');
+    }
+    if (hasTasks) {
+      appendFormattedOutlineItems(lines, entry.items, '###');
+    }
   }
   return `${lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
 }
@@ -2302,12 +2875,21 @@ export function todoSplitsToMarkdown(
 /**
  * Exports a v2 `TodoBoardDocument` (including all splits if multi-split) into clean indented GFM task-list Markdown.
  */
-export function todoBoardToMarkdown(board: TodoBoardDocument): string {
+export function todoBoardToMarkdown(
+  board: TodoBoardDocument,
+  options?: { isEn?: boolean }
+): string {
+  const isEn = Boolean(options?.isEn);
   if (!board.splits || board.splits.length === 0) {
-    return todoItemsToMarkdown(board.title || '待办清单', board.items);
+    return todoItemsToMarkdown(board.title || (isEn ? 'Todo List' : '待办清单'), board.items, {
+      description: board.mainSplitDescription,
+      priority: board.mainSplitPriority ?? board.priority,
+      isEn,
+    });
   }
   return todoSplitsToMarkdown(
-    board.title || '待办清单',
-    getBoardSplitPanes(board, '分栏 1')
+    board.title || (isEn ? 'Todo List' : '待办清单'),
+    getBoardSplitPanes(board, isEn ? 'Split 1' : '分栏 1'),
+    { priority: board.priority, isEn }
   );
 }

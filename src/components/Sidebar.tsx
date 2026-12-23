@@ -8,11 +8,12 @@ import {
   X,
 } from './ThemedIcons';
 import type { MarkdownDocument, RecentFileEntry } from '../types/editor';
-import { getDocumentKind, stripDocExtension } from '../utils/docType';
+import { getDocumentKind, isTodoFileName, stripDocExtension } from '../utils/docType';
 import { isFormattableMarkdownDoc } from '../utils/markdownFormat';
 import { extractMarkdownTags } from '../utils/markdown';
 import {
   isTauriNativeClient,
+  readLocalFileContent,
   supportsWorkspaceFolderPicker,
   type WorkspaceTreeEntry,
 } from '../utils/localFileBridge';
@@ -48,6 +49,11 @@ import { FileTypeIcon } from './FileTypeIcon';
 import { InlineWorkspaceCreator } from './InlineWorkspaceCreator';
 import { ProjectSettingsModal } from './ProjectSettingsModal';
 import { StyleIcon } from './StyleIcon';
+import { TodoPendingBadge } from './TodoPendingBadge';
+import {
+  parseTodoFilePendingBadge,
+  type TodoFilePendingBadge,
+} from '../utils/todoCodec';
 import { useI18n } from '../i18n';
 
 export interface WorkspaceFolderState {
@@ -251,6 +257,7 @@ interface WorkspaceTreeListProps {
     sourcePath: string,
     targetDir: string
   ) => void;
+  todoBadgesByNormPath?: Record<string, TodoFilePendingBadge | null>;
 }
 
 const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
@@ -287,6 +294,7 @@ const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
     onContextMenuEntry,
     onContextMenuDir,
     onDropFileToDir,
+    todoBadgesByNormPath,
   }) => {
     const [dragOverDirKey, setDragOverDirKey] = useState<string | null>(null);
     const pointerDrag = useSidebarPointerDragState();
@@ -489,6 +497,7 @@ const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
                           onContextMenuEntry={onContextMenuEntry}
                           onContextMenuDir={onContextMenuDir}
                           onDropFileToDir={onDropFileToDir}
+                          todoBadgesByNormPath={todoBadgesByNormPath}
                         />
                       )}
                     </div>
@@ -576,7 +585,10 @@ const WorkspaceTreeList = React.memo<WorkspaceTreeListProps>(
                     fileName={entry.name}
                     className="w-3.5 h-3.5 shrink-0"
                   />
-                  <span className="truncate">{entry.name}</span>
+                  <span className="truncate min-w-0 flex-1">{entry.name}</span>
+                  {todoBadgesByNormPath && (
+                    <TodoPendingBadge badge={todoBadgesByNormPath[entryNorm]} />
+                  )}
                 </button>
               )}
             </li>
@@ -884,6 +896,106 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     );
   }, []);
 
+  // Live unfinished-task badges for open `.todo` documents (keyed by docId & normalized path)
+  const { openTodoBadgesByDocId, openTodoBadgesByNormPath } = useMemo(() => {
+    const byId = new Map<string, TodoFilePendingBadge>();
+    const byPath: Record<string, TodoFilePendingBadge | null> = {};
+    for (const doc of documents) {
+      if (getDocumentKind(doc) !== 'todo') continue;
+      const badge = parseTodoFilePendingBadge(doc.content);
+      if (badge) {
+        byId.set(doc.id, badge);
+        if (doc.filePath) {
+          byPath[doc.filePath.replace(/\\/g, '/').toLowerCase()] = badge;
+        }
+      }
+    }
+    return { openTodoBadgesByDocId: byId, openTodoBadgesByNormPath: byPath };
+  }, [documents]);
+
+  // Disk-cached unfinished-task badges for unopened `.todo` files inside workspace folders
+  const [diskTodoBadges, setDiskTodoBadges] = useState<
+    Record<string, TodoFilePendingBadge | null>
+  >({});
+
+  useEffect(() => {
+    if (!open || workspaceFolders.length === 0) return;
+
+    const todoEntries: Array<{ key: string; entry: WorkspaceTreeEntry }> = [];
+    const walk = (entries: WorkspaceTreeEntry[]) => {
+      for (const entry of entries) {
+        if (entry.isDir) {
+          if (entry.children && entry.children.length > 0) {
+            walk(entry.children);
+          }
+        } else if (isTodoFileName(entry.name)) {
+          const key = (entry.fullPath || entry.relativePath)
+            .replace(/\\/g, '/')
+            .toLowerCase();
+          todoEntries.push({ key, entry });
+        }
+      }
+    };
+    for (const folder of workspaceFolders) {
+      walk(folder.entries);
+    }
+    if (todoEntries.length === 0) return;
+
+    let cancelled = false;
+    const loadTodoBadges = async () => {
+      const nextEntries: Array<[string, TodoFilePendingBadge | null]> = [];
+      for (const { key, entry } of todoEntries) {
+        if (cancelled) return;
+        try {
+          let rawText: string | null = null;
+          if (entry.fullPath && isNativeDesktop) {
+            rawText = await readLocalFileContent(entry.fullPath);
+          } else if (
+            entry.handle &&
+            typeof (entry.handle as FileSystemFileHandle).getFile === 'function'
+          ) {
+            const file = await (entry.handle as FileSystemFileHandle).getFile();
+            rawText = await file.text();
+          }
+          if (rawText !== null) {
+            nextEntries.push([key, parseTodoFilePendingBadge(rawText)]);
+          }
+        } catch {
+          // Ignore unreadable or transient disk files
+        }
+      }
+      if (cancelled || nextEntries.length === 0) return;
+      setDiskTodoBadges((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const [k, badge] of nextEntries) {
+          const prevBadge = prev[k];
+          if (
+            prevBadge?.badgeCount !== badge?.badgeCount ||
+            prevBadge?.showBadge !== badge?.showBadge ||
+            prevBadge?.highestPriority !== badge?.highestPriority ||
+            prevBadge?.excludedLowCount !== badge?.excludedLowCount
+          ) {
+            next[k] = badge;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    };
+    void loadTodoBadges();
+    return () => {
+      cancelled = true;
+    };
+  }, [isNativeDesktop, open, workspaceFolders]);
+
+  const mergedTodoBadgesByNormPath = useMemo(() => {
+    return {
+      ...diskTodoBadges,
+      ...openTodoBadgesByNormPath,
+    };
+  }, [diskTodoBadges, openTodoBadgesByNormPath]);
+
   const commitSidebarRename = useCallback(() => {
     const target = renamingTarget;
     const trimmed = renameDraft.trim();
@@ -1156,12 +1268,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                             className="w-3.5 h-3.5 shrink-0"
                           />
                           <span
-                            className={`text-xs truncate ${
+                            className={`text-xs truncate min-w-0 flex-1 ${
                               isActive ? 'font-semibold text-ink' : 'font-normal'
                             }`}
                           >
                             {docTitle}
                           </span>
+                          <TodoPendingBadge badge={openTodoBadgesByDocId.get(doc.id)} />
                           {doc.isDirty && (
                             <span
                               aria-label={tr('未保存', 'Unsaved')}
@@ -1294,12 +1407,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                             className="w-3.5 h-3.5 shrink-0"
                           />
                           <span
-                            className={`text-xs truncate ${
+                            className={`text-xs truncate min-w-0 flex-1 ${
                               isActive ? 'font-medium text-ink' : 'font-normal'
                             }`}
                           >
                             {draftTitle}
                           </span>
+                          <TodoPendingBadge badge={openTodoBadgesByDocId.get(doc.id)} />
                           {doc.isDirty && (
                             <span
                               aria-label={tr('未保存', 'Unsaved')}
@@ -1783,6 +1897,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                               onOpenEntry={onOpenWorkspaceEntry}
                               onContextMenuEntry={handleContextMenuWorkspaceEntry}
                               onContextMenuDir={handleContextMenuWorkspaceDir}
+                              todoBadgesByNormPath={mergedTodoBadgesByNormPath}
                               onDropFileToDir={handleDropFileToDir}
                             />
                           )}
