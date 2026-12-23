@@ -160,6 +160,13 @@ export interface StoredBrowserFolderRecord {
   folderName: string;
   handle: unknown;
   allowedFileTypes?: string[];
+  defaultFileType?: string;
+  githubSync?: {
+    repo: string;
+    branch?: string;
+    remoteUrl?: string;
+    lastSyncedAt?: number;
+  };
 }
 
 export function saveBrowserWorkspaceFolders(

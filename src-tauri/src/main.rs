@@ -1754,7 +1754,7 @@ mod win_global_hotkey {
             self.clipboard_config
                 .lock()
                 .map(|g| g.clone())
-                .unwrap_or_else(default_clipboard_hotkey_config)
+                .unwrap_or_else(|_| default_clipboard_hotkey_config())
         }
 
         pub fn shutdown(&self) {
@@ -1897,7 +1897,7 @@ mod win_global_hotkey {
             self.clipboard_config
                 .lock()
                 .map(|g| g.clone())
-                .unwrap_or_else(default_clipboard_hotkey_config)
+                .unwrap_or_else(|_| default_clipboard_hotkey_config())
         }
 
         pub fn shutdown(&self) {}
@@ -9256,6 +9256,7 @@ struct GitRepoStatusPayload {
     branch: String,
     changed_count: usize,
     has_remote: bool,
+    remote_url: String,
     summary: String,
 }
 
@@ -9269,16 +9270,137 @@ struct GitQuickSyncPayload {
     message: String,
 }
 
-fn run_git_cmd(repo_dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GitClonePayload {
+    ok: bool,
+    local_path: String,
+    branch: String,
+    message: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GitInitLinkPayload {
+    ok: bool,
+    initialized: bool,
+    committed: bool,
+    pushed: bool,
+    branch: String,
+    remote_url: String,
+    message: String,
+}
+
+fn validate_git_remote_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("远程仓库地址不能为空".to_string());
+    }
+    if trimmed.starts_with('-') {
+        return Err("远程仓库地址格式不合法".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("远程仓库地址不能包含空白或控制字符".to_string());
+    }
+    let is_http = trimmed.starts_with("https://") || trimmed.starts_with("http://");
+    let is_ssh = trimmed.starts_with("ssh://");
+    let is_scp_git = trimmed.starts_with("git@") && trimmed.contains(':') && !trimmed.contains("://");
+    if !is_http && !is_ssh && !is_scp_git {
+        return Err("仅支持 https://、http://、ssh:// 或 git@host:owner/repo.git 格式的仓库地址".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_git_branch_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 120 {
+        return Err("分支名称长度不合法".to_string());
+    }
+    if trimmed.starts_with('-')
+        || trimmed.starts_with('/')
+        || trimmed.ends_with('/')
+        || trimmed.starts_with('.')
+        || trimmed.ends_with('.')
+        || trimmed.contains("..")
+        || trimmed.contains("@{")
+        || trimmed.contains("//")
+    {
+        return Err("分支名称格式不合法".to_string());
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+    {
+        return Err("分支名称包含不支持的字符".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_safe_folder_segment(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.starts_with('-')
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains(':')
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        return Err("本地目录名称不合法".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn sanitize_remote_url_for_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(scheme_idx) = trimmed.find("://") {
+        let after_scheme = &trimmed[scheme_idx + 3..];
+        if let Some(at_idx) = after_scheme.find('@') {
+            let slash_idx = after_scheme.find('/').unwrap_or(after_scheme.len());
+            if at_idx < slash_idx {
+                return format!("{}{}", &trimmed[..scheme_idx + 3], &after_scheme[at_idx + 1..]);
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+fn redact_git_secret(text: &str, token: Option<&str>) -> String {
+    let mut cleaned = text.to_string();
+    if let Some(tok) = token.map(str::trim).filter(|s| !s.is_empty()) {
+        cleaned = cleaned.replace(tok, "***");
+        let basic = encode_base64(format!("x-access-token:{tok}").as_bytes());
+        if !basic.is_empty() {
+            cleaned = cleaned.replace(&basic, "***");
+        }
+    }
+    cleaned
+}
+
+fn run_git_cmd_with_token(
+    repo_dir: &Path,
+    args: &[&str],
+    token: Option<&str>,
+) -> Result<std::process::Output, String> {
     let mut cmd = Command::new("git");
-    cmd.current_dir(repo_dir)
-        .args(args)
+    cmd.current_dir(repo_dir);
+    if let Some(tok) = token.map(str::trim).filter(|s| !s.is_empty()) {
+        let encoded = encode_base64(format!("x-access-token:{tok}").as_bytes());
+        cmd.arg("-c")
+            .arg(format!("http.extraheader=AUTHORIZATION: basic {encoded}"));
+    }
+    cmd.args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd.output().map_err(|e| format!("未检测到系统 Git 命令: {e}"))
+}
+
+fn run_git_cmd(repo_dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    run_git_cmd_with_token(repo_dir, args, None)
 }
 
 #[tauri::command]
@@ -9291,6 +9413,7 @@ fn git_repo_status(repo_dir: String) -> Result<GitRepoStatusPayload, String> {
             branch: String::new(),
             changed_count: 0,
             has_remote: false,
+            remote_url: String::new(),
             summary: "工作区目录不存在".to_string(),
         });
     }
@@ -9301,6 +9424,7 @@ fn git_repo_status(repo_dir: String) -> Result<GitRepoStatusPayload, String> {
             branch: String::new(),
             changed_count: 0,
             has_remote: false,
+            remote_url: String::new(),
             summary: "系统未安装 Git".to_string(),
         });
     };
@@ -9311,6 +9435,7 @@ fn git_repo_status(repo_dir: String) -> Result<GitRepoStatusPayload, String> {
             branch: String::new(),
             changed_count: 0,
             has_remote: false,
+            remote_url: String::new(),
             summary: "系统 Git 不可用".to_string(),
         });
     }
@@ -9322,6 +9447,7 @@ fn git_repo_status(repo_dir: String) -> Result<GitRepoStatusPayload, String> {
             branch: String::new(),
             changed_count: 0,
             has_remote: false,
+            remote_url: String::new(),
             summary: "当前工作区尚未初始化 Git 仓库".to_string(),
         });
     }
@@ -9331,7 +9457,7 @@ fn git_repo_status(repo_dir: String) -> Result<GitRepoStatusPayload, String> {
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "HEAD".to_string());
+        .unwrap_or_else(|| "main".to_string());
 
     let changed_count = run_git_cmd(&dir, &["status", "--porcelain"])
         .ok()
@@ -9344,11 +9470,18 @@ fn git_repo_status(repo_dir: String) -> Result<GitRepoStatusPayload, String> {
         })
         .unwrap_or(0);
 
-    let has_remote = run_git_cmd(&dir, &["remote"])
+    let remote_url = run_git_cmd(&dir, &["remote", "get-url", "origin"])
         .ok()
         .filter(|o| o.status.success())
-        .map(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
-        .unwrap_or(false);
+        .map(|o| sanitize_remote_url_for_display(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default();
+
+    let has_remote = !remote_url.is_empty()
+        || run_git_cmd(&dir, &["remote"])
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+            .unwrap_or(false);
 
     let remote_note = if has_remote {
         "已关联远程"
@@ -9367,6 +9500,7 @@ fn git_repo_status(repo_dir: String) -> Result<GitRepoStatusPayload, String> {
         branch,
         changed_count,
         has_remote,
+        remote_url,
         summary,
     })
 }
@@ -9375,9 +9509,11 @@ fn git_repo_status(repo_dir: String) -> Result<GitRepoStatusPayload, String> {
 async fn git_quick_sync(
     repo_dir: String,
     commit_message: Option<String>,
+    token: Option<String>,
 ) -> Result<GitQuickSyncPayload, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let dir = PathBuf::from(repo_dir.trim());
+        let token_ref = token.as_deref().map(str::trim).filter(|s| !s.is_empty());
         if !dir.is_dir() {
             return Err("工作区目录不存在。".to_string());
         }
@@ -9395,8 +9531,8 @@ async fn git_quick_sync(
         if has_changes {
             let add_out = run_git_cmd(&dir, &["add", "-A"])?;
             if !add_out.status.success() {
-                let err = String::from_utf8_lossy(&add_out.stderr).trim().to_string();
-                return Err(format!("Git 暂存失败: {err}"));
+                let err = redact_git_secret(&String::from_utf8_lossy(&add_out.stderr), token_ref);
+                return Err(format!("Git 暂存失败: {}", err.trim()));
             }
             let msg = commit_message
                 .as_deref()
@@ -9410,7 +9546,8 @@ async fn git_quick_sync(
                 let err = String::from_utf8_lossy(&commit_out.stderr).trim().to_string();
                 let out = String::from_utf8_lossy(&commit_out.stdout).trim().to_string();
                 if !out.contains("nothing to commit") && !err.contains("nothing to commit") {
-                    return Err(format!("Git 提交失败: {}", if err.is_empty() { out } else { err }));
+                    let detail = if err.is_empty() { out } else { err };
+                    return Err(format!("Git 提交失败: {}", redact_git_secret(&detail, token_ref)));
                 }
             }
         }
@@ -9422,27 +9559,49 @@ async fn git_quick_sync(
         .map(|o| o.status.success())
         .unwrap_or(false);
 
+        let has_origin = run_git_cmd(&dir, &["remote", "get-url", "origin"])
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+
+        let current_branch = run_git_cmd(&dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty() && s != "HEAD")
+            .unwrap_or_else(|| "main".to_string());
+
         let mut pulled = false;
         let mut pushed = false;
         if has_upstream {
-            let pull_out = run_git_cmd(&dir, &["pull", "--rebase", "--autostash"])?;
+            let pull_out = run_git_cmd_with_token(&dir, &["pull", "--rebase", "--autostash"], token_ref)?;
             if !pull_out.status.success() {
-                let err = String::from_utf8_lossy(&pull_out.stderr).trim().to_string();
-                return Err(format!("Git 拉取远程失败: {err}"));
+                let err = redact_git_secret(&String::from_utf8_lossy(&pull_out.stderr), token_ref);
+                return Err(format!("Git 拉取远程失败: {}", err.trim()));
             }
             pulled = true;
 
-            let push_out = run_git_cmd(&dir, &["push"])?;
+            let push_out = run_git_cmd_with_token(&dir, &["push"], token_ref)?;
             if !push_out.status.success() {
-                let err = String::from_utf8_lossy(&push_out.stderr).trim().to_string();
-                return Err(format!("Git 推送远程失败: {err}"));
+                let err = redact_git_secret(&String::from_utf8_lossy(&push_out.stderr), token_ref);
+                return Err(format!("Git 推送远程失败: {}", err.trim()));
+            }
+            pushed = true;
+        } else if has_origin {
+            let push_out = run_git_cmd_with_token(
+                &dir,
+                &["push", "-u", "origin", &current_branch],
+                token_ref,
+            )?;
+            if !push_out.status.success() {
+                let err = redact_git_secret(&String::from_utf8_lossy(&push_out.stderr), token_ref);
+                return Err(format!("Git 推送远程失败: {}", err.trim()));
             }
             pushed = true;
         }
 
         let message = match (committed, pushed) {
             (true, true) => "已完成本地 Git 提交并推送至远程仓库".to_string(),
-            (true, false) => "已完成本地 Git 提交（当前分支未配置远程上游）".to_string(),
+            (true, false) => "已完成本地 Git 提交（当前仓库尚未配置远程 origin）".to_string(),
             (false, true) => "已与远程 Git 仓库完成拉取与推送同步".to_string(),
             (false, false) => "工作区无新增变更，已是最新状态".to_string(),
         };
@@ -9454,6 +9613,293 @@ async fn git_quick_sync(
             pulled,
             message,
         })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_pull_repo(
+    repo_dir: String,
+    branch: Option<String>,
+    token: Option<String>,
+) -> Result<GitQuickSyncPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = PathBuf::from(repo_dir.trim());
+        let token_ref = token.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        if !dir.is_dir() {
+            return Err("工作区目录不存在。".to_string());
+        }
+        let inside = run_git_cmd(&dir, &["rev-parse", "--is-inside-work-tree"])?;
+        if !inside.status.success() {
+            return Err("当前工作区尚未初始化 Git 仓库，请先初始化或克隆。".to_string());
+        }
+
+        let clean_branch = match branch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(b) => Some(validate_git_branch_name(b)?),
+            None => None,
+        };
+
+        let out = if let Some(ref b) = clean_branch {
+            run_git_cmd_with_token(&dir, &["pull", "--rebase", "--autostash", "origin", b], token_ref)?
+        } else {
+            run_git_cmd_with_token(&dir, &["pull", "--rebase", "--autostash"], token_ref)?
+        };
+        if !out.status.success() {
+            let err = redact_git_secret(&String::from_utf8_lossy(&out.stderr), token_ref);
+            let stdout = redact_git_secret(&String::from_utf8_lossy(&out.stdout), token_ref);
+            let detail = if err.trim().is_empty() { stdout.trim().to_string() } else { err.trim().to_string() };
+            return Err(format!("Git 拉取远程失败: {detail}"));
+        }
+
+        Ok(GitQuickSyncPayload {
+            ok: true,
+            committed: false,
+            pushed: false,
+            pulled: true,
+            message: "已通过本地 Git 拉取远程最新内容".to_string(),
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_clone_repo(
+    remote_url: String,
+    parent_dir: String,
+    folder_name: Option<String>,
+    branch: Option<String>,
+    token: Option<String>,
+) -> Result<GitClonePayload, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let valid_url = validate_git_remote_url(&remote_url)?;
+        let parent = PathBuf::from(parent_dir.trim());
+        let token_ref = token.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        if !parent.is_dir() {
+            return Err("请选择有效的本地保存目录。".to_string());
+        }
+
+        let derived_name = valid_url
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or("repository")
+            .trim_end_matches(".git");
+        let target_segment = match folder_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(name) => validate_safe_folder_segment(name)?,
+            None => validate_safe_folder_segment(derived_name)?,
+        };
+        let target_path = parent.join(&target_segment);
+        if target_path.exists() {
+            return Err(format!(
+                "目标目录已存在: {}，请换一个目录名或直接打开该目录。",
+                clean_display_path(&target_path)
+            ));
+        }
+
+        let clean_branch = match branch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(b) => Some(validate_git_branch_name(b)?),
+            None => None,
+        };
+
+        let mut args: Vec<String> = vec!["clone".to_string()];
+        if let Some(ref b) = clean_branch {
+            args.push("--branch".to_string());
+            args.push(b.clone());
+        }
+        args.push("--".to_string());
+        args.push(valid_url);
+        args.push(target_segment);
+
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = run_git_cmd_with_token(&parent, &arg_refs, token_ref)?;
+        if !out.status.success() {
+            let err = redact_git_secret(&String::from_utf8_lossy(&out.stderr), token_ref);
+            return Err(format!("Git 克隆仓库失败: {}", err.trim()));
+        }
+
+        let detected_branch = run_git_cmd(&target_path, &["rev-parse", "--abbrev-ref", "HEAD"])
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or(clean_branch)
+            .unwrap_or_else(|| "main".to_string());
+
+        Ok(GitClonePayload {
+            ok: true,
+            local_path: clean_display_path(&target_path),
+            branch: detected_branch,
+            message: "已成功通过本地 Git 克隆仓库并挂载到工作区".to_string(),
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn git_init_and_link_remote(
+    repo_dir: String,
+    remote_url: Option<String>,
+    branch: Option<String>,
+    commit_message: Option<String>,
+    token: Option<String>,
+    push_now: Option<bool>,
+) -> Result<GitInitLinkPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = PathBuf::from(repo_dir.trim());
+        let token_ref = token.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        if !dir.is_dir() {
+            return Err("工作区目录不存在。".to_string());
+        }
+        let target_branch = match branch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(b) => validate_git_branch_name(b)?,
+            None => "main".to_string(),
+        };
+        let valid_remote = match remote_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(u) => Some(validate_git_remote_url(u)?),
+            None => None,
+        };
+
+        let inside = run_git_cmd(&dir, &["rev-parse", "--is-inside-work-tree"])?;
+        let mut initialized = false;
+        if !inside.status.success() {
+            let init_out = run_git_cmd(&dir, &["init"])?;
+            if !init_out.status.success() {
+                let err = redact_git_secret(&String::from_utf8_lossy(&init_out.stderr), token_ref);
+                return Err(format!("Git 初始化失败: {}", err.trim()));
+            }
+            initialized = true;
+            let _ = run_git_cmd(&dir, &["checkout", "-B", &target_branch]);
+
+            // Create a sensible default .gitignore if absent
+            let gitignore_path = dir.join(".gitignore");
+            if !gitignore_path.exists() {
+                let _ = fs::write(
+                    &gitignore_path,
+                    ".DS_Store\nThumbs.db\n*.tmp\nnode_modules/\n",
+                );
+            }
+        }
+
+        if let Some(ref url) = valid_remote {
+            let has_origin = run_git_cmd(&dir, &["remote", "get-url", "origin"])
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            let remote_out = if has_origin {
+                run_git_cmd(&dir, &["remote", "set-url", "origin", "--", url])?
+            } else {
+                run_git_cmd(&dir, &["remote", "add", "origin", "--", url])?
+            };
+            if !remote_out.status.success() {
+                let err = redact_git_secret(&String::from_utf8_lossy(&remote_out.stderr), token_ref);
+                return Err(format!("配置 Git 远程仓库失败: {}", err.trim()));
+            }
+        }
+
+        let mut committed = false;
+        let status_out = run_git_cmd(&dir, &["status", "--porcelain"])?;
+        let has_changes = String::from_utf8_lossy(&status_out.stdout)
+            .lines()
+            .any(|l| !l.trim().is_empty());
+        if has_changes {
+            let add_out = run_git_cmd(&dir, &["add", "-A"])?;
+            if !add_out.status.success() {
+                let err = redact_git_secret(&String::from_utf8_lossy(&add_out.stderr), token_ref);
+                return Err(format!("Git 暂存文件失败: {}", err.trim()));
+            }
+            let msg = commit_message
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("chore(marklite): initial sync");
+            let commit_out = run_git_cmd(&dir, &["commit", "-m", msg])?;
+            if commit_out.status.success() {
+                committed = true;
+            } else {
+                let err = String::from_utf8_lossy(&commit_out.stderr).trim().to_string();
+                let out = String::from_utf8_lossy(&commit_out.stdout).trim().to_string();
+                if !out.contains("nothing to commit") && !err.contains("nothing to commit") {
+                    let detail = if err.is_empty() { out } else { err };
+                    return Err(format!(
+                        "Git 提交失败（若首次使用 Git 请先配置 git config --global user.name / user.email）: {}",
+                        redact_git_secret(&detail, token_ref)
+                    ));
+                }
+            }
+        }
+
+        let current_branch = run_git_cmd(&dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty() && s != "HEAD")
+            .unwrap_or_else(|| target_branch.clone());
+
+        let mut pushed = false;
+        if push_now.unwrap_or(true) && valid_remote.is_some() {
+            let push_out = run_git_cmd_with_token(
+                &dir,
+                &["push", "-u", "origin", &current_branch],
+                token_ref,
+            )?;
+            if !push_out.status.success() {
+                let err = redact_git_secret(&String::from_utf8_lossy(&push_out.stderr), token_ref);
+                return Err(format!("Git 推送远程失败: {}", err.trim()));
+            }
+            pushed = true;
+        }
+
+        let resolved_remote = valid_remote
+            .as_deref()
+            .map(sanitize_remote_url_for_display)
+            .unwrap_or_default();
+
+        let message = if pushed {
+            format!("已完成本地 Git 初始化并推送到 {current_branch} 分支")
+        } else if valid_remote.is_some() {
+            format!("已完成本地 Git 初始化并关联远程 origin（分支 {current_branch}）")
+        } else {
+            format!("已完成本地 Git 仓库初始化（分支 {current_branch}）")
+        };
+
+        Ok(GitInitLinkPayload {
+            ok: true,
+            initialized,
+            committed,
+            pushed,
+            branch: current_branch,
+            remote_url: resolved_remote,
+            message,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn pick_sync_parent_directory(
+    app: tauri::AppHandle,
+    default_dir: Option<String>,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut builder = app.dialog().file().set_title("选择克隆保存目录");
+        if let Some(ref d) = default_dir {
+            let p = Path::new(d.trim());
+            if p.is_dir() {
+                builder = builder.set_directory(p);
+            }
+        } else if let Ok(doc_dir) = app.path().document_dir() {
+            if doc_dir.is_dir() {
+                builder = builder.set_directory(doc_dir);
+            }
+        }
+        let Some(folder) = builder.blocking_pick_folder() else {
+            return Ok(None);
+        };
+        let path = folder.into_path().map_err(|e| e.to_string())?;
+        Ok(Some(path.to_string_lossy().into_owned()))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -10134,6 +10580,10 @@ fn main() {
             remove_pdf_runtime,
             git_repo_status,
             git_quick_sync,
+            git_pull_repo,
+            git_clone_repo,
+            git_init_and_link_remote,
+            pick_sync_parent_directory,
             webdav_put_binary,
             webdav_get_binary,
             toggle_quick_launcher,

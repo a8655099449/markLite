@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpRight,
+  CheckCircle2,
   ChevronDown,
   CloudDownload,
   CloudUpload,
@@ -8,12 +10,15 @@ import {
   FileArchive,
   GitBranch,
   Globe,
+  Link2,
+  Lock,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
   SlidersHorizontal,
   Sparkles,
+  Terminal,
   Trash2,
   X,
 } from './ThemedIcons';
@@ -103,10 +108,21 @@ import {
   type WindowsPreviewHandlerStatus,
 } from '../utils/windowsPreviewHandler';
 import {
+  pickNativeSyncParentDir,
   queryWorkspaceGitStatus,
   runWorkspaceGitQuickSync,
   type GitRepoStatusResult,
 } from '../utils/syncBridge';
+import {
+  redactSecretFromText,
+  sanitizeGitHubRepoName,
+  verifyGitHubToken,
+  type GitHubInitCreateRequest,
+  type GitHubProjectSyncRequest,
+  type GitHubPullRequest,
+  type GitHubSyncActionResult,
+} from '../utils/githubSync';
+import type { WorkspaceFolderState } from './Sidebar';
 import { detectClientOs, parseGitHubRepo } from '../utils/updater';
 import { BrandMark } from './BrandMark';
 import { FileTypeIcon } from './FileTypeIcon';
@@ -139,6 +155,16 @@ interface SettingsModalProps {
   onPickDefaultDocDir: () => void;
   onResetDefaultDocDir: () => void;
   workspaceRootPaths?: string[];
+  workspaceFolders?: readonly WorkspaceFolderState[];
+  githubToken?: string;
+  onGithubTokenChange?: (token: string) => void;
+  onPullGitHubRepo?: (req: GitHubPullRequest) => Promise<GitHubSyncActionResult>;
+  onInitAndCreateGitHubRepo?: (
+    req: GitHubInitCreateRequest
+  ) => Promise<GitHubSyncActionResult>;
+  onSyncProjectWithGitHub?: (
+    req: GitHubProjectSyncRequest
+  ) => Promise<GitHubSyncActionResult>;
   onExportWorkspaceZip?: () => void;
   onWebDavPush?: () => Promise<string>;
   onWebDavPull?: () => Promise<string>;
@@ -287,6 +313,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onPickDefaultDocDir,
   onResetDefaultDocDir,
   workspaceRootPaths = [],
+  workspaceFolders = [],
+  githubToken = '',
+  onGithubTokenChange,
+  onPullGitHubRepo,
+  onInitAndCreateGitHubRepo,
+  onSyncProjectWithGitHub,
   onExportWorkspaceZip,
   onWebDavPush,
   onWebDavPull,
@@ -337,6 +369,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [gitBusy, setGitBusy] = useState(false);
   const [syncHint, setSyncHint] = useState<string | null>(null);
   const [webdavBusy, setWebdavBusy] = useState<'push' | 'pull' | null>(null);
+  const [githubSyncMode, setGithubSyncMode] = useState<'pull' | 'init' | 'local-git'>('pull');
+  const [ghPullRepo, setGhPullRepo] = useState('');
+  const [ghPullBranch, setGhPullBranch] = useState('main');
+  const [ghPullViaLocalGit, setGhPullViaLocalGit] = useState(isNative);
+  const [ghCloneParentDir, setGhCloneParentDir] = useState('');
+  const [ghCloneFolderName, setGhCloneFolderName] = useState('');
+  const [ghInitTargetId, setGhInitTargetId] = useState<string>('__open_docs__');
+  const [ghInitRepoName, setGhInitRepoName] = useState('marklite-notes');
+  const [ghInitDesc, setGhInitDesc] = useState('');
+  const [ghInitBranch, setGhInitBranch] = useState('main');
+  const [ghInitPrivate, setGhInitPrivate] = useState(true);
+  const [ghInitUseLocalGit, setGhInitUseLocalGit] = useState(isNative);
+  const [ghLocalGitFolderId, setGhLocalGitFolderId] = useState<string>('');
+  const [ghLocalGitRemoteUrl, setGhLocalGitRemoteUrl] = useState('');
+  const [ghLocalGitCommitMsg, setGhLocalGitCommitMsg] = useState('');
+  const [ghTokenVerifying, setGhTokenVerifying] = useState(false);
+  const [ghVerifiedUser, setGhVerifiedUser] = useState<string | null>(null);
+  const [ghSyncBusy, setGhSyncBusy] = useState<string | null>(null);
+  const [ghSyncNotice, setGhSyncNotice] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
   const [hotkeyStatus, setHotkeyStatus] = useState<GlobalHotkeyStatus | null>(null);
   const [hotkeyBusy, setHotkeyBusy] = useState(false);
   const [clipboardHotkeyStatus, setClipboardHotkeyStatus] =
@@ -1945,65 +1999,708 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                 </div>
 
-                {isNative && primaryWorkspaceDir && (
-                  <div className="border-t border-hairline/70 pt-4 flex items-center justify-between gap-4">
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex items-center gap-1.5 text-xs font-medium text-ink">
+                {/* GitHub Cloud Sync & Local Git Hub */}
+                <div
+                  data-testid="settings-github-sync-card"
+                  className="border-t border-hairline/70 pt-4 space-y-3.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
                         <GitBranch
-                          className="w-3.5 h-3.5 text-ink-muted shrink-0"
+                          className="w-3.5 h-3.5 text-accent shrink-0"
                           aria-hidden="true"
                         />
-                        <span className="truncate">
-                          {tr('系统 Git 工作区同步', 'Local Git Workspace Sync')}
+                        <span>
+                          {tr('GitHub 云同步 & 本地 Git', 'GitHub Cloud Sync & Local Git')}
                         </span>
                       </div>
-                      <div className="text-[11px] text-ink-muted truncate tabular-nums">
-                        {gitStatus
-                          ? gitStatus.isRepo
-                            ? tr(
-                                `${gitStatus.branch || 'HEAD'} · ${gitStatus.changedCount} 项变更 · ${gitStatus.hasRemote ? '已关联远端' : '仅本地仓库'}`,
-                                `${gitStatus.branch || 'HEAD'} · ${gitStatus.changedCount} changes · ${gitStatus.hasRemote ? 'Remote linked' : 'Local repo'}`
-                              )
-                            : gitStatus.summary
-                          : tr('正在检测本机 Git 仓库状态...', 'Checking local Git repository status...')}
-                      </div>
+                      <p className="text-[11px] text-ink-muted mt-0.5">
+                        {tr(
+                          '拉取远程 GitHub 仓库内容、使用 Token 初始化并创建仓库，或直接调用本机 Git 指令同步',
+                          'Pull a GitHub repository, create & initialize a new repo with a token, or run local Git commands'
+                        )}
+                      </p>
                     </div>
-                    {gitStatus?.available && gitStatus.isRepo && (
+                  </div>
+
+                  {/* Session-only GitHub Token Bar */}
+                  <div className="rounded-xl border border-hairline bg-subtle/25 p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="settings-github-token-input"
+                        className="text-[11px] font-medium text-ink flex items-center gap-1.5"
+                      >
+                        <Lock className="w-3 h-3 text-ink-muted" />
+                        <span>
+                          {tr('GitHub Token（仅当前会话内存保存）', 'GitHub Token (Session Memory Only)')}
+                        </span>
+                      </label>
+                      {ghVerifiedUser && (
+                        <span
+                          data-testid="settings-github-verified-user"
+                          className="inline-flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400 font-medium"
+                        >
+                          <CheckCircle2 className="w-3 h-3" />@{ghVerifiedUser}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        id="settings-github-token-input"
+                        data-testid="settings-github-token-input"
+                        type="password"
+                        autoComplete="off"
+                        value={githubToken}
+                        onChange={(e) => {
+                          onGithubTokenChange?.(e.target.value);
+                          if (ghVerifiedUser) setGhVerifiedUser(null);
+                        }}
+                        placeholder="ghp_xxx / github_pat_xxx"
+                        spellCheck={false}
+                        className="flex-1 min-w-0 px-3 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
+                      />
                       <button
                         type="button"
-                        disabled={gitBusy}
+                        data-testid="settings-github-verify-btn"
+                        disabled={ghTokenVerifying || !githubToken.trim()}
                         onClick={async () => {
-                          setGitBusy(true);
-                          setSyncHint(null);
+                          const clean = githubToken.trim();
+                          if (!clean) return;
+                          setGhTokenVerifying(true);
+                          setGhSyncNotice(null);
                           try {
-                            const res = await runWorkspaceGitQuickSync({
-                              repoDir: primaryWorkspaceDir,
+                            const user = await verifyGitHubToken(clean);
+                            setGhVerifiedUser(user.login);
+                            setGhSyncNotice({
+                              kind: 'success',
+                              text: tr(
+                                `GitHub Token 验证成功：@${user.login}（仅保存在当前会话内存，关闭后自动清除）`,
+                                `Verified GitHub token for @${user.login} (kept in memory for this session only)`
+                              ),
                             });
-                            setSyncHint(res.message);
-                            const refreshed =
-                              await queryWorkspaceGitStatus(
-                                primaryWorkspaceDir
-                              );
-                            setGitStatus(refreshed);
                           } catch (err) {
-                            setSyncHint(
-                              err instanceof Error
-                                ? err.message
-                                : tr('Git 同步失败', 'Git sync failed')
-                            );
+                            setGhVerifiedUser(null);
+                            setGhSyncNotice({
+                              kind: 'error',
+                              text: redactSecretFromText(
+                                err instanceof Error ? err.message : String(err),
+                                clean
+                              ),
+                            });
                           } finally {
-                            setGitBusy(false);
+                            setGhTokenVerifying(false);
                           }
                         }}
-                        className="px-3 py-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs font-medium text-ink disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        className="px-3 py-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs text-ink disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                       >
-                        {gitBusy
-                          ? tr('同步中...', 'Syncing...')
-                          : tr('Git 提交并同步', 'Git Commit & Sync')}
+                        {ghTokenVerifying
+                          ? tr('验证中...', 'Verifying...')
+                          : tr('验证 Token', 'Verify Token')}
                       </button>
-                    )}
+                    </div>
                   </div>
-                )}
+
+                  {/* Mode Switcher */}
+                  <div
+                    role="tablist"
+                    aria-label={tr('GitHub 同步模式', 'GitHub sync mode')}
+                    className="flex items-center gap-1.5 flex-wrap"
+                  >
+                    {(
+                      [
+                        { id: 'pull', label: tr('拉取远程仓库', 'Pull Remote Repo') },
+                        { id: 'init', label: tr('初始化并创建仓库', 'Init & Create Repo') },
+                        { id: 'local-git', label: tr('本地 Git 指令', 'Local Git CLI') },
+                      ] as const
+                    ).map((tab) => {
+                      const active = githubSyncMode === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          data-testid={`sync-tab-${tab.id}`}
+                          onClick={() => {
+                            setGithubSyncMode(tab.id);
+                            setGhSyncNotice(null);
+                            if (tab.id === 'init') {
+                              const firstFolder = workspaceFolders[0];
+                              if (firstFolder && ghInitTargetId === '__open_docs__') {
+                                setGhInitTargetId(firstFolder.id);
+                                setGhInitRepoName(
+                                  sanitizeGitHubRepoName(firstFolder.folderName, 'marklite-notes')
+                                );
+                              }
+                            } else if (tab.id === 'local-git') {
+                              const localFolder = workspaceFolders.find((f) => Boolean(f.rootPath));
+                              if (localFolder && !ghLocalGitFolderId) {
+                                setGhLocalGitFolderId(localFolder.id);
+                              }
+                            }
+                          }}
+                          className={`px-3 py-1.5 rounded-lg text-xs transition-colors cursor-pointer whitespace-nowrap ${
+                            active
+                              ? 'bg-accent text-accent-fg font-medium'
+                              : 'bg-subtle/70 text-ink-secondary hover:text-ink hover:bg-subtle'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Mode 1: Pull Remote GitHub Repo */}
+                  {githubSyncMode === 'pull' && (
+                    <div className="rounded-xl border border-hairline bg-canvas/70 p-3.5 space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <input
+                          type="text"
+                          data-testid="sync-pull-repo-input"
+                          aria-label={tr('GitHub 仓库地址', 'GitHub Repository')}
+                          value={ghPullRepo}
+                          onChange={(e) => setGhPullRepo(e.target.value)}
+                          placeholder="owner/repo 或 https://github.com/owner/repo"
+                          spellCheck={false}
+                          className="sm:col-span-2 px-3 py-1.5 text-xs font-code rounded-lg bg-surface border border-hairline text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
+                        />
+                        <input
+                          type="text"
+                          data-testid="sync-pull-branch-input"
+                          aria-label={tr('分支名', 'Branch Name')}
+                          value={ghPullBranch}
+                          onChange={(e) => setGhPullBranch(e.target.value)}
+                          placeholder="main"
+                          spellCheck={false}
+                          className="px-3 py-1.5 text-xs font-code rounded-lg bg-surface border border-hairline text-ink placeholder:text-ink-muted/60 focus:outline-none focus:border-accent"
+                        />
+                      </div>
+
+                      {isNative && (
+                        <div className="space-y-2">
+                          <div className="flex flex-wrap items-center gap-3 text-xs">
+                            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-ink-secondary">
+                              <input
+                                type="radio"
+                                name="gh-pull-mode"
+                                checked={ghPullViaLocalGit}
+                                onChange={() => setGhPullViaLocalGit(true)}
+                                className="accent-current"
+                              />
+                              <span>{tr('使用本地 git clone 克隆到磁盘', 'Clone to disk via local git')}</span>
+                            </label>
+                            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-ink-secondary">
+                              <input
+                                type="radio"
+                                name="gh-pull-mode"
+                                checked={!ghPullViaLocalGit}
+                                onChange={() => setGhPullViaLocalGit(false)}
+                                className="accent-current"
+                              />
+                              <span>{tr('通过 GitHub API 直接拉取挂载', 'Pull directly via GitHub API')}</span>
+                            </label>
+                          </div>
+
+                          {ghPullViaLocalGit && (
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                              <div className="sm:col-span-2 flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  value={ghCloneParentDir}
+                                  onChange={(e) => setGhCloneParentDir(e.target.value)}
+                                  placeholder={tr('本地保存父目录（留空点击右侧选择）', 'Local parent directory')}
+                                  className="flex-1 min-w-0 px-3 py-1.5 text-xs font-code rounded-lg bg-surface border border-hairline text-ink focus:outline-none focus:border-accent"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const picked = await pickNativeSyncParentDir(
+                                      ghCloneParentDir || settings.defaultDocDir
+                                    );
+                                    if (picked) setGhCloneParentDir(picked);
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg border border-hairline bg-surface hover:bg-subtle text-xs text-ink whitespace-nowrap cursor-pointer"
+                                >
+                                  {tr('选择目录', 'Browse')}
+                                </button>
+                              </div>
+                              <input
+                                type="text"
+                                value={ghCloneFolderName}
+                                onChange={(e) => setGhCloneFolderName(e.target.value)}
+                                placeholder={tr('子目录名（可选）', 'Folder name (optional)')}
+                                className="px-3 py-1.5 text-xs font-code rounded-lg bg-surface border border-hairline text-ink focus:outline-none focus:border-accent"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] text-ink-muted">
+                          {tr(
+                            '公开仓库无需 Token 即可拉取；私有仓库请在上方填写 Token 或配置本机 Git SSH。',
+                            'Public repos pull without a token; private repos require a token or local SSH.'
+                          )}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="sync-pull-submit-btn"
+                          disabled={Boolean(ghSyncBusy) || !ghPullRepo.trim() || !onPullGitHubRepo}
+                          onClick={async () => {
+                            if (!onPullGitHubRepo) return;
+                            setGhSyncBusy('pull');
+                            setGhSyncNotice(null);
+                            try {
+                              let parentDir = ghCloneParentDir.trim();
+                              if (isNative && ghPullViaLocalGit && !parentDir) {
+                                const picked = await pickNativeSyncParentDir(settings.defaultDocDir);
+                                if (!picked) {
+                                  setGhSyncBusy(null);
+                                  return;
+                                }
+                                parentDir = picked;
+                                setGhCloneParentDir(picked);
+                              }
+                              const res = await onPullGitHubRepo({
+                                repoInput: ghPullRepo.trim(),
+                                branch: ghPullBranch.trim() || undefined,
+                                token: githubToken.trim() || undefined,
+                                mode: isNative && ghPullViaLocalGit ? 'git-clone' : 'api',
+                                parentDir: parentDir || undefined,
+                                folderName: ghCloneFolderName.trim() || undefined,
+                              });
+                              setGhSyncNotice({
+                                kind: res.ok ? 'success' : 'error',
+                                text: res.message,
+                              });
+                            } catch (err) {
+                              setGhSyncNotice({
+                                kind: 'error',
+                                text: redactSecretFromText(
+                                  err instanceof Error ? err.message : String(err),
+                                  githubToken
+                                ),
+                              });
+                            } finally {
+                              setGhSyncBusy(null);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-accent text-accent-fg text-xs font-medium hover:opacity-90 disabled:opacity-40 transition-opacity whitespace-nowrap cursor-pointer"
+                        >
+                          <CloudDownload className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>
+                            {ghSyncBusy === 'pull'
+                              ? tr('正在拉取同步...', 'Pulling...')
+                              : tr('拉取并挂载项目', 'Pull & Mount Project')}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Mode 2: Initialize Project & Create GitHub Repo */}
+                  {githubSyncMode === 'init' && (
+                    <div className="rounded-xl border border-hairline bg-canvas/70 p-3.5 space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] text-ink-muted mb-1">
+                            {tr('选择要初始化的项目', 'Source Project')}
+                          </label>
+                          <select
+                            data-testid="sync-init-project-select"
+                            value={ghInitTargetId}
+                            onChange={(e) => {
+                              const nextId = e.target.value;
+                              setGhInitTargetId(nextId);
+                              const matched = workspaceFolders.find((f) => f.id === nextId);
+                              if (matched) {
+                                setGhInitRepoName(
+                                  sanitizeGitHubRepoName(matched.folderName, 'marklite-notes')
+                                );
+                              }
+                            }}
+                            className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-surface border border-hairline text-ink focus:outline-none focus:border-accent"
+                          >
+                            {workspaceFolders.map((f) => (
+                              <option key={f.id} value={f.id}>
+                                {f.folderName}
+                                {f.githubSync?.repo ? ` (${f.githubSync.repo})` : ''}
+                              </option>
+                            ))}
+                            <option value="__open_docs__">
+                              {tr('当前已打开的文档（新建同步项目）', 'Currently Open Documents')}
+                            </option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-ink-muted mb-1">
+                            {tr('新建 GitHub 仓库名', 'New GitHub Repository Name')}
+                          </label>
+                          <input
+                            type="text"
+                            data-testid="sync-init-repo-name"
+                            value={ghInitRepoName}
+                            onChange={(e) => setGhInitRepoName(e.target.value)}
+                            placeholder="my-marklite-notes"
+                            spellCheck={false}
+                            className="w-full px-3 py-1.5 text-xs font-code rounded-lg bg-surface border border-hairline text-ink focus:outline-none focus:border-accent"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <input
+                          type="text"
+                          value={ghInitDesc}
+                          onChange={(e) => setGhInitDesc(e.target.value)}
+                          placeholder={tr('仓库简介（可选）', 'Repository description (optional)')}
+                          className="sm:col-span-2 px-3 py-1.5 text-xs rounded-lg bg-surface border border-hairline text-ink focus:outline-none focus:border-accent"
+                        />
+                        <input
+                          type="text"
+                          value={ghInitBranch}
+                          onChange={(e) => setGhInitBranch(e.target.value)}
+                          placeholder="main"
+                          spellCheck={false}
+                          className="px-3 py-1.5 text-xs font-code rounded-lg bg-surface border border-hairline text-ink focus:outline-none focus:border-accent"
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-3 text-xs text-ink-secondary">
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={ghInitPrivate}
+                              onChange={(e) => setGhInitPrivate(e.target.checked)}
+                              className="accent-current"
+                            />
+                            {ghInitPrivate ? (
+                              <Lock className="w-3 h-3 text-ink-muted" />
+                            ) : (
+                              <Globe className="w-3 h-3 text-ink-muted" />
+                            )}
+                            <span>{tr('私有仓库 (Private)', 'Private repo')}</span>
+                          </label>
+                          {isNative && (
+                            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={ghInitUseLocalGit}
+                                onChange={(e) => setGhInitUseLocalGit(e.target.checked)}
+                                className="accent-current"
+                              />
+                              <span>{tr('使用本地 Git 初始化并推送', 'Init & push via local Git')}</span>
+                            </label>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          data-testid="sync-init-submit-btn"
+                          disabled={
+                            Boolean(ghSyncBusy) ||
+                            !ghInitRepoName.trim() ||
+                            !onInitAndCreateGitHubRepo
+                          }
+                          onClick={async () => {
+                            if (!onInitAndCreateGitHubRepo) return;
+                            const cleanToken = githubToken.trim();
+                            if (!cleanToken) {
+                              setGhSyncNotice({
+                                kind: 'error',
+                                text: tr(
+                                  '创建 GitHub 仓库请先在上方填写具备 repo 权限的 GitHub Token',
+                                  'Please enter a GitHub Token with repo scope above to create a repository.'
+                                ),
+                              });
+                              return;
+                            }
+                            setGhSyncBusy('init');
+                            setGhSyncNotice(null);
+                            try {
+                              const res = await onInitAndCreateGitHubRepo({
+                                folderId: ghInitTargetId,
+                                repoName: ghInitRepoName.trim(),
+                                description: ghInitDesc.trim() || undefined,
+                                isPrivate: ghInitPrivate,
+                                branch: ghInitBranch.trim() || 'main',
+                                token: cleanToken,
+                                useLocalGit: isNative && ghInitUseLocalGit,
+                              });
+                              setGhSyncNotice({
+                                kind: res.ok ? 'success' : 'error',
+                                text: res.message,
+                              });
+                            } catch (err) {
+                              setGhSyncNotice({
+                                kind: 'error',
+                                text: redactSecretFromText(
+                                  err instanceof Error ? err.message : String(err),
+                                  cleanToken
+                                ),
+                              });
+                            } finally {
+                              setGhSyncBusy(null);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-accent text-accent-fg text-xs font-medium hover:opacity-90 disabled:opacity-40 transition-opacity whitespace-nowrap cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>
+                            {ghSyncBusy === 'init'
+                              ? tr('创建并推送中...', 'Creating & Pushing...')
+                              : tr('创建 GitHub 仓库并推送', 'Create Repo & Push')}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Mode 3: Direct Local Git Commands */}
+                  {githubSyncMode === 'local-git' && (() => {
+                    const localFolders = workspaceFolders.filter((f) => Boolean(f.rootPath));
+                    const activeLocalFolder =
+                      localFolders.find((f) => f.id === ghLocalGitFolderId) ||
+                      localFolders[0] ||
+                      null;
+                    return (
+                      <div className="rounded-xl border border-hairline bg-canvas/70 p-3.5 space-y-3">
+                        {!isNative ? (
+                          <div className="flex items-start gap-2 text-xs text-ink-muted leading-relaxed">
+                            <Terminal className="w-4 h-4 shrink-0 mt-0.5 text-ink-secondary" />
+                            <span>
+                              {tr(
+                                '浏览器沙盒无法直接执行本机 git 命令。网页端请直接使用上方「拉取远程仓库」或「初始化并创建仓库」通过 GitHub API 完成同步；在桌面客户端中可直接调用本机 git init / clone / pull / push 指令。',
+                                'Browser sandboxes cannot invoke local git CLI directly. Use Pull Remote Repo or Init & Create Repo via GitHub API in browser, or use the desktop app for native git commands.'
+                              )}
+                            </span>
+                          </div>
+                        ) : !activeLocalFolder ? (
+                          <div className="text-xs text-ink-muted">
+                            {tr(
+                              '请先在左侧侧边栏打开一个本地文件夹项目，即可直接对其执行 git init / pull / commit & push。',
+                              'Open a local workspace folder in the sidebar first to run local git commands.'
+                            )}
+                          </div>
+                        ) : (
+                          <>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0 flex-1">
+                                <Terminal className="w-3.5 h-3.5 text-ink-muted shrink-0" />
+                                <select
+                                  value={activeLocalFolder.id}
+                                  onChange={(e) => {
+                                    const nextId = e.target.value;
+                                    setGhLocalGitFolderId(nextId);
+                                    const nextFolder = localFolders.find((f) => f.id === nextId);
+                                    if (nextFolder?.rootPath) {
+                                      void queryWorkspaceGitStatus(nextFolder.rootPath).then(
+                                        setGitStatus
+                                      );
+                                    }
+                                  }}
+                                  className="px-2.5 py-1 text-xs rounded-lg bg-surface border border-hairline text-ink focus:outline-none focus:border-accent"
+                                >
+                                  {localFolders.map((f) => (
+                                    <option key={f.id} value={f.id}>
+                                      {f.folderName}
+                                    </option>
+                                  ))}
+                                </select>
+                                <span className="text-[11px] text-ink-muted truncate">
+                                  {gitStatus
+                                    ? gitStatus.summary
+                                    : tr('正在检测本机 Git 状态...', 'Checking Git status...')}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <input
+                                type="text"
+                                value={ghLocalGitRemoteUrl}
+                                onChange={(e) => setGhLocalGitRemoteUrl(e.target.value)}
+                                placeholder={
+                                  gitStatus?.remoteUrl ||
+                                  tr('远程仓库地址（git init / 关联 origin 时填写）', 'Remote URL (for git init / origin)')
+                                }
+                                spellCheck={false}
+                                className="px-3 py-1.5 text-xs font-code rounded-lg bg-surface border border-hairline text-ink focus:outline-none focus:border-accent"
+                              />
+                              <input
+                                type="text"
+                                value={ghLocalGitCommitMsg}
+                                onChange={(e) => setGhLocalGitCommitMsg(e.target.value)}
+                                placeholder={tr('提交说明（默认 quick sync）', 'Commit message (optional)')}
+                                className="px-3 py-1.5 text-xs rounded-lg bg-surface border border-hairline text-ink focus:outline-none focus:border-accent"
+                              />
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={Boolean(ghSyncBusy) || !onSyncProjectWithGitHub}
+                                onClick={async () => {
+                                  if (!onSyncProjectWithGitHub) return;
+                                  setGhSyncBusy('local-pull');
+                                  setGhSyncNotice(null);
+                                  try {
+                                    const res = await onSyncProjectWithGitHub({
+                                      folderId: activeLocalFolder.id,
+                                      action: 'pull',
+                                      token: githubToken.trim() || undefined,
+                                      useLocalGit: true,
+                                    });
+                                    setGhSyncNotice({
+                                      kind: res.ok ? 'success' : 'error',
+                                      text: res.message,
+                                    });
+                                    if (activeLocalFolder.rootPath) {
+                                      setGitStatus(
+                                        await queryWorkspaceGitStatus(activeLocalFolder.rootPath)
+                                      );
+                                    }
+                                  } catch (err) {
+                                    setGhSyncNotice({
+                                      kind: 'error',
+                                      text: redactSecretFromText(
+                                        err instanceof Error ? err.message : String(err),
+                                        githubToken
+                                      ),
+                                    });
+                                  } finally {
+                                    setGhSyncBusy(null);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-hairline bg-surface hover:bg-subtle text-xs text-ink disabled:opacity-40 cursor-pointer"
+                              >
+                                <CloudDownload className="w-3.5 h-3.5" />
+                                <span>{tr('git pull 拉取', 'git pull')}</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={Boolean(ghSyncBusy) || gitBusy}
+                                onClick={async () => {
+                                  setGitBusy(true);
+                                  setGhSyncNotice(null);
+                                  try {
+                                    const res = onSyncProjectWithGitHub
+                                      ? await onSyncProjectWithGitHub({
+                                          folderId: activeLocalFolder.id,
+                                          action: 'push',
+                                          commitMessage: ghLocalGitCommitMsg.trim() || undefined,
+                                          token: githubToken.trim() || undefined,
+                                          useLocalGit: true,
+                                        })
+                                      : await runWorkspaceGitQuickSync({
+                                          repoDir: activeLocalFolder.rootPath || primaryWorkspaceDir,
+                                          commitMessage: ghLocalGitCommitMsg.trim() || undefined,
+                                          token: githubToken.trim() || undefined,
+                                        });
+                                    setGhSyncNotice({
+                                      kind: res.ok ? 'success' : 'error',
+                                      text: res.message,
+                                    });
+                                    if (activeLocalFolder.rootPath) {
+                                      setGitStatus(
+                                        await queryWorkspaceGitStatus(activeLocalFolder.rootPath)
+                                      );
+                                    }
+                                  } catch (err) {
+                                    setGhSyncNotice({
+                                      kind: 'error',
+                                      text: redactSecretFromText(
+                                        err instanceof Error ? err.message : String(err),
+                                        githubToken
+                                      ),
+                                    });
+                                  } finally {
+                                    setGitBusy(false);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-accent-fg text-xs font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                              >
+                                <CloudUpload className="w-3.5 h-3.5" />
+                                <span>
+                                  {gitBusy
+                                    ? tr('同步中...', 'Syncing...')
+                                    : tr('git 提交并推送', 'git commit & push')}
+                                </span>
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={Boolean(ghSyncBusy) || !onSyncProjectWithGitHub}
+                                onClick={async () => {
+                                  if (!onSyncProjectWithGitHub) return;
+                                  setGhSyncBusy('local-init');
+                                  setGhSyncNotice(null);
+                                  try {
+                                    const res = await onSyncProjectWithGitHub({
+                                      folderId: activeLocalFolder.id,
+                                      action: 'init-local-git',
+                                      repoInput: ghLocalGitRemoteUrl.trim() || undefined,
+                                      commitMessage: ghLocalGitCommitMsg.trim() || undefined,
+                                      token: githubToken.trim() || undefined,
+                                      useLocalGit: true,
+                                    });
+                                    setGhSyncNotice({
+                                      kind: res.ok ? 'success' : 'error',
+                                      text: res.message,
+                                    });
+                                    if (activeLocalFolder.rootPath) {
+                                      setGitStatus(
+                                        await queryWorkspaceGitStatus(activeLocalFolder.rootPath)
+                                      );
+                                    }
+                                  } catch (err) {
+                                    setGhSyncNotice({
+                                      kind: 'error',
+                                      text: redactSecretFromText(
+                                        err instanceof Error ? err.message : String(err),
+                                        githubToken
+                                      ),
+                                    });
+                                  } finally {
+                                    setGhSyncBusy(null);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-hairline bg-surface hover:bg-subtle text-xs text-ink-secondary hover:text-ink disabled:opacity-40 cursor-pointer"
+                              >
+                                <Link2 className="w-3.5 h-3.5" />
+                                <span>{tr('git init 初始化/关联远程', 'git init & link remote')}</span>
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  {ghSyncNotice && (
+                    <div
+                      role={ghSyncNotice.kind === 'error' ? 'alert' : 'status'}
+                      data-testid="settings-github-sync-notice"
+                      className={`flex items-start gap-2 px-3 py-2 rounded-xl border text-xs leading-relaxed ${
+                        ghSyncNotice.kind === 'success'
+                          ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                          : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                      }`}
+                    >
+                      {ghSyncNotice.kind === 'success' ? (
+                        <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                      ) : (
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      )}
+                      <span className="break-all">{ghSyncNotice.text}</span>
+                    </div>
+                  )}
+                </div>
 
                 <div className="border-t border-hairline/70 pt-4 space-y-3">
                   <div className="flex items-baseline justify-between gap-2">

@@ -42,6 +42,7 @@ import {
   Sidebar,
   type WorkspaceFolderState,
 } from './components/Sidebar';
+import type { ProjectSettingsUpdatePayload } from './components/ProjectSettingsModal';
 import { SourceEditor, type SourceEditorHandle } from './components/SourceEditor';
 import { StructuredFileBar } from './components/StructuredFileBar';
 import { TopHeader } from './components/TopHeader';
@@ -313,10 +314,35 @@ import {
   filterTreeByProjectAllowedTypes,
   getWorkspaceFolderPersistKey,
   normalizeAllowedFileTypes,
+  normalizeDefaultFileType,
+  normalizeProjectGitHubSync,
   parseProjectSettingsMap,
   serializeProjectSettingsMap,
+  type ProjectDefaultFileTypeId,
   type ProjectFileTypeId,
+  type ProjectGitHubSyncConfig,
+  type ProjectSettingsEntry,
 } from './utils/projectFilter';
+import {
+  buildVirtualFilesFromGitHubPull,
+  createGitHubRepository,
+  fetchGitHubRepoFiles,
+  isSyncableRepoPath,
+  parseGitHubRepoInput,
+  pushFilesToGitHubRepo,
+  redactSecretFromText,
+  type GitHubInitCreateRequest,
+  type GitHubProjectSyncRequest,
+  type GitHubPullRequest,
+  type GitHubSyncActionResult,
+  type GitHubUploadFile,
+} from './utils/githubSync';
+import {
+  runWorkspaceGitClone,
+  runWorkspaceGitInitAndLink,
+  runWorkspaceGitPull,
+  runWorkspaceGitQuickSync,
+} from './utils/syncBridge';
 
 const STORAGE_KEYS = {
   docs: 'marklite_docs_v2',
@@ -349,31 +375,53 @@ function loadInitialRecentFiles(): RecentFileEntry[] {
   return [];
 }
 
-function resolveSavedAllowedTypesForFolder(
+function resolveSavedProjectSettingsForFolder(
   folder: { id: string; folderName: string; rootPath?: string },
-  inlineAllowed?: readonly string[] | null
-): ProjectFileTypeId[] | undefined {
+  inline?: {
+    allowedFileTypes?: readonly string[] | null;
+    defaultFileType?: unknown;
+    githubSync?: unknown;
+  }
+): ProjectSettingsEntry {
   const map = parseProjectSettingsMap(
     safeLocalStorage.getItem(PROJECT_SETTINGS_STORAGE_KEY)
   );
   const key = getWorkspaceFolderPersistKey(folder);
-  if (map[key]?.allowedFileTypes) {
-    return map[key].allowedFileTypes;
-  }
-  return normalizeAllowedFileTypes(inlineAllowed);
+  const saved = map[key];
+  const allowedFileTypes =
+    saved?.allowedFileTypes ?? normalizeAllowedFileTypes(inline?.allowedFileTypes);
+  const defaultFileType =
+    saved?.defaultFileType ?? normalizeDefaultFileType(inline?.defaultFileType);
+  const githubSync =
+    saved?.githubSync ?? normalizeProjectGitHubSync(inline?.githubSync);
+  const entry: ProjectSettingsEntry = {};
+  if (allowedFileTypes) entry.allowedFileTypes = allowedFileTypes;
+  if (defaultFileType) entry.defaultFileType = defaultFileType;
+  if (githubSync) entry.githubSync = githubSync;
+  return entry;
 }
 
-function persistAllowedTypesForFolder(
+function persistProjectSettingsForFolder(
   folder: { id: string; folderName: string; rootPath?: string },
-  allowedFileTypes: ProjectFileTypeId[] | undefined
+  patch: {
+    allowedFileTypes?: ProjectFileTypeId[] | undefined;
+    defaultFileType?: ProjectDefaultFileTypeId | undefined;
+    githubSync?: ProjectGitHubSyncConfig | undefined;
+  }
 ): void {
   const map = parseProjectSettingsMap(
     safeLocalStorage.getItem(PROJECT_SETTINGS_STORAGE_KEY)
   );
   const key = getWorkspaceFolderPersistKey(folder);
-  const normalized = normalizeAllowedFileTypes(allowedFileTypes);
-  if (normalized) {
-    map[key] = { allowedFileTypes: normalized };
+  const nextEntry: ProjectSettingsEntry = {};
+  const allowed = normalizeAllowedFileTypes(patch.allowedFileTypes);
+  const defaultType = normalizeDefaultFileType(patch.defaultFileType);
+  const syncCfg = normalizeProjectGitHubSync(patch.githubSync);
+  if (allowed) nextEntry.allowedFileTypes = allowed;
+  if (defaultType) nextEntry.defaultFileType = defaultType;
+  if (syncCfg) nextEntry.githubSync = syncCfg;
+  if (Object.keys(nextEntry).length > 0) {
+    map[key] = nextEntry;
   } else {
     delete map[key];
   }
@@ -381,6 +429,146 @@ function persistAllowedTypesForFolder(
     PROJECT_SETTINGS_STORAGE_KEY,
     serializeProjectSettingsMap(map)
   );
+}
+
+async function collectUploadFilesFromWorkspaceFolder(
+  folder: WorkspaceFolderState | null,
+  openDocuments: readonly MarkdownDocument[]
+): Promise<GitHubUploadFile[]> {
+  const byPath = new Map<string, Uint8Array>();
+  const encoder = new TextEncoder();
+
+  if (folder) {
+    if (isVirtualWorkspaceRoot(folder.rootDirHandle)) {
+      for (const [relPath, file] of folder.rootDirHandle.filesMap.entries()) {
+        const cleanRel = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!isSyncableRepoPath(cleanRel).allowed) continue;
+        try {
+          const buf = await file.arrayBuffer();
+          byPath.set(cleanRel, new Uint8Array(buf));
+        } catch {
+          // Skip unreadable virtual entry
+        }
+      }
+      // Prefer fresher in-memory edits from open documents belonging to this virtual folder
+      const prefix = `${folder.folderName}/`;
+      for (const doc of openDocuments) {
+        if (!doc.filePath) continue;
+        const norm = doc.filePath.replace(/\\/g, '/');
+        let rel = '';
+        if (norm.startsWith(prefix)) {
+          rel = norm.slice(prefix.length);
+        } else if (byPath.has(norm)) {
+          rel = norm;
+        }
+        if (rel && isSyncableRepoPath(rel).allowed) {
+          const kind = getDocumentKind(doc);
+          if (kind === 'markdown' || kind === 'todo' || kind === 'diary') {
+            byPath.set(rel, encoder.encode(doc.content));
+          }
+        }
+      }
+    } else if (
+      folder.rootDirHandle &&
+      typeof (folder.rootDirHandle as { values?: unknown }).values === 'function'
+    ) {
+      const walkDir = async (dirHandle: unknown, prefixPath: string) => {
+        const iterable = dirHandle as {
+          values: () => AsyncIterable<{
+            kind: 'file' | 'directory';
+            name: string;
+            getFile?: () => Promise<File>;
+          }>;
+        };
+        for await (const entry of iterable.values()) {
+          if (entry.name.startsWith('.') && entry.name !== '.gitignore') continue;
+          const rel = prefixPath ? `${prefixPath}/${entry.name}` : entry.name;
+          if (entry.kind === 'directory') {
+            if (entry.name === 'node_modules' || entry.name === '.git') continue;
+            await walkDir(entry, rel);
+          } else if (entry.kind === 'file' && entry.getFile && isSyncableRepoPath(rel).allowed) {
+            try {
+              const f = await entry.getFile();
+              byPath.set(rel, new Uint8Array(await f.arrayBuffer()));
+            } catch {
+              // Skip unreadable file
+            }
+          }
+        }
+      };
+      await walkDir(folder.rootDirHandle, '');
+    } else if (folder.rootPath && isTauriNativeClient()) {
+      const walkEntries = async (entries: readonly WorkspaceTreeEntry[]) => {
+        for (const entry of entries) {
+          if (entry.isDir && entry.children) {
+            await walkEntries(entry.children);
+          } else if (!entry.isDir && entry.fullPath) {
+            const rel = (entry.relativePath || entry.name)
+              .replace(/\\/g, '/')
+              .replace(/^\/+/, '');
+            if (!isSyncableRepoPath(rel).allowed) continue;
+            try {
+              const bin = await readLocalBinaryFile(entry.fullPath);
+              if (bin) {
+                byPath.set(rel, bin);
+              } else {
+                const txt = await readLocalFileContent(entry.fullPath);
+                if (txt !== null) {
+                  byPath.set(rel, encoder.encode(txt));
+                }
+              }
+            } catch {
+              // Skip unreadable disk file
+            }
+          }
+        }
+      };
+      await walkEntries(folder.entries);
+    }
+  } else {
+    // Initialize from currently open text/markdown/todo/diary documents
+    const usedNames = new Set<string>();
+    for (const doc of openDocuments) {
+      const kind = getDocumentKind(doc);
+      if (kind !== 'markdown' && kind !== 'todo' && kind !== 'diary') {
+        continue;
+      }
+      const ext =
+        kind === 'todo'
+          ? '.todo'
+          : kind === 'diary'
+            ? '.diary'
+            : doc.filePath && /\.[a-z0-9]+$/i.test(doc.filePath)
+              ? doc.filePath.slice(doc.filePath.lastIndexOf('.'))
+              : '.md';
+      const rawStem = (doc.title || 'untitled')
+        .replace(/[\\/:*?"<>|]+/g, '-')
+        .trim() || 'untitled';
+      const baseName = rawStem.endsWith(ext) ? rawStem : `${rawStem}${ext}`;
+      let finalName = baseName;
+      let idx = 2;
+      while (usedNames.has(finalName.toLowerCase())) {
+        const dotIdx = baseName.lastIndexOf('.');
+        finalName = `${baseName.slice(0, dotIdx)}-${idx}${baseName.slice(dotIdx)}`;
+        idx += 1;
+      }
+      usedNames.add(finalName.toLowerCase());
+      byPath.set(finalName, encoder.encode(doc.content));
+    }
+  }
+
+  if (byPath.size === 0) {
+    const title = folder?.folderName || 'MarkLite Notes';
+    byPath.set(
+      'README.md',
+      encoder.encode(`# ${title}\n\nInitialized and synced with MarkLite.\n`)
+    );
+  }
+
+  return Array.from(byPath.entries()).map(([relativePath, bytes]) => ({
+    relativePath,
+    bytes,
+  }));
 }
 
 function canPersistVirtualRootToIndexedDb(handle: unknown): boolean {
@@ -410,18 +598,22 @@ function loadInitialWorkspaceFolders(): WorkspaceFolderState[] {
               folderName: string;
               rootPath?: string;
               allowedFileTypes?: string[];
+              defaultFileType?: string;
+              githubSync?: ProjectGitHubSyncConfig;
             } => item && typeof item.id === 'string' && typeof item.folderName === 'string'
           )
-          .map((item) => ({
-            id: item.id,
-            folderName: item.folderName,
-            rootPath: item.rootPath,
-            entries: [],
-            allowedFileTypes: resolveSavedAllowedTypesForFolder(
-              item,
-              item.allowedFileTypes
-            ),
-          }));
+          .map((item) => {
+            const saved = resolveSavedProjectSettingsForFolder(item, item);
+            return {
+              id: item.id,
+              folderName: item.folderName,
+              rootPath: item.rootPath,
+              entries: [],
+              allowedFileTypes: saved.allowedFileTypes,
+              defaultFileType: saved.defaultFileType,
+              githubSync: saved.githubSync,
+            };
+          });
       }
     }
   } catch {
@@ -921,15 +1113,18 @@ export default function App() {
             });
             if (refreshed) {
               const folderName = refreshed.folderName || rec.folderName;
+              const saved = resolveSavedProjectSettingsForFolder(
+                { id: rec.id, folderName },
+                rec
+              );
               hydrated.push({
                 id: rec.id,
                 folderName,
                 rootDirHandle: rec.handle,
                 entries: refreshed.entries,
-                allowedFileTypes: resolveSavedAllowedTypesForFolder(
-                  { id: rec.id, folderName },
-                  rec.allowedFileTypes
-                ),
+                allowedFileTypes: saved.allowedFileTypes,
+                defaultFileType: saved.defaultFileType,
+                githubSync: saved.githubSync,
               });
             }
           }
@@ -1176,6 +1371,8 @@ export default function App() {
         folderName: f.folderName,
         rootPath: f.rootPath,
         allowedFileTypes: f.allowedFileTypes,
+        defaultFileType: f.defaultFileType,
+        githubSync: f.githubSync,
       }));
       safeLocalStorage.setItem(STORAGE_KEYS.workspaceFolders, JSON.stringify(meta));
     } catch {
@@ -1194,6 +1391,8 @@ export default function App() {
             folderName: f.folderName,
             handle: f.rootDirHandle,
             allowedFileTypes: f.allowedFileTypes,
+            defaultFileType: f.defaultFileType,
+            githubSync: f.githubSync,
           }))
       );
     }
@@ -3591,29 +3790,47 @@ export default function App() {
         rootDirHandle?: unknown;
         entries: WorkspaceTreeEntry[];
       },
-      viaCompatInput: boolean = false
-    ) => {
+      viaCompatInput: boolean = false,
+      options?: {
+        githubSync?: ProjectGitHubSyncConfig;
+        targetFolderId?: string;
+        silent?: boolean;
+      }
+    ): string => {
       const nextId = `ws-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      const savedAllowed = resolveSavedAllowedTypesForFolder({
-        id: nextId,
+      const saved = resolveSavedProjectSettingsForFolder({
+        id: options?.targetFolderId || nextId,
         folderName: res.folderName,
         rootPath: res.rootPath,
       });
+      const resolvedGitHubSync = options?.githubSync ?? saved.githubSync;
+      let finalFolderId = options?.targetFolderId || nextId;
       setWorkspaceFolders((prev) => {
         const existingIdx = prev.findIndex(
           (f) =>
+            (options?.targetFolderId && f.id === options.targetFolderId) ||
             (res.rootPath && f.rootPath === res.rootPath) ||
             f.folderName === res.folderName
         );
         const existing = existingIdx !== -1 ? prev[existingIdx] : undefined;
+        finalFolderId = existing?.id || nextId;
         const nextFolder: WorkspaceFolderState = {
-          id: existing?.id || nextId,
+          id: finalFolderId,
           folderName: res.folderName,
           rootPath: res.rootPath,
           rootDirHandle: res.rootDirHandle,
           entries: res.entries,
-          allowedFileTypes: existing?.allowedFileTypes ?? savedAllowed,
+          allowedFileTypes: existing?.allowedFileTypes ?? saved.allowedFileTypes,
+          defaultFileType: existing?.defaultFileType ?? saved.defaultFileType,
+          githubSync: resolvedGitHubSync ?? existing?.githubSync,
         };
+        if (options?.githubSync) {
+          persistProjectSettingsForFolder(nextFolder, {
+            allowedFileTypes: nextFolder.allowedFileTypes,
+            defaultFileType: nextFolder.defaultFileType,
+            githubSync: nextFolder.githubSync,
+          });
+        }
         if (existingIdx !== -1) {
           const copy = [...prev];
           copy[existingIdx] = nextFolder;
@@ -3622,11 +3839,14 @@ export default function App() {
         return [...prev, nextFolder];
       });
       setSidebarOpen(true);
-      showToast(
-        viaCompatInput
-          ? `已载入文件夹：${res.folderName}`
-          : `已打开文件夹：${res.folderName}`
-      );
+      if (!options?.silent) {
+        showToast(
+          viaCompatInput
+            ? `已载入文件夹：${res.folderName}`
+            : `已打开文件夹：${res.folderName}`
+        );
+      }
+      return finalFolderId;
     },
     [showToast]
   );
@@ -3964,7 +4184,8 @@ export default function App() {
         const effectiveType =
           requestedType ??
           resolveDefaultCreatableTypeForFolder(
-            smartNewFileTarget.allowedFileTypes
+            smartNewFileTarget.allowedFileTypes,
+            smartNewFileTarget.defaultFileType
           );
         await handleCreateFileInFolder(
           smartNewFileTarget.folderId,
@@ -4138,26 +4359,443 @@ export default function App() {
     setWorkspaceFolders((prev) => prev.filter((f) => f.id !== folderId));
   }, []);
 
-  const handleUpdateProjectAllowedFileTypes = useCallback(
-    (folderId: string, allowedFileTypes: ProjectFileTypeId[] | undefined) => {
-      const normalized = normalizeAllowedFileTypes(allowedFileTypes);
+  // Session-only GitHub PAT (never persisted to localStorage, IndexedDB, or .git/config)
+  const [githubSyncToken, setGithubSyncToken] = useState<string>('');
+
+  const handleUpdateProjectSettings = useCallback(
+    (folderId: string, payload: ProjectSettingsUpdatePayload) => {
+      const normalizedAllowed = normalizeAllowedFileTypes(payload.allowedFileTypes);
+      const normalizedDefault = normalizeDefaultFileType(payload.defaultFileType);
+      const normalizedSync = normalizeProjectGitHubSync(payload.githubSync);
       setWorkspaceFolders((prev) =>
         prev.map((folder) => {
           if (folder.id !== folderId) return folder;
-          persistAllowedTypesForFolder(folder, normalized);
+          persistProjectSettingsForFolder(folder, {
+            allowedFileTypes: normalizedAllowed,
+            defaultFileType: normalizedDefault,
+            githubSync: normalizedSync,
+          });
           return {
             ...folder,
-            allowedFileTypes: normalized,
+            allowedFileTypes: normalizedAllowed,
+            defaultFileType: normalizedDefault,
+            githubSync: normalizedSync,
           };
         })
       );
+      const hints: string[] = [];
+      if (normalizedDefault) {
+        hints.push(`默认格式 .${normalizedDefault}`);
+      }
+      if (normalizedAllowed) {
+        hints.push(`展示 ${normalizedAllowed.length} 类文件`);
+      }
       showToast(
-        normalized
-          ? `已更新项目展示类型（仅展示 ${normalized.length} 类文件）`
-          : '已恢复展示全部支持的文件类型'
+        hints.length > 0
+          ? `已保存项目设置（${hints.join(' · ')}）`
+          : '已恢复项目默认设置'
       );
     },
     [showToast]
+  );
+
+  const handlePullGitHubRepo = useCallback(
+    async (req: GitHubPullRequest): Promise<GitHubSyncActionResult> => {
+      const parsed = parseGitHubRepoInput(req.repoInput);
+      if (!parsed) {
+        throw new Error(
+          '请输入有效的 GitHub 仓库地址（例如 owner/repo 或 https://github.com/owner/repo）'
+        );
+      }
+      const cleanToken = (req.token ?? githubSyncToken).trim() || undefined;
+      if (req.mode === 'git-clone' && isTauriNativeClient()) {
+        if (!req.parentDir?.trim()) {
+          throw new Error('请先选择克隆到本地的保存目录');
+        }
+        const cloned = await runWorkspaceGitClone({
+          remoteUrl: parsed.cloneUrl,
+          parentDir: req.parentDir.trim(),
+          folderName: req.folderName?.trim() || parsed.repo,
+          branch: req.branch?.trim() || undefined,
+          token: cleanToken,
+        });
+        const refreshed = await refreshWorkspaceFolder({ rootPath: cloned.localPath });
+        if (!refreshed) {
+          throw new Error('仓库克隆完成，但读取本地目录失败');
+        }
+        const syncCfg: ProjectGitHubSyncConfig = {
+          repo: parsed.fullName,
+          branch: cloned.branch || req.branch?.trim() || 'main',
+          mode: 'local-git',
+          lastSyncedAt: Date.now(),
+        };
+        const mountedId = mountWorkspaceFolderResult(refreshed, false, {
+          githubSync: syncCfg,
+          targetFolderId: req.targetFolderId,
+          silent: true,
+        });
+        const msg = `已克隆 ${parsed.fullName}（${syncCfg.branch}）并挂载到工作区`;
+        showToast(msg);
+        return {
+          ok: true,
+          message: msg,
+          repo: parsed.fullName,
+          branch: syncCfg.branch,
+          htmlUrl: parsed.htmlUrl,
+          folderId: mountedId,
+        };
+      }
+
+      const pulled = await fetchGitHubRepoFiles({
+        owner: parsed.owner,
+        repo: parsed.repo,
+        branch: req.branch?.trim() || undefined,
+        token: cleanToken,
+      });
+      const folderName = req.folderName?.trim() || parsed.repo;
+      const virtualFiles = buildVirtualFilesFromGitHubPull(folderName, pulled.files);
+      const built = buildVirtualWorkspaceFromFileList(virtualFiles, folderName);
+      if (!built) {
+        throw new Error('未能构建同步工作区');
+      }
+      const syncCfg: ProjectGitHubSyncConfig = {
+        repo: parsed.fullName,
+        branch: pulled.branch,
+        mode: 'github-api',
+        lastSyncedAt: Date.now(),
+      };
+      const mountedId = mountWorkspaceFolderResult(built, true, {
+        githubSync: syncCfg,
+        targetFolderId: req.targetFolderId,
+        silent: true,
+      });
+
+      // Auto-open README or first readable pulled document for immediate feedback
+      const findFirstOpenable = (
+        entries: readonly WorkspaceTreeEntry[]
+      ): WorkspaceTreeEntry | null => {
+        for (const entry of entries) {
+          if (!entry.isDir && /^readme\.md$/i.test(entry.name)) {
+            return entry;
+          }
+        }
+        for (const entry of entries) {
+          if (!entry.isDir) return entry;
+          if (entry.isDir && entry.children) {
+            const nested = findFirstOpenable(entry.children);
+            if (nested) return nested;
+          }
+        }
+        return null;
+      };
+      const firstEntry = findFirstOpenable(built.entries);
+      if (firstEntry) {
+        try {
+          const opened = await openWorkspaceFileHandle(firstEntry);
+          if (opened) {
+            openDocumentPayload(opened);
+          }
+        } catch {
+          // Non-fatal if auto-open fails
+        }
+      }
+
+      const msg = `已从 ${parsed.fullName}（${pulled.branch}）拉取 ${pulled.files.length} 个文件并挂载到侧边栏`;
+      showToast(msg);
+      return {
+        ok: true,
+        message: msg,
+        repo: parsed.fullName,
+        branch: pulled.branch,
+        htmlUrl: parsed.htmlUrl,
+        folderId: mountedId,
+      };
+    },
+    [githubSyncToken, mountWorkspaceFolderResult, openDocumentPayload, showToast]
+  );
+
+  const handleInitAndCreateGitHubRepo = useCallback(
+    async (req: GitHubInitCreateRequest): Promise<GitHubSyncActionResult> => {
+      const cleanToken = (req.token || githubSyncToken).trim();
+      if (!cleanToken) {
+        throw new Error('创建 GitHub 仓库需要填写具备 repo 权限的 GitHub Token');
+      }
+      const targetFolder =
+        req.folderId === '__open_docs__'
+          ? null
+          : workspaceFolders.find((f) => f.id === req.folderId) || null;
+
+      const created = await createGitHubRepository({
+        token: cleanToken,
+        name: req.repoName,
+        description: req.description,
+        isPrivate: req.isPrivate,
+        autoInit: false,
+      });
+      const branch = req.branch.trim() || created.defaultBranch || 'main';
+
+      if (req.useLocalGit && isTauriNativeClient() && targetFolder?.rootPath) {
+        const initRes = await runWorkspaceGitInitAndLink({
+          repoDir: targetFolder.rootPath,
+          remoteUrl: created.cloneUrl,
+          branch,
+          commitMessage: 'chore(marklite): initial sync',
+          token: cleanToken,
+          pushNow: true,
+        });
+        const syncCfg: ProjectGitHubSyncConfig = {
+          repo: created.fullName,
+          branch: initRes.branch || branch,
+          mode: 'local-git',
+          lastSyncedAt: Date.now(),
+        };
+        setWorkspaceFolders((prev) =>
+          prev.map((f) => {
+            if (f.id !== targetFolder.id) return f;
+            persistProjectSettingsForFolder(f, {
+              allowedFileTypes: f.allowedFileTypes,
+              defaultFileType: f.defaultFileType,
+              githubSync: syncCfg,
+            });
+            return { ...f, githubSync: syncCfg };
+          })
+        );
+        await handleRefreshWorkspaceFolder(targetFolder.id, true);
+        const msg = `已创建 GitHub 仓库 ${created.fullName} 并通过本地 Git 推送至 ${syncCfg.branch}`;
+        showToast(msg);
+        return {
+          ok: true,
+          message: msg,
+          repo: created.fullName,
+          branch: syncCfg.branch,
+          htmlUrl: created.htmlUrl,
+          folderId: targetFolder.id,
+        };
+      }
+
+      const uploadFiles = await collectUploadFilesFromWorkspaceFolder(
+        targetFolder,
+        documents
+      );
+      const pushed = await pushFilesToGitHubRepo({
+        owner: created.owner,
+        repo: created.repo,
+        branch,
+        token: cleanToken,
+        files: uploadFiles,
+        commitMessage: 'chore(marklite): initial sync',
+      });
+      const syncCfg: ProjectGitHubSyncConfig = {
+        repo: created.fullName,
+        branch: pushed.branch,
+        mode: 'github-api',
+        lastSyncedAt: Date.now(),
+      };
+      let linkedFolderId = targetFolder?.id;
+      if (targetFolder) {
+        setWorkspaceFolders((prev) =>
+          prev.map((f) => {
+            if (f.id !== targetFolder.id) return f;
+            persistProjectSettingsForFolder(f, {
+              allowedFileTypes: f.allowedFileTypes,
+              defaultFileType: f.defaultFileType,
+              githubSync: syncCfg,
+            });
+            return { ...f, githubSync: syncCfg };
+          })
+        );
+      } else {
+        const virtualFiles = buildVirtualFilesFromGitHubPull(
+          created.repo,
+          uploadFiles.map((f) => ({
+            relativePath: f.relativePath,
+            name: f.relativePath.split('/').pop() || f.relativePath,
+            bytes: f.bytes,
+            isBinary: isSyncableRepoPath(f.relativePath).isBinary,
+            sha: '',
+          }))
+        );
+        const built = buildVirtualWorkspaceFromFileList(virtualFiles, created.repo);
+        if (built) {
+          linkedFolderId = mountWorkspaceFolderResult(built, true, {
+            githubSync: syncCfg,
+            silent: true,
+          });
+        }
+      }
+
+      const msg = `已创建 GitHub 仓库 ${created.fullName} 并推送 ${pushed.uploadedCount} 个文件`;
+      showToast(msg);
+      return {
+        ok: true,
+        message: msg,
+        repo: created.fullName,
+        branch: pushed.branch,
+        htmlUrl: created.htmlUrl,
+        folderId: linkedFolderId,
+      };
+    },
+    [
+      documents,
+      githubSyncToken,
+      handleRefreshWorkspaceFolder,
+      mountWorkspaceFolderResult,
+      showToast,
+      workspaceFolders,
+    ]
+  );
+
+  const handleSyncProjectWithGitHub = useCallback(
+    async (req: GitHubProjectSyncRequest): Promise<GitHubSyncActionResult> => {
+      const folder = workspaceFolders.find((f) => f.id === req.folderId);
+      if (!folder) {
+        throw new Error('未找到对应的工作区项目');
+      }
+      const cleanToken = (req.token ?? githubSyncToken).trim() || undefined;
+      const rawRepo = (req.repoInput || folder.githubSync?.repo || '').trim();
+      const parsed = rawRepo ? parseGitHubRepoInput(rawRepo) : null;
+      const branch = (req.branch || folder.githubSync?.branch || 'main').trim() || 'main';
+
+      if (req.useLocalGit && isTauriNativeClient() && folder.rootPath) {
+        if (req.action === 'init-local-git') {
+          const remoteUrl = parsed ? parsed.cloneUrl : rawRepo || undefined;
+          const initRes = await runWorkspaceGitInitAndLink({
+            repoDir: folder.rootPath,
+            remoteUrl,
+            branch,
+            commitMessage: req.commitMessage || 'chore(marklite): initial sync',
+            token: cleanToken,
+            pushNow: Boolean(remoteUrl),
+          });
+          const syncCfg: ProjectGitHubSyncConfig | undefined = parsed
+            ? {
+                repo: parsed.fullName,
+                branch: initRes.branch || branch,
+                mode: 'local-git',
+                lastSyncedAt: Date.now(),
+              }
+            : folder.githubSync;
+          if (syncCfg) {
+            setWorkspaceFolders((prev) =>
+              prev.map((f) => {
+                if (f.id !== folder.id) return f;
+                persistProjectSettingsForFolder(f, {
+                  allowedFileTypes: f.allowedFileTypes,
+                  defaultFileType: f.defaultFileType,
+                  githubSync: syncCfg,
+                });
+                return { ...f, githubSync: syncCfg };
+              })
+            );
+          }
+          await handleRefreshWorkspaceFolder(folder.id, true);
+          showToast(initRes.message);
+          return {
+            ok: true,
+            message: initRes.message,
+            repo: parsed?.fullName || initRes.remoteUrl,
+            branch: initRes.branch,
+            folderId: folder.id,
+          };
+        }
+
+        if (req.action === 'pull') {
+          const pullRes = await runWorkspaceGitPull({
+            repoDir: folder.rootPath,
+            branch: req.branch?.trim() || undefined,
+            token: cleanToken,
+          });
+          await handleRefreshWorkspaceFolder(folder.id, true);
+          showToast(pullRes.message);
+          return {
+            ok: true,
+            message: pullRes.message,
+            repo: parsed?.fullName || folder.githubSync?.repo,
+            branch,
+            folderId: folder.id,
+          };
+        }
+
+        const syncRes = await runWorkspaceGitQuickSync({
+          repoDir: folder.rootPath,
+          commitMessage: req.commitMessage,
+          token: cleanToken,
+        });
+        await handleRefreshWorkspaceFolder(folder.id, true);
+        showToast(syncRes.message);
+        return {
+          ok: true,
+          message: syncRes.message,
+          repo: parsed?.fullName || folder.githubSync?.repo,
+          branch,
+          folderId: folder.id,
+        };
+      }
+
+      // GitHub REST API mode (Browser or Desktop API mode)
+      if (!parsed) {
+        throw new Error('请先填写关联的 GitHub 仓库（owner/repo 或完整链接）');
+      }
+
+      if (req.action === 'pull') {
+        return await handlePullGitHubRepo({
+          repoInput: parsed.fullName,
+          branch,
+          token: cleanToken,
+          mode: 'api',
+          folderName: folder.folderName,
+          targetFolderId: folder.id,
+        });
+      }
+
+      if (!cleanToken) {
+        throw new Error('通过 GitHub API 推送需要填写具备 repo 权限的 GitHub Token');
+      }
+      const uploadFiles = await collectUploadFilesFromWorkspaceFolder(folder, documents);
+      const pushed = await pushFilesToGitHubRepo({
+        owner: parsed.owner,
+        repo: parsed.repo,
+        branch,
+        token: cleanToken,
+        files: uploadFiles,
+        commitMessage: req.commitMessage?.trim() || 'chore(marklite): sync notes',
+      });
+      const syncCfg: ProjectGitHubSyncConfig = {
+        repo: parsed.fullName,
+        branch: pushed.branch,
+        mode: 'github-api',
+        lastSyncedAt: Date.now(),
+      };
+      setWorkspaceFolders((prev) =>
+        prev.map((f) => {
+          if (f.id !== folder.id) return f;
+          persistProjectSettingsForFolder(f, {
+            allowedFileTypes: f.allowedFileTypes,
+            defaultFileType: f.defaultFileType,
+            githubSync: syncCfg,
+          });
+          return { ...f, githubSync: syncCfg };
+        })
+      );
+      const msg = `已推送 ${pushed.uploadedCount} 个文件到 ${parsed.fullName}（${pushed.branch}）`;
+      showToast(msg);
+      return {
+        ok: true,
+        message: redactSecretFromText(msg, cleanToken),
+        repo: parsed.fullName,
+        branch: pushed.branch,
+        htmlUrl: parsed.htmlUrl,
+        folderId: folder.id,
+      };
+    },
+    [
+      documents,
+      githubSyncToken,
+      handlePullGitHubRepo,
+      handleRefreshWorkspaceFolder,
+      showToast,
+      workspaceFolders,
+    ]
   );
 
   const searchVisibleWorkspaceFolders = useMemo<WorkspaceFolderState[]>(
@@ -6714,7 +7352,11 @@ export default function App() {
             onOpenWorkspaceEntry={(entry, options) => {
               void handleOpenWorkspaceEntry(entry, options);
             }}
-            onUpdateProjectAllowedFileTypes={handleUpdateProjectAllowedFileTypes}
+            onUpdateProjectSettings={handleUpdateProjectSettings}
+            githubToken={githubSyncToken}
+            onGithubTokenChange={setGithubSyncToken}
+            onSyncProjectWithGitHub={handleSyncProjectWithGitHub}
+            onInitAndCreateGitHubRepo={handleInitAndCreateGitHubRepo}
             revealFolderTarget={revealFolderTarget}
           />
 
@@ -8078,6 +8720,12 @@ export default function App() {
             onPickDefaultDocDir={handlePickDefaultDocDir}
             onResetDefaultDocDir={handleResetDefaultDocDir}
             workspaceRootPaths={workspaceRootPaths}
+            workspaceFolders={workspaceFolders}
+            githubToken={githubSyncToken}
+            onGithubTokenChange={setGithubSyncToken}
+            onPullGitHubRepo={handlePullGitHubRepo}
+            onInitAndCreateGitHubRepo={handleInitAndCreateGitHubRepo}
+            onSyncProjectWithGitHub={handleSyncProjectWithGitHub}
             onExportWorkspaceZip={() => {
               void handleExportZipBundle();
             }}

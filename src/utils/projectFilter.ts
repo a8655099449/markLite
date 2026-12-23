@@ -673,30 +673,137 @@ export function resolveFolderExpanded(params: {
   return Boolean(persistedExpanded[key]);
 }
 
-export type ProjectSettingsMap = Record<
-  string,
-  {
-    allowedFileTypes?: ProjectFileTypeId[];
+export type ProjectDefaultFileTypeId =
+  | 'md'
+  | 'todo'
+  | 'diary'
+  | 'docx'
+  | 'xlsx'
+  | 'txt'
+  | 'json'
+  | 'yaml';
+
+const VALID_DEFAULT_FILE_TYPE_SET = new Set<string>([
+  'md',
+  'todo',
+  'diary',
+  'docx',
+  'xlsx',
+  'txt',
+  'json',
+  'yaml',
+]);
+
+export function normalizeDefaultFileType(
+  raw?: unknown
+): ProjectDefaultFileTypeId | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const clean = raw.trim().toLowerCase();
+  if (VALID_DEFAULT_FILE_TYPE_SET.has(clean)) {
+    return clean as ProjectDefaultFileTypeId;
   }
->;
+  return undefined;
+}
+
+export function mapDefaultFileTypeToProjectFileType(
+  typeId: ProjectDefaultFileTypeId
+): ProjectFileTypeId {
+  switch (typeId) {
+    case 'md':
+      return 'markdown';
+    case 'todo':
+      return 'todo';
+    case 'diary':
+      return 'diary';
+    case 'docx':
+      return 'docx';
+    case 'xlsx':
+      return 'sheet';
+    case 'txt':
+      return 'txt';
+    case 'json':
+    case 'yaml':
+      return 'config';
+  }
+}
+
+export interface ProjectGitHubSyncConfig {
+  repo: string;
+  branch?: string;
+  remoteUrl?: string;
+  mode?: 'github-api' | 'local-git';
+  lastSyncedAt?: number;
+}
+
+export function normalizeProjectGitHubSync(
+  raw?: unknown
+): ProjectGitHubSyncConfig | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const repo = typeof rec.repo === 'string' ? rec.repo.trim() : '';
+  if (!repo) return undefined;
+  const out: ProjectGitHubSyncConfig = { repo };
+  if (typeof rec.branch === 'string' && rec.branch.trim()) {
+    out.branch = rec.branch.trim();
+  }
+  if (typeof rec.remoteUrl === 'string' && rec.remoteUrl.trim()) {
+    out.remoteUrl = rec.remoteUrl.trim();
+  }
+  if (rec.mode === 'github-api' || rec.mode === 'local-git') {
+    out.mode = rec.mode;
+  }
+  if (typeof rec.lastSyncedAt === 'number' && Number.isFinite(rec.lastSyncedAt)) {
+    out.lastSyncedAt = rec.lastSyncedAt;
+  }
+  return out;
+}
+
+export interface ProjectSettingsEntry {
+  allowedFileTypes?: ProjectFileTypeId[];
+  defaultFileType?: ProjectDefaultFileTypeId;
+  githubSync?: ProjectGitHubSyncConfig;
+}
+
+export type ProjectSettingsMap = Record<string, ProjectSettingsEntry>;
 
 export function parseProjectSettingsMap(raw: string | null | undefined): ProjectSettingsMap {
   if (!raw) return {};
   try {
-    const parsed = JSON.parse(raw) as Record<string, { allowedFileTypes?: unknown }>;
+    const parsed = JSON.parse(raw) as Record<
+      string,
+      {
+        allowedFileTypes?: unknown;
+        defaultFileType?: unknown;
+        githubSync?: unknown;
+      }
+    >;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return {};
     }
     const result: ProjectSettingsMap = {};
     for (const [key, val] of Object.entries(parsed)) {
       if (!key || !val || typeof val !== 'object') continue;
+      const entry: ProjectSettingsEntry = {};
       if (Array.isArray(val.allowedFileTypes)) {
         const norm = normalizeAllowedFileTypes(
           val.allowedFileTypes.filter((x): x is string => typeof x === 'string')
         );
         if (norm) {
-          result[key] = { allowedFileTypes: norm };
+          entry.allowedFileTypes = norm;
         }
+      }
+      if (typeof val.defaultFileType === 'string') {
+        const normDefault = normalizeDefaultFileType(val.defaultFileType);
+        if (normDefault) {
+          entry.defaultFileType = normDefault;
+        }
+      }
+      const normSync = normalizeProjectGitHubSync(val.githubSync);
+      if (normSync) {
+        entry.githubSync = normSync;
+      }
+      if (entry.allowedFileTypes || entry.defaultFileType || entry.githubSync) {
+        result[key] = entry;
       }
     }
     return result;
@@ -708,9 +815,22 @@ export function parseProjectSettingsMap(raw: string | null | undefined): Project
 export function serializeProjectSettingsMap(map: ProjectSettingsMap): string {
   const compact: ProjectSettingsMap = {};
   for (const [key, val] of Object.entries(map)) {
-    const norm = normalizeAllowedFileTypes(val?.allowedFileTypes);
+    if (!key || !val) continue;
+    const entry: ProjectSettingsEntry = {};
+    const norm = normalizeAllowedFileTypes(val.allowedFileTypes);
     if (norm) {
-      compact[key] = { allowedFileTypes: norm };
+      entry.allowedFileTypes = norm;
+    }
+    const normDefault = normalizeDefaultFileType(val.defaultFileType);
+    if (normDefault) {
+      entry.defaultFileType = normDefault;
+    }
+    const normSync = normalizeProjectGitHubSync(val.githubSync);
+    if (normSync) {
+      entry.githubSync = normSync;
+    }
+    if (entry.allowedFileTypes || entry.defaultFileType || entry.githubSync) {
+      compact[key] = entry;
     }
   }
   return JSON.stringify(compact);

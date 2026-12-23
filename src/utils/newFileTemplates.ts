@@ -249,16 +249,24 @@ export function getCreatableFileTypeOption(
 
 /**
  * Picks an intelligent default creatable file type for a project folder.
- * Respects per-project `allowedFileTypes` so newly created files aren't immediately hidden!
+ * Prefers the project's explicit `defaultFileType` when configured, otherwise
+ * respects per-project `allowedFileTypes` so newly created files aren't immediately hidden!
  */
 export function resolveDefaultCreatableTypeForFolder(
-  allowedFileTypes?: readonly string[]
+  allowedFileTypes?: readonly string[],
+  explicitDefaultType?: CreatableFileTypeId | null
 ): CreatableFileTypeId {
+  if (
+    explicitDefaultType &&
+    CREATABLE_FILE_TYPES.some((item) => item.id === explicitDefaultType)
+  ) {
+    return explicitDefaultType;
+  }
   if (!allowedFileTypes || allowedFileTypes.length === 0) {
     return 'md';
   }
   const set = new Set(allowedFileTypes);
-  if (set.has('md')) return 'md';
+  if (set.has('markdown') || set.has('md')) return 'md';
   if (set.has('docx')) return 'docx';
   if (set.has('todo')) return 'todo';
   if (set.has('diary')) return 'diary';

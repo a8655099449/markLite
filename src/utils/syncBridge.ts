@@ -8,6 +8,7 @@ export interface GitRepoStatusResult {
   branch: string;
   changedCount: number;
   hasRemote: boolean;
+  remoteUrl?: string;
   summary: string;
 }
 
@@ -16,6 +17,23 @@ export interface GitQuickSyncResult {
   committed: boolean;
   pushed: boolean;
   pulled: boolean;
+  message: string;
+}
+
+export interface GitCloneResult {
+  ok: boolean;
+  localPath: string;
+  branch: string;
+  message: string;
+}
+
+export interface GitInitLinkResult {
+  ok: boolean;
+  initialized: boolean;
+  committed: boolean;
+  pushed: boolean;
+  branch: string;
+  remoteUrl: string;
   message: string;
 }
 
@@ -73,6 +91,7 @@ export async function queryWorkspaceGitStatus(
 export async function runWorkspaceGitQuickSync(params: {
   repoDir: string;
   commitMessage?: string;
+  token?: string;
 }): Promise<GitQuickSyncResult> {
   const invoke = getInvoke();
   if (!invoke) {
@@ -81,7 +100,90 @@ export async function runWorkspaceGitQuickSync(params: {
   return await invoke<GitQuickSyncResult>('git_quick_sync', {
     repoDir: params.repoDir.trim(),
     commitMessage: params.commitMessage?.trim() || null,
+    token: params.token?.trim() || null,
   });
+}
+
+/**
+ * Pulls latest changes from origin using the local system `git` CLI on Tauri Desktop.
+ */
+export async function runWorkspaceGitPull(params: {
+  repoDir: string;
+  branch?: string;
+  token?: string;
+}): Promise<GitQuickSyncResult> {
+  const invoke = getInvoke();
+  if (!invoke) {
+    throw new Error('仅原生桌面客户端支持调用本地 Git 拉取指令');
+  }
+  return await invoke<GitQuickSyncResult>('git_pull_repo', {
+    repoDir: params.repoDir.trim(),
+    branch: params.branch?.trim() || null,
+    token: params.token?.trim() || null,
+  });
+}
+
+/**
+ * Clones a remote Git repository into a selected parent directory via the local system `git` CLI.
+ */
+export async function runWorkspaceGitClone(params: {
+  remoteUrl: string;
+  parentDir: string;
+  folderName?: string;
+  branch?: string;
+  token?: string;
+}): Promise<GitCloneResult> {
+  const invoke = getInvoke();
+  if (!invoke) {
+    throw new Error('仅原生桌面客户端支持调用本地 Git 克隆仓库');
+  }
+  return await invoke<GitCloneResult>('git_clone_repo', {
+    remoteUrl: params.remoteUrl.trim(),
+    parentDir: params.parentDir.trim(),
+    folderName: params.folderName?.trim() || null,
+    branch: params.branch?.trim() || null,
+    token: params.token?.trim() || null,
+  });
+}
+
+/**
+ * Initializes a local workspace directory as a Git repository, links origin, commits, and optionally pushes.
+ */
+export async function runWorkspaceGitInitAndLink(params: {
+  repoDir: string;
+  remoteUrl?: string;
+  branch?: string;
+  commitMessage?: string;
+  token?: string;
+  pushNow?: boolean;
+}): Promise<GitInitLinkResult> {
+  const invoke = getInvoke();
+  if (!invoke) {
+    throw new Error('仅原生桌面客户端支持调用本地 Git 初始化仓库');
+  }
+  return await invoke<GitInitLinkResult>('git_init_and_link_remote', {
+    repoDir: params.repoDir.trim(),
+    remoteUrl: params.remoteUrl?.trim() || null,
+    branch: params.branch?.trim() || null,
+    commitMessage: params.commitMessage?.trim() || null,
+    token: params.token?.trim() || null,
+    pushNow: params.pushNow ?? true,
+  });
+}
+
+/**
+ * Opens a native folder picker for selecting where to clone a remote Git repository.
+ */
+export async function pickNativeSyncParentDir(defaultDir?: string): Promise<string | null> {
+  const invoke = getInvoke();
+  if (!invoke) return null;
+  try {
+    return await invoke<string | null>('pick_sync_parent_directory', {
+      defaultDir: defaultDir?.trim() || null,
+    });
+  } catch {
+    return null;
+  }
 }
 
 function encodeBasicAuth(username: string, password: string): string {

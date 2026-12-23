@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import type { WorkspaceTreeEntry } from './localFileBridge';
+import type { CreatableFileTypeId } from './newFileTemplates';
 import type { ProjectFileTypeId } from './projectFilter';
 
 export const WORKSPACE_OPEN_MIME = 'application/x-marklite-open-target';
@@ -79,6 +80,7 @@ export interface WorkspaceFolderTargetSource {
   rootDirHandle?: unknown;
   entries: WorkspaceTreeEntry[];
   allowedFileTypes?: ProjectFileTypeId[];
+  defaultFileType?: CreatableFileTypeId;
 }
 
 export type SmartNewFileTarget =
@@ -89,6 +91,7 @@ export type SmartNewFileTarget =
       targetDir?: string;
       relativeSubDir?: string;
       allowedFileTypes?: ProjectFileTypeId[];
+      defaultFileType?: CreatableFileTypeId;
       siblingNames: string[];
       locationLabel: string;
     }
@@ -752,6 +755,7 @@ function buildFolderTarget(
     targetDir,
     relativeSubDir: cleanRelSub || undefined,
     allowedFileTypes: folder.allowedFileTypes,
+    defaultFileType: folder.defaultFileType,
     siblingNames: collectSiblingNamesInTree(folder.entries, cleanRelSub),
     locationLabel,
   };

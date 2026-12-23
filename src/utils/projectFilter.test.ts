@@ -244,18 +244,37 @@ test('folder expansion defaults to collapsed on startup, persists expanded keys,
   );
 });
 
-test('ProjectSettingsMap serializes and restores per-project allowed file types cleanly', () => {
+test('ProjectSettingsMap serializes and restores per-project allowed file types, defaultFileType, and githubSync cleanly', () => {
   const key = getWorkspaceFolderPersistKey({
     id: 'ws-1',
     folderName: 'Vault',
     rootPath: '/Users/demo/Vault',
   });
   const raw = serializeProjectSettingsMap({
-    [key]: { allowedFileTypes: ['sheet', 'markdown'] },
+    [key]: {
+      allowedFileTypes: ['sheet', 'markdown'],
+      defaultFileType: 'todo',
+      githubSync: {
+        repo: 'octocat/marklite-vault',
+        branch: 'main',
+        mode: 'github-api',
+        lastSyncedAt: 1735000000000,
+      },
+    },
     'path:/unrestricted': { allowedFileTypes: [...ALL_PROJECT_FILE_TYPE_IDS] },
+    'name:only-default': { defaultFileType: 'diary' },
   });
   const parsed = parseProjectSettingsMap(raw);
-  // Canonical order preserved; unrestricted entry omitted
+  // Canonical order preserved; unrestricted entry without other settings omitted
   assert.deepEqual(parsed[key]?.allowedFileTypes, ['markdown', 'sheet']);
+  assert.equal(parsed[key]?.defaultFileType, 'todo');
+  assert.deepEqual(parsed[key]?.githubSync, {
+    repo: 'octocat/marklite-vault',
+    branch: 'main',
+    mode: 'github-api',
+    lastSyncedAt: 1735000000000,
+  });
   assert.equal(parsed['path:/unrestricted'], undefined);
+  assert.equal(parsed['name:only-default']?.defaultFileType, 'diary');
+  assert.equal(parsed['name:only-default']?.allowedFileTypes, undefined);
 });

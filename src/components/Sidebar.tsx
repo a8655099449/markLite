@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Copy,
+  GitBranch,
   PinOff,
   RefreshCw,
   Search,
@@ -34,10 +35,17 @@ import {
   parseSidebarTreeState,
   resolveFolderExpanded,
   serializeSidebarTreeState,
+  type ProjectDefaultFileTypeId,
   type ProjectFileTypeId,
+  type ProjectGitHubSyncConfig,
   type SidebarFilterCategoryId,
   type SidebarTreeExpansionState,
 } from '../utils/projectFilter';
+import type {
+  GitHubInitCreateRequest,
+  GitHubProjectSyncRequest,
+  GitHubSyncActionResult,
+} from '../utils/githubSync';
 import { safeLocalStorage } from '../utils/safeStorage';
 import {
   beginSidebarPointerDrag,
@@ -47,7 +55,11 @@ import {
 import { DocContextMenu } from './DocContextMenu';
 import { FileTypeIcon } from './FileTypeIcon';
 import { InlineWorkspaceCreator } from './InlineWorkspaceCreator';
-import { ProjectSettingsModal } from './ProjectSettingsModal';
+import {
+  ProjectSettingsModal,
+  type ProjectSettingsTabId,
+  type ProjectSettingsUpdatePayload,
+} from './ProjectSettingsModal';
 import { StyleIcon } from './StyleIcon';
 import { TodoPendingBadge } from './TodoPendingBadge';
 import {
@@ -63,6 +75,8 @@ export interface WorkspaceFolderState {
   rootDirHandle?: unknown;
   entries: WorkspaceTreeEntry[];
   allowedFileTypes?: ProjectFileTypeId[];
+  defaultFileType?: ProjectDefaultFileTypeId;
+  githubSync?: ProjectGitHubSyncConfig;
 }
 
 interface SidebarProps {
@@ -129,10 +143,18 @@ interface SidebarProps {
       action?: 'export-html' | 'print-pdf' | 'copy-rich';
     }
   ) => void;
-  onUpdateProjectAllowedFileTypes?: (
+  onUpdateProjectSettings?: (
     folderId: string,
-    allowedFileTypes: ProjectFileTypeId[] | undefined
+    payload: ProjectSettingsUpdatePayload
   ) => void;
+  githubToken?: string;
+  onGithubTokenChange?: (token: string) => void;
+  onSyncProjectWithGitHub?: (
+    req: GitHubProjectSyncRequest
+  ) => Promise<GitHubSyncActionResult>;
+  onInitAndCreateGitHubRepo?: (
+    req: GitHubInitCreateRequest
+  ) => Promise<GitHubSyncActionResult>;
   revealFolderTarget?: {
     nonce: number;
     folderId: string;
@@ -636,7 +658,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onTrashWorkspaceFile,
   onMoveWorkspaceFile,
   onOpenWorkspaceEntry,
-  onUpdateProjectAllowedFileTypes,
+  onUpdateProjectSettings,
+  githubToken,
+  onGithubTokenChange,
+  onSyncProjectWithGitHub,
+  onInitAndCreateGitHubRepo,
   revealFolderTarget,
 }) => {
   const [treeExpansion, setTreeExpansion] = useState<SidebarTreeExpansionState>(() =>
@@ -650,7 +676,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const [tagsExpanded, setTagsExpanded] = useState(false);
   const [fileContext, setFileContext] = useState<FileContextState | null>(null);
   const [folderContext, setFolderContext] = useState<FolderContextState | null>(null);
-  const [projectSettingsFolderId, setProjectSettingsFolderId] = useState<string | null>(null);
+  const [projectSettingsState, setProjectSettingsState] = useState<{
+    folderId: string;
+    tab: ProjectSettingsTabId;
+  } | null>(null);
   const [creatingInFolder, setCreatingInFolder] =
     useState<CreatingInFolderState | null>(null);
   const [newFileNameDraft, setNewFileNameDraft] = useState('');
@@ -1129,7 +1158,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     setCreatingInFolder({ folderId, mode, targetDir, relativeSubDir });
     setNewFileNameDraft('');
     setNewFileType(
-      resolveDefaultCreatableTypeForFolder(targetFolder?.allowedFileTypes)
+      resolveDefaultCreatableTypeForFolder(
+        targetFolder?.allowedFileTypes,
+        targetFolder?.defaultFileType
+      )
     );
   };
 
@@ -1741,12 +1773,54 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                       </button>
 
                       <div className="flex items-center gap-0.5 shrink-0">
+                        {folder.githubSync?.repo && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setProjectSettingsState({ folderId: folder.id, tab: 'sync' });
+                            }}
+                            aria-label={tr(
+                              `${folder.folderName} 已关联 GitHub 仓库 ${folder.githubSync.repo}`,
+                              `${folder.folderName} linked to GitHub repo ${folder.githubSync.repo}`
+                            )}
+                            title={tr(
+                              `已关联 GitHub：${folder.githubSync.repo} (${folder.githubSync.branch || 'main'})，点击同步`,
+                              `Linked GitHub: ${folder.githubSync.repo} (${folder.githubSync.branch || 'main'}) — click to sync`
+                            )}
+                            data-testid={`folder-github-badge-${folder.folderName}`}
+                            className="p-0.5 rounded text-accent bg-accent/12 hover:bg-accent/22 transition-colors cursor-pointer"
+                          >
+                            <GitBranch className="w-3 h-3" aria-hidden="true" />
+                          </button>
+                        )}
+                        {folder.defaultFileType && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setProjectSettingsState({ folderId: folder.id, tab: 'files' });
+                            }}
+                            aria-label={tr(
+                              `${folder.folderName} 默认新建格式 .${folder.defaultFileType}`,
+                              `${folder.folderName} default file format .${folder.defaultFileType}`
+                            )}
+                            title={tr(
+                              `默认新建格式：.${folder.defaultFileType}（点击修改项目设置）`,
+                              `Default new file format: .${folder.defaultFileType} (click to edit)`
+                            )}
+                            data-testid={`folder-default-format-badge-${folder.folderName}`}
+                            className="px-1 py-0.5 rounded text-[10px] font-mono text-ink-secondary bg-subtle hover:bg-hover transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            .{folder.defaultFileType}
+                          </button>
+                        )}
                         {isTypeRestricted && folder.allowedFileTypes && (
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setProjectSettingsFolderId(folder.id);
+                              setProjectSettingsState({ folderId: folder.id, tab: 'files' });
                             }}
                             aria-label={tr(
                               `${folder.folderName} 项目设置（已限制 ${folder.allowedFileTypes.length} 类文件）`,
@@ -2347,19 +2421,34 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               )}
 
               {!folderContext.subDirEntry && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    const fid = folderContext.folder.id;
-                    setFolderContext(null);
-                    setProjectSettingsFolderId(fid);
-                  }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <StyleIcon name="settings" className="w-3.5 h-3.5 shrink-0" />
-                  <span>{tr('项目设置...', 'Project Settings...')}</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const fid = folderContext.folder.id;
+                      setFolderContext(null);
+                      setProjectSettingsState({ folderId: fid, tab: 'files' });
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <StyleIcon name="settings" className="w-3.5 h-3.5 shrink-0" />
+                    <span>{tr('项目设置...', 'Project Settings...')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const fid = folderContext.folder.id;
+                      setFolderContext(null);
+                      setProjectSettingsState({ folderId: fid, tab: 'sync' });
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <GitBranch className="w-3.5 h-3.5 shrink-0" />
+                    <span>{tr('GitHub / Git 同步...', 'GitHub / Git Sync...')}</span>
+                  </button>
+                </>
               )}
 
               {(folderContext.subDirEntry
@@ -2415,17 +2504,22 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           );
         })()}
 
-      {/* Per-Project Settings Modal (Allowed File Types Configuration) */}
+      {/* Per-Project Settings Modal (Default Format, File Filter, GitHub / Git Sync) */}
       <ProjectSettingsModal
         folder={
-          projectSettingsFolderId
-            ? workspaceFolders.find((f) => f.id === projectSettingsFolderId) || null
+          projectSettingsState
+            ? workspaceFolders.find((f) => f.id === projectSettingsState.folderId) || null
             : null
         }
-        onClose={() => setProjectSettingsFolderId(null)}
-        onSaveAllowedFileTypes={(folderId, allowedFileTypes) => {
-          onUpdateProjectAllowedFileTypes?.(folderId, allowedFileTypes);
+        initialTab={projectSettingsState?.tab || 'files'}
+        githubToken={githubToken}
+        onGithubTokenChange={onGithubTokenChange}
+        onClose={() => setProjectSettingsState(null)}
+        onSaveProjectSettings={(folderId, payload) => {
+          onUpdateProjectSettings?.(folderId, payload);
         }}
+        onSyncProjectWithGitHub={onSyncProjectWithGitHub}
+        onInitAndCreateGitHubRepo={onInitAndCreateGitHubRepo}
       />
     </>
   );

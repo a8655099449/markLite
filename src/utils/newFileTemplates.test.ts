@@ -115,14 +115,21 @@ test('previewWorkspaceCreationTarget supports auto-deduped default stems, nested
   assert.equal(slashFolder.displayPath, 'assets/');
 });
 
-test('resolveDefaultCreatableTypeForFolder respects per-project allowed file types', () => {
+test('resolveDefaultCreatableTypeForFolder respects explicit per-project default format and allowed file types', () => {
   assert.equal(resolveDefaultCreatableTypeForFolder(undefined), 'md');
+  assert.equal(resolveDefaultCreatableTypeForFolder(['markdown', 'docx']), 'md');
   assert.equal(resolveDefaultCreatableTypeForFolder(['md', 'docx']), 'md');
   assert.equal(resolveDefaultCreatableTypeForFolder(['docx']), 'docx');
   assert.equal(resolveDefaultCreatableTypeForFolder(['todo']), 'todo');
   assert.equal(resolveDefaultCreatableTypeForFolder(['diary']), 'diary');
   assert.equal(resolveDefaultCreatableTypeForFolder(['sheet']), 'xlsx');
   assert.equal(resolveDefaultCreatableTypeForFolder(['config']), 'json');
+
+  // Explicit default format always takes precedence over allowedFileTypes fallback
+  assert.equal(resolveDefaultCreatableTypeForFolder(undefined, 'todo'), 'todo');
+  assert.equal(resolveDefaultCreatableTypeForFolder(['markdown', 'todo'], 'todo'), 'todo');
+  assert.equal(resolveDefaultCreatableTypeForFolder(['markdown', 'diary'], 'diary'), 'diary');
+  assert.equal(resolveDefaultCreatableTypeForFolder(['markdown'], 'yaml'), 'yaml');
 });
 
 test('buildInitialContentForFileType generates valid starter content for every creatable type', () => {
