@@ -2,6 +2,11 @@
 
 Key feature iterations, performance optimizations, and bug fixes across MarkLite Desktop and Web releases.
 
+## v0.6.9 (2026-12-23)
+
+### Added & Improved
+- fix(quick-launcher): improve window focus and foreground activation behavior (2d9ad1d)
+
 ## v0.6.8 (2026-12-23)
 
 ### Added & Improved

@@ -2,6 +2,11 @@
 
 记录 MarkLite 桌面端与网页版各版本的重点功能迭代与问题修复。
 
+## v0.6.9 (2026-12-23)
+
+### 新增与优化
+- fix(quick-launcher): improve window focus and foreground activation behavior (2d9ad1d)
+
 ## v0.6.8 (2026-12-23)
 
 ### 新增与优化
