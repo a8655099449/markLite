@@ -2,6 +2,11 @@
 
 Key feature iterations, performance optimizations, and bug fixes across MarkLite Desktop and Web releases.
 
+## v0.6.8 (2026-12-23)
+
+### Added & Improved
+- feat(desktop): add file type icon support and update document types (cb5bdc9)
+
 ## v0.6.7 (2026-12-23)
 
 ### Added & Improved
