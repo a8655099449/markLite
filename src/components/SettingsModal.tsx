@@ -82,6 +82,7 @@ import {
   setMarkdownContextMenu,
   setQuickLauncherHotkeyNative,
   setWindowsPreviewHandlerGroup,
+  trimAppWorkingSetNative,
   type GlobalHotkeyStatus,
   type PdfRuntimeStatus,
 } from '../utils/localFileBridge';
@@ -2057,12 +2058,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   diskIndexStatus,
                 });
               const spark = buildMemorySparklineGeometry(memHistory, 360, 56);
+              const hasPrivateWs =
+                Boolean(activeSnap.native?.privateWorkingSetBytes) &&
+                (activeSnap.native?.privateWorkingSetBytes ?? 0) > 0;
               const sourceLabel =
                 activeSnap.source === 'native'
-                  ? tr(
-                      '桌面进程总工作集（Rust 核心 + WebView 渲染器）',
-                      'Desktop Total Working Set (Rust Core + WebView)'
-                    )
+                  ? hasPrivateWs
+                    ? tr(
+                        '桌面独占物理内存（活动专用工作集 · 与任务管理器一致）',
+                        'Desktop Private Physical RAM (Active Private Working Set)'
+                      )
+                    : tr(
+                        '桌面进程总工作集（Rust 核心 + WebView 渲染器）',
+                        'Desktop Total Working Set (Rust Core + WebView)'
+                      )
                   : activeSnap.source === 'js-heap'
                     ? tr(
                         '渲染引擎 JS 堆内存（V8 Heap）',
@@ -2093,6 +2102,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               }> = [];
 
               if (activeSnap.native) {
+                if (hasPrivateWs && activeSnap.native.privateWorkingSetBytes) {
+                  breakdownRows.push({
+                    key: 'private-ws',
+                    label: tr('独占物理内存（活动专用工作集）', 'Active Private Working Set'),
+                    detail: tr(
+                      '剔除多子进程重复映射的 msedge.dll 等系统共享库后的真实物理占用',
+                      'True private physical RAM excluding shared OS & WebView2 runtime DLLs'
+                    ),
+                    value: formatMonitorBytes(activeSnap.native.privateWorkingSetBytes),
+                  });
+                }
+                const subprocCount = activeSnap.native.webviewProcessCount ?? 0;
                 breakdownRows.push(
                   {
                     key: 'rust-core',
@@ -2102,15 +2123,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   },
                   {
                     key: 'webview-tree',
-                    label: tr('WebView 渲染子进程树', 'WebView Renderer Subprocesses'),
-                    detail: tr('页面排版、GPU 合成与脚本引擎', 'UI layout, compositing & script runtime'),
+                    label: tr('WebView 渲染子进程树（含共享运行时库）', 'WebView Subprocesses (incl. Shared Runtime DLLs)'),
+                    detail:
+                      subprocCount > 0
+                        ? tr(
+                            `${subprocCount} 个渲染/GPU/网络子进程工作集累加（共享系统 DLL 会被各子进程重复计入）`,
+                            `${subprocCount} renderer/GPU/network subprocesses (shared runtime DLLs mapped per process)`
+                          )
+                        : tr('页面排版、GPU 合成与脚本引擎', 'UI layout, compositing & script runtime'),
                     value: formatMonitorBytes(activeSnap.native.webviewProcessBytes),
                   },
                   {
-                    key: 'private-commit',
-                    label: tr('进程树私有提交内存', 'Process Tree Private Committed'),
-                    detail: tr('不含系统共享 DLL 的独占物理与虚拟页', 'Private pages excluding shared OS libraries'),
-                    value: formatMonitorBytes(activeSnap.native.privateBytes),
+                    key: 'total-ws',
+                    label: tr('进程树总工作集（含共享库累加）', 'Total Working Set (incl. Shared DLLs)'),
+                    detail: tr(
+                      'Rust 核心 + 各 WebView 子进程总工作集直接相加',
+                      'Raw sum of Rust core + WebView subprocess working sets'
+                    ),
+                    value: formatMonitorBytes(activeSnap.native.totalWorkingSetBytes),
                   }
                 );
                 if (activeSnap.native.systemTotalBytes > 0) {
@@ -2260,19 +2290,47 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            const { releasedBinaryEntries } = onReleaseIdleCaches();
-                            setMonitorActionHint(
-                              releasedBinaryEntries > 0
-                                ? tr(
+                            void (async () => {
+                              const prevBytes = activeSnap.headlineBytes;
+                              const { releasedBinaryEntries } = onReleaseIdleCaches();
+                              const trimmedNative = isNative
+                                ? await trimAppWorkingSetNative()
+                                : null;
+                              await sampleMemoryNow();
+                              const nextBytes = trimmedNative
+                                ? (trimmedNative.privateWorkingSetBytes &&
+                                  trimmedNative.privateWorkingSetBytes > 0
+                                    ? trimmedNative.privateWorkingSetBytes
+                                    : trimmedNative.totalWorkingSetBytes)
+                                : prevBytes;
+                              const savedBytes = Math.max(0, prevBytes - nextBytes);
+                              if (savedBytes >= 512 * 1024) {
+                                setMonitorActionHint(
+                                  tr(
+                                    `已回收后台隐藏窗口与闲置工作集页面，释放约 ${formatMonitorBytes(savedBytes)} 物理内存`,
+                                    `Trimmed idle windows and working set pages, reclaiming ~${formatMonitorBytes(savedBytes)} RAM`
+                                  )
+                                );
+                              } else if (releasedBinaryEntries > 0) {
+                                setMonitorActionHint(
+                                  tr(
                                     `已释放 ${releasedBinaryEntries} 项非活跃文档的二进制缓存与检索分词缓存`,
                                     `Released ${releasedBinaryEntries} inactive binary cache entries and search buffers`
                                   )
-                                : tr(
-                                    '已清理检索分词缓存，当前无额外闲置二进制缓存',
-                                    'Cleared transient search cache; no idle binary buffers remained'
+                                );
+                              } else {
+                                setMonitorActionHint(
+                                  tr(
+                                    isNative
+                                      ? '已清理闲置图标/分词缓存并执行系统工作集整理'
+                                      : '已清理检索分词缓存，当前无额外闲置二进制缓存',
+                                    isNative
+                                      ? 'Cleared idle icon/search caches and trimmed OS working set'
+                                      : 'Cleared transient search cache; no idle binary buffers remained'
                                   )
-                            );
-                            void sampleMemoryNow();
+                                );
+                              }
+                            })();
                           }}
                           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs text-ink-secondary hover:text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                         >

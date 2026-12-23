@@ -143,6 +143,26 @@ function renderLinearInnerGlyph(
           />
         </>
       );
+    case 'diary':
+      return (
+        <>
+          <path
+            d="M8.5 10.6h3v5.1l-1.5-1.1-1.5 1.1v-5.1Z"
+            fill={color}
+            fillOpacity={0.22}
+            stroke={color}
+            strokeWidth={1.2}
+            strokeLinejoin={linejoin}
+          />
+          <path
+            d="M13.2 12.3h3.2M13.2 14.9h2.6M8.5 17.6h7.9"
+            stroke={color}
+            strokeWidth={sw}
+            strokeLinecap={linecap}
+            strokeLinejoin={linejoin}
+          />
+        </>
+      );
     case 'apk':
       return (
         <>

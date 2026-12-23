@@ -75,6 +75,7 @@ test('detectProjectFileType & detectSidebarFilterCategory distinguish all 11 fil
   assert.equal(detectProjectFileType('docker-compose.yml'), 'config');
   assert.equal(detectProjectFileType('error.log'), 'log');
   assert.equal(detectProjectFileType('sprint.todo'), 'todo');
+  assert.equal(detectProjectFileType('2026.diary'), 'diary');
   assert.equal(detectProjectFileType('flange.dxf'), 'dxf');
   assert.equal(detectProjectFileType('icon.svg'), 'image');
   assert.equal(detectProjectFileType('client.ipa'), 'app');
@@ -89,6 +90,7 @@ test('detectProjectFileType & detectSidebarFilterCategory distinguish all 11 fil
   assert.equal(detectSidebarFilterCategory('manual.pdf'), 'books');
   assert.equal(detectSidebarFilterCategory('guide.epub'), 'books');
   assert.equal(detectSidebarFilterCategory('sprint.todo'), 'todo');
+  assert.equal(detectSidebarFilterCategory('2026.diary'), 'diary');
   assert.equal(detectSidebarFilterCategory('flange.dxf'), 'cad');
   assert.equal(detectSidebarFilterCategory('build.apk'), 'app');
 });

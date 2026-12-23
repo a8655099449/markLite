@@ -8,6 +8,7 @@ export type ProjectFileTypeId =
   | 'config'
   | 'log'
   | 'todo'
+  | 'diary'
   | 'dxf'
   | 'image'
   | 'app';
@@ -19,6 +20,7 @@ export type SidebarFilterCategoryId =
   | 'books'
   | 'config'
   | 'todo'
+  | 'diary'
   | 'cad'
   | 'image'
   | 'app';
@@ -116,6 +118,14 @@ export const PROJECT_FILE_TYPES: readonly ProjectFileTypeOption[] = [
     quickCategory: 'todo',
   },
   {
+    id: 'diary',
+    label: '日记本',
+    labelEn: 'Diary Journals',
+    extensionsLabel: '.diary',
+    sampleFileName: 'journal.diary',
+    quickCategory: 'diary',
+  },
+  {
     id: 'dxf',
     label: 'CAD 工程图纸',
     labelEn: 'CAD Drawings (DXF)',
@@ -170,7 +180,7 @@ export const PROJECT_TYPE_PRESETS: readonly ProjectTypePreset[] = [
     id: 'writing',
     label: '写作与阅读',
     labelEn: 'Writing & Reading',
-    types: ['markdown', 'txt', 'docx', 'pdf', 'epub', 'todo'],
+    types: ['markdown', 'txt', 'docx', 'pdf', 'epub', 'todo', 'diary'],
   },
   {
     id: 'office',
@@ -242,6 +252,15 @@ export const SIDEBAR_FILTER_CATEGORIES: readonly SidebarFilterCategoryOption[] =
     sampleFileName: 'roadmap.todo',
   },
   {
+    id: 'diary',
+    label: '日记本',
+    labelEn: 'Diaries',
+    shortLabel: '日记',
+    shortLabelEn: 'Diary',
+    extensionsLabel: '.diary',
+    sampleFileName: 'journal.diary',
+  },
+  {
     id: 'cad',
     label: 'CAD 图纸',
     labelEn: 'CAD Drawings',
@@ -280,13 +299,14 @@ const PROJECT_TYPE_TO_QUICK_CATEGORY: Record<ProjectFileTypeId, SidebarFilterCat
   config: 'config',
   log: 'config',
   todo: 'todo',
+  diary: 'diary',
   dxf: 'cad',
   image: 'image',
   app: 'app',
 };
 
 /**
- * Classifies a file name or path into one of the 12 fine-grained MarkLite project file types.
+ * Classifies a file name or path into one of the fine-grained MarkLite project file types.
  */
 export function detectProjectFileType(nameOrPath?: string): ProjectFileTypeId | null {
   if (!nameOrPath) return null;
@@ -300,6 +320,7 @@ export function detectProjectFileType(nameOrPath?: string): ProjectFileTypeId | 
   if (/\.(json|ya?ml|toml|ini)$/.test(lower)) return 'config';
   if (/\.log$/.test(lower)) return 'log';
   if (/\.todo$/.test(lower)) return 'todo';
+  if (/\.diary$/.test(lower)) return 'diary';
   if (/\.dxf$/.test(lower)) return 'dxf';
   if (/\.(png|jpe?g|webp|gif|bmp|svg|ico|avif)$/.test(lower)) return 'image';
   if (/\.(apk|ipa)$/.test(lower)) return 'app';
@@ -361,6 +382,7 @@ export function createEmptyProjectTypeCounts(): Record<ProjectFileTypeId, number
     config: 0,
     log: 0,
     todo: 0,
+    diary: 0,
     dxf: 0,
     image: 0,
     app: 0,
@@ -409,6 +431,7 @@ export function countTreeFilesBySidebarCategory(
     books: 0,
     config: 0,
     todo: 0,
+    diary: 0,
     cad: 0,
     image: 0,
     app: 0,

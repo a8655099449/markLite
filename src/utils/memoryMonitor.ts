@@ -7,10 +7,14 @@ export interface NativeAppMemoryStats {
   mainProcessBytes: number;
   /** Combined working set (RSS) of child WebView2 / renderer processes in bytes */
   webviewProcessBytes: number;
-  /** Combined total working set (main + child renderer processes) in bytes */
+  /** Combined total working set (main + child renderer processes, including shared OS/WebView2 DLLs) in bytes */
   totalWorkingSetBytes: number;
-  /** Private committed memory of the MarkLite process tree in bytes (when available) */
+  /** True private physical RAM (Active Private Working Set, matching Windows Task Manager without shared DLL double-counting) */
+  privateWorkingSetBytes?: number;
+  /** Private committed virtual memory of the MarkLite process tree in bytes (when available) */
   privateBytes: number;
+  /** Number of active WebView / renderer child processes */
+  webviewProcessCount?: number;
   /** Total physical RAM on the machine in bytes */
   systemTotalBytes: number;
   /** Available physical RAM on the machine in bytes */
@@ -158,7 +162,8 @@ export function buildAppMemorySnapshot(params: {
 
   if (params.nativeStats && params.nativeStats.totalWorkingSetBytes > 0) {
     source = 'native';
-    headlineBytes = params.nativeStats.totalWorkingSetBytes;
+    const privWs = Number(params.nativeStats.privateWorkingSetBytes) || 0;
+    headlineBytes = privWs > 0 ? privWs : params.nativeStats.totalWorkingSetBytes;
     ceilingBytes = params.nativeStats.systemTotalBytes;
   } else if (params.jsHeapStats && params.jsHeapStats.usedJSHeapSize > 0) {
     source = 'js-heap';
@@ -173,9 +178,14 @@ export function buildAppMemorySnapshot(params: {
 
   let healthStatus: MemoryHealthStatus = 'nominal';
   if (source === 'native') {
-    if (headlineBytes >= 900 * 1024 * 1024 || (utilizationPercent !== null && utilizationPercent >= 35)) {
+    const usingPrivateWs =
+      Boolean(params.nativeStats?.privateWorkingSetBytes) &&
+      (params.nativeStats?.privateWorkingSetBytes ?? 0) > 0;
+    const elevatedThreshold = (usingPrivateWs ? 650 : 900) * 1024 * 1024;
+    const moderateThreshold = (usingPrivateWs ? 320 : 450) * 1024 * 1024;
+    if (headlineBytes >= elevatedThreshold || (utilizationPercent !== null && utilizationPercent >= 35)) {
       healthStatus = 'elevated';
-    } else if (headlineBytes >= 450 * 1024 * 1024 || (utilizationPercent !== null && utilizationPercent >= 18)) {
+    } else if (headlineBytes >= moderateThreshold || (utilizationPercent !== null && utilizationPercent >= 18)) {
       healthStatus = 'moderate';
     }
   } else if (source === 'js-heap') {

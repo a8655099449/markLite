@@ -62,6 +62,7 @@ interface TopHeaderProps {
   onCreateWordDoc: () => void;
   onCreateSheetDoc?: () => void;
   onCreateTodoDoc?: () => void;
+  onCreateDiaryDoc?: () => void;
   onCreateFileByType?: (typeId: CreatableFileTypeId) => void;
   onCloseDoc: (id: string) => void;
   onCloseOtherDocs: (keepId: string) => void;
@@ -255,6 +256,7 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
   onCreateWordDoc,
   onCreateSheetDoc,
   onCreateTodoDoc,
+  onCreateDiaryDoc,
   onCreateFileByType,
   onCloseDoc,
   onCloseOtherDocs,
@@ -483,6 +485,27 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                     <span className="flex items-center gap-2">
                       <FileTypeIcon kind="todo" className="w-3.5 h-3.5 shrink-0" />
                       <span>{tr('新建待办清单 (.todo)', 'New Todo (.todo)')}</span>
+                    </span>
+                  </button>
+                )}
+
+                {(onCreateDiaryDoc || onCreateFileByType) && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setLogoMenuOpen(false);
+                      if (onCreateDiaryDoc) {
+                        onCreateDiaryDoc();
+                      } else {
+                        onCreateFileByType?.('diary');
+                      }
+                    }}
+                    className="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <span className="flex items-center gap-2">
+                      <FileTypeIcon kind="diary" className="w-3.5 h-3.5 shrink-0" />
+                      <span>{tr('新建日记本 (.diary)', 'New Diary (.diary)')}</span>
                     </span>
                   </button>
                 )}
@@ -990,6 +1013,8 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                           onCreateSheetDoc();
                         } else if (item.id === 'todo' && onCreateTodoDoc) {
                           onCreateTodoDoc();
+                        } else if (item.id === 'diary' && onCreateDiaryDoc) {
+                          onCreateDiaryDoc();
                         } else {
                           onCreateDoc();
                         }
@@ -1371,6 +1396,66 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                         aria-label={item.label}
                         title={`${item.label} (${item.shortcut})`}
                         onClick={() => onTodoViewModeChange?.(item.id)}
+                        className={`h-7 px-2 flex items-center gap-1 rounded-md text-[11px] font-medium transition-colors shrink-0 cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-accent ${
+                          active
+                            ? 'bg-surface text-ink shadow-2xs'
+                            : 'text-ink-muted hover:text-ink'
+                        }`}
+                      >
+                        <StyleIcon
+                          name={item.iconName}
+                          active={active}
+                          className="w-3.5 h-3.5 shrink-0"
+                        />
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            }
+            if (activeKind === 'diary') {
+              const diaryActiveMode: 'preview' | 'source' =
+                mode === 'source' ? 'source' : 'preview';
+              return (
+                <div
+                  role="tablist"
+                  aria-label={tr('日记查看模式', 'Diary view mode')}
+                  className={`flex items-center gap-0.5 p-0.5 rounded-lg bg-subtle border border-hairline shrink-0 ${
+                    isNativeDesktop ? 'mr-1.5' : 'mr-2.5'
+                  }`}
+                >
+                  {(
+                    [
+                      {
+                        id: 'preview',
+                        label: tr('日记', 'Journal'),
+                        shortcut: 'Ctrl+1',
+                        iconName: 'preview',
+                      },
+                      {
+                        id: 'source',
+                        label: tr('源码', 'Source'),
+                        shortcut: 'Ctrl+2',
+                        iconName: 'source',
+                      },
+                    ] as ReadonlyArray<{
+                      id: 'preview' | 'source';
+                      label: string;
+                      shortcut: string;
+                      iconName: StyleIconName;
+                    }>
+                  ).map((item) => {
+                    const active = diaryActiveMode === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        aria-label={item.label}
+                        title={`${item.label} (${item.shortcut})`}
+                        onClick={() => onModeChange(item.id)}
                         className={`h-7 px-2 flex items-center gap-1 rounded-md text-[11px] font-medium transition-colors shrink-0 cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-accent ${
                           active
                             ? 'bg-surface text-ink shadow-2xs'

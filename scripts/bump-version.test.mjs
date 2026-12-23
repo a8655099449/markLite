@@ -187,7 +187,12 @@ test('版本文档溯源闭环：预创建模板、保留 AI 实写记录、空�
       true
     );
 
-    // 4. 确认工作区四处版本号已全部推进至 0.5.0
+    // 4. 确认工作区四处版本号已全部推进至 0.5.0，且中英文下一版模板均已预创建
+    assert.equal(rolled.nextEnDocCreated, true);
+    assert.equal(
+      fs.existsSync(path.join(tmpDir, 'docs', 'releases', 'v0.5.0.en.md')),
+      true
+    );
     assert.match(
       fs.readFileSync(path.join(tmpDir, 'package.json'), 'utf8'),
       /"version": "0\.5\.0"/
@@ -203,6 +208,37 @@ test('版本文档溯源闭环：预创建模板、保留 AI 实写记录、空�
     assert.match(changelogText, /新增快捷键面板/);
     const secondTry = prependChangelogEntry(tmpDir, 'v0.4.9', 'dup', '2026-12-19');
     assert.equal(secondTry.updated, false);
+
+    // 6. 验证中英文双份发布文档定稿与双语 Release 正文合成 + CHANGELOG.en.md 同步
+    fs.writeFileSync(
+      path.join(tmpDir, 'CHANGELOG.en.md'),
+      '# Changelog\n\n## v0.4.9 (2026-12-19)\n\n### Added & Improved\n- Previous release\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'docs', 'releases', 'v0.5.0.md'),
+      '### 本次更新内容\n\n- **内存统计精准化**：按活动专用工作集展示独占物理内存。\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'docs', 'releases', 'v0.5.0.en.md'),
+      "### What's New\n\n- **Accurate Memory Telemetry**: Display Active Private Working Set RAM.\n",
+      'utf8'
+    );
+    const finBilingual = finalizeReleaseDoc(tmpDir, 'v0.5.0', { writeToDisk: false });
+    assert.equal(finBilingual.source, 'existing-doc');
+    assert.equal(finBilingual.enSource, 'existing-doc');
+    assert.match(finBilingual.bilingualContent, /### 本次更新内容/);
+    assert.match(finBilingual.bilingualContent, /### What's New/);
+    assert.match(finBilingual.bilingualContent, /Accurate Memory Telemetry/);
+
+    const rolledBilingual = advanceWorkspaceAfterRelease(tmpDir, 'v0.5.0', {
+      dateStr: '2026-12-22',
+    });
+    assert.equal(rolledBilingual.enChangelogUpdated, true);
+    const enChangelogText = fs.readFileSync(path.join(tmpDir, 'CHANGELOG.en.md'), 'utf8');
+    assert.match(enChangelogText, /## v0\.5\.0 \(2026-12-22\)/);
+    assert.match(enChangelogText, /Accurate Memory Telemetry/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

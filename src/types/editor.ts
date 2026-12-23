@@ -1,6 +1,6 @@
 export type EditorMode = 'preview' | 'source' | 'split';
 
-export type DocKind = 'markdown' | 'docx' | 'pdf' | 'image' | 'sheet' | 'epub' | 'app' | 'todo' | 'dxf' | 'har';
+export type DocKind = 'markdown' | 'docx' | 'pdf' | 'image' | 'sheet' | 'epub' | 'app' | 'todo' | 'diary' | 'dxf' | 'har';
 
 export type TextFileEncoding =
   | 'UTF-8'

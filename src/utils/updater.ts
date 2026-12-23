@@ -421,7 +421,7 @@ export async function checkGitHubLatestRelease(
             const htmlUrl =
               sanitizeGitHubHttpsUrl(m.release_url) ||
               `https://github.com/${parsedRepo.slug}/releases/tag/${encodeURIComponent(rawTag)}`;
-            const notes = typeof m.notes === 'string' ? m.notes.slice(0, 4000) : '';
+            const notes = typeof m.notes === 'string' ? m.notes.slice(0, 8000) : '';
             const publishedAt =
               typeof m.published_at === 'string' ? m.published_at : undefined;
             const releaseName =
@@ -583,7 +583,7 @@ export async function checkGitHubLatestRelease(
         sanitizeGitHubHttpsUrl(data.html_url) ||
         `https://github.com/${parsedRepo.slug}/releases/tag/${encodeURIComponent(tagName)}`;
       const notes =
-        typeof data.body === 'string' ? data.body.slice(0, 4000) : '';
+        typeof data.body === 'string' ? data.body.slice(0, 8000) : '';
       const publishedAt =
         typeof data.published_at === 'string' ? data.published_at : undefined;
       const releaseName =

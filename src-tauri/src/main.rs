@@ -31,11 +31,42 @@ const IMAGE_VIEWER_OPEN_EVENT: &str = "marklite-image-viewer-open";
 const IMAGE_VIEWER_RESET_EVENT: &str = "marklite-image-viewer-reset";
 const WARM_IMAGE_VIEWER_LABEL: &str = "img-viewer-1";
 const WARM_QUICK_LAUNCHER_LABEL: &str = "quick-launcher";
+const WARM_WINDOW_IDLE_TTL_SECS: u64 = 180;
+static WARM_IMAGE_HIDE_GEN: AtomicU64 = AtomicU64::new(0);
+static QUICK_LAUNCHER_HIDE_GEN: AtomicU64 = AtomicU64::new(0);
 const QUICK_LAUNCHER_SHOW_EVENT: &str = "marklite-quick-launcher-show";
 const QUICK_APPEND_TODO_EVENT: &str = "marklite-quick-append-todo";
 const NATIVE_DRAG_DROP_EVENT: &str = "marklite-native-drag-drop";
 const OPEN_SETTINGS_EVENT: &str = "marklite-open-settings";
 const CLIPBOARD_CHANGED_EVENT: &str = "marklite-clipboard-changed";
+
+fn schedule_idle_warm_window_reclaim(
+    app: tauri::AppHandle,
+    label: &'static str,
+    gen_counter: &'static AtomicU64,
+) {
+    let seq = gen_counter.fetch_add(1, Ordering::SeqCst) + 1;
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(WARM_WINDOW_IDLE_TTL_SECS));
+        if gen_counter.load(Ordering::SeqCst) != seq {
+            return;
+        }
+        let life = app.state::<AppLifecycleState>();
+        if life.is_quitting.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Some(win) = app.get_webview_window(label) {
+            if !win.is_visible().unwrap_or(false) {
+                if label == WARM_IMAGE_VIEWER_LABEL {
+                    if let Ok(mut guard) = app.state::<Mutex<StandaloneImageWindows>>().lock() {
+                        guard.by_label.remove(label);
+                    }
+                }
+                let _ = win.destroy();
+            }
+        }
+    });
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -430,6 +461,9 @@ fn open_standalone_image_window(app: &tauri::AppHandle, raw_path: &str) {
 
     match action {
         Action::Focus(lbl) => {
+            if lbl == WARM_IMAGE_VIEWER_LABEL {
+                WARM_IMAGE_HIDE_GEN.fetch_add(1, Ordering::SeqCst);
+            }
             if let Some(win) = app.get_webview_window(&lbl) {
                 let _ = win.show();
                 if let Ok(true) = win.is_minimized() {
@@ -439,6 +473,7 @@ fn open_standalone_image_window(app: &tauri::AppHandle, raw_path: &str) {
             }
         }
         Action::ReuseWarm => {
+            WARM_IMAGE_HIDE_GEN.fetch_add(1, Ordering::SeqCst);
             if let Some(win) = app.get_webview_window(WARM_IMAGE_VIEWER_LABEL) {
                 let _ = win.set_title(&win_title);
                 let _ = win.emit(IMAGE_VIEWER_OPEN_EVENT, display_path);
@@ -450,6 +485,9 @@ fn open_standalone_image_window(app: &tauri::AppHandle, raw_path: &str) {
             }
         }
         Action::Create(label) => {
+            if label == WARM_IMAGE_VIEWER_LABEL {
+                WARM_IMAGE_HIDE_GEN.fetch_add(1, Ordering::SeqCst);
+            }
             match tauri::WebviewWindowBuilder::new(
                 app,
                 label.clone(),
@@ -485,6 +523,11 @@ fn open_standalone_image_window(app: &tauri::AppHandle, raw_path: &str) {
                                     let _ = w.emit(IMAGE_VIEWER_RESET_EVENT, ());
                                     let _ = w.hide();
                                 }
+                                schedule_idle_warm_window_reclaim(
+                                    app_handle.clone(),
+                                    WARM_IMAGE_VIEWER_LABEL,
+                                    &WARM_IMAGE_HIDE_GEN,
+                                );
                             }
                         }
                         tauri::WindowEvent::Destroyed => {
@@ -568,8 +611,14 @@ fn ensure_or_toggle_quick_launcher_window(app: &tauri::AppHandle, force_show: bo
         let currently_visible = win.is_visible().unwrap_or(false);
         if currently_visible && !force_show {
             let _ = win.hide();
+            schedule_idle_warm_window_reclaim(
+                app.clone(),
+                WARM_QUICK_LAUNCHER_LABEL,
+                &QUICK_LAUNCHER_HIDE_GEN,
+            );
             return;
         }
+        QUICK_LAUNCHER_HIDE_GEN.fetch_add(1, Ordering::SeqCst);
         let _ = win.center();
         let _ = win.emit(QUICK_LAUNCHER_SHOW_EVENT, ());
         let _ = win.show();
@@ -580,6 +629,7 @@ fn ensure_or_toggle_quick_launcher_window(app: &tauri::AppHandle, force_show: bo
         return;
     }
 
+    QUICK_LAUNCHER_HIDE_GEN.fetch_add(1, Ordering::SeqCst);
     if let Ok(win) = tauri::WebviewWindowBuilder::new(
         app,
         WARM_QUICK_LAUNCHER_LABEL,
@@ -605,12 +655,22 @@ fn ensure_or_toggle_quick_launcher_window(app: &tauri::AppHandle, force_show: bo
                     if let Some(w) = app_handle.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
                         let _ = w.hide();
                     }
+                    schedule_idle_warm_window_reclaim(
+                        app_handle.clone(),
+                        WARM_QUICK_LAUNCHER_LABEL,
+                        &QUICK_LAUNCHER_HIDE_GEN,
+                    );
                 }
             }
             tauri::WindowEvent::Focused(false) => {
                 if let Some(w) = app_handle.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
                     let _ = w.hide();
                 }
+                schedule_idle_warm_window_reclaim(
+                    app_handle.clone(),
+                    WARM_QUICK_LAUNCHER_LABEL,
+                    &QUICK_LAUNCHER_HIDE_GEN,
+                );
             }
             _ => {}
         });
@@ -626,6 +686,11 @@ fn toggle_quick_launcher(app: tauri::AppHandle) {
 fn hide_quick_launcher(app: tauri::AppHandle) {
     if let Some(win) = app.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
         let _ = win.hide();
+        schedule_idle_warm_window_reclaim(
+            app,
+            WARM_QUICK_LAUNCHER_LABEL,
+            &QUICK_LAUNCHER_HIDE_GEN,
+        );
     }
 }
 
@@ -2841,6 +2906,11 @@ fn launch_installed_app(app: tauri::AppHandle, app_path: String) -> Result<bool,
     launch_path_with_os(&target)?;
     if let Some(ql) = app.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
         let _ = ql.hide();
+        schedule_idle_warm_window_reclaim(
+            app,
+            WARM_QUICK_LAUNCHER_LABEL,
+            &QUICK_LAUNCHER_HIDE_GEN,
+        );
     }
     Ok(true)
 }
@@ -3064,9 +3134,117 @@ struct AppMemoryStatsPayload {
     main_process_bytes: u64,
     webview_process_bytes: u64,
     total_working_set_bytes: u64,
+    private_working_set_bytes: u64,
     private_bytes: u64,
+    webview_process_count: u32,
     system_total_bytes: u64,
     system_available_bytes: u64,
+}
+
+#[cfg(windows)]
+fn is_marklite_or_webview_exe_name(sz_exe_file: &[u16]) -> bool {
+    let len = sz_exe_file
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(sz_exe_file.len());
+    if len == 0 {
+        return false;
+    }
+    let name = String::from_utf16_lossy(&sz_exe_file[..len]).to_ascii_lowercase();
+    name.contains("webview") || name.contains("marklite")
+}
+
+#[cfg(windows)]
+fn trim_windows_process_tree_working_set(only_self: bool) {
+    use std::collections::{HashMap, HashSet};
+    use std::mem::{size_of, zeroed};
+
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const INVALID_HANDLE_VALUE: isize = -1;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const PROCESS_SET_QUOTA: u32 = 0x0100;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn GetCurrentProcessId() -> u32;
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> isize;
+        fn Process32FirstW(h_snapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(h_snapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> isize;
+        fn K32EmptyWorkingSet(h_process: isize) -> i32;
+        fn CloseHandle(h_object: isize) -> i32;
+    }
+
+    unsafe {
+        let _ = K32EmptyWorkingSet(GetCurrentProcess());
+        if only_self {
+            return;
+        }
+        let root_pid = GetCurrentProcessId();
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == 0 || snap == INVALID_HANDLE_VALUE {
+            return;
+        }
+        let mut children_map: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut allowed_pids: HashSet<u32> = HashSet::new();
+        let mut entry: ProcessEntry32W = zeroed();
+        entry.dw_size = size_of::<ProcessEntry32W>() as u32;
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                if entry.th32_process_id != 0
+                    && entry.th32_process_id != entry.th32_parent_process_id
+                    && is_marklite_or_webview_exe_name(&entry.sz_exe_file)
+                {
+                    allowed_pids.insert(entry.th32_process_id);
+                    children_map
+                        .entry(entry.th32_parent_process_id)
+                        .or_default()
+                        .push(entry.th32_process_id);
+                }
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+
+        let mut visited: HashSet<u32> = HashSet::new();
+        visited.insert(root_pid);
+        let mut queue: Vec<u32> = vec![root_pid];
+        while let Some(parent) = queue.pop() {
+            if let Some(kids) = children_map.get(&parent) {
+                for &kid in kids {
+                    if allowed_pids.contains(&kid) && visited.insert(kid) {
+                        queue.push(kid);
+                        let handle = OpenProcess(
+                            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA,
+                            0,
+                            kid,
+                        );
+                        if handle != 0 {
+                            let _ = K32EmptyWorkingSet(handle);
+                            let _ = CloseHandle(handle);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -3076,8 +3254,11 @@ fn collect_platform_app_memory_stats() -> AppMemoryStatsPayload {
 
     const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
     const INVALID_HANDLE_VALUE: isize = -1;
+    const PROCESS_QUERY_INFORMATION: u32 = 0x0400;
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
     const PROCESS_VM_READ: u32 = 0x0010;
+    const WIN_PAGE_SIZE: u64 = 4096;
+    const MAX_WORKING_SET_ENTRIES: usize = 524_288;
 
     #[repr(C)]
     struct MemoryStatusEx {
@@ -3135,10 +3316,46 @@ fn collect_platform_app_memory_stats() -> AppMemoryStatsPayload {
             ppsmem_counters: *mut ProcessMemoryCountersEx,
             cb: u32,
         ) -> i32;
+        fn K32QueryWorkingSet(h_process: isize, pv: *mut usize, cb: u32) -> i32;
         fn CloseHandle(h_object: isize) -> i32;
     }
 
-    unsafe fn query_handle_memory(handle: isize) -> Option<(u64, u64)> {
+    unsafe fn query_handle_private_working_set(handle: isize) -> Option<u64> {
+        // PSAPI_WORKING_SET_INFORMATION: buf[0] = NumberOfEntries, buf[1..=count] = PSAPI_WORKING_SET_BLOCK.
+        // Bit 8 (0x100) is `Shared`: pages with `(block & 0x100) == 0` are private physical RAM pages,
+        // matching Windows Task Manager's "Memory (Active Private Working Set)" without counting shared msedge.dll 6-7x.
+        let initial_entries: usize = 16_384;
+        let mut buf: Vec<usize> = vec![0usize; initial_entries + 1];
+        let mut ok = K32QueryWorkingSet(
+            handle,
+            buf.as_mut_ptr(),
+            (buf.len() * size_of::<usize>()) as u32,
+        );
+        if ok == 0 {
+            let needed = buf[0];
+            if needed > initial_entries && needed <= MAX_WORKING_SET_ENTRIES {
+                buf.resize(needed + 512, 0);
+                ok = K32QueryWorkingSet(
+                    handle,
+                    buf.as_mut_ptr(),
+                    (buf.len() * size_of::<usize>()) as u32,
+                );
+            }
+        }
+        if ok == 0 {
+            return None;
+        }
+        let count = buf[0].min(buf.len().saturating_sub(1));
+        let mut private_pages: u64 = 0;
+        for &block in &buf[1..=count] {
+            if (block & 0x100) == 0 {
+                private_pages += 1;
+            }
+        }
+        Some(private_pages.saturating_mul(WIN_PAGE_SIZE))
+    }
+
+    unsafe fn query_handle_memory(handle: isize) -> Option<(u64, u64, u64)> {
         let mut counters: ProcessMemoryCountersEx = zeroed();
         counters.cb = size_of::<ProcessMemoryCountersEx>() as u32;
         if K32GetProcessMemoryInfo(handle, &mut counters, counters.cb) != 0 {
@@ -3148,14 +3365,24 @@ fn collect_platform_app_memory_stats() -> AppMemoryStatsPayload {
             } else {
                 counters.pagefile_usage as u64
             };
-            Some((ws, priv_bytes))
+            let priv_ws = query_handle_private_working_set(handle)
+                .unwrap_or_else(|| ws.min(priv_bytes));
+            Some((ws, priv_bytes, priv_ws))
         } else {
             None
         }
     }
 
-    unsafe fn query_pid_memory(pid: u32, root_pid: u32) -> Option<(u64, u64)> {
-        let mut handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid);
+    unsafe fn query_pid_memory(pid: u32, root_pid: u32) -> Option<(u64, u64, u64)> {
+        if pid == root_pid {
+            if let Some(res) = query_handle_memory(GetCurrentProcess()) {
+                return Some(res);
+            }
+        }
+        let mut handle = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid);
+        if handle == 0 {
+            handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid);
+        }
         if handle == 0 {
             handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         }
@@ -3165,9 +3392,6 @@ fn collect_platform_app_memory_stats() -> AppMemoryStatsPayload {
             if res.is_some() {
                 return res;
             }
-        }
-        if pid == root_pid {
-            return query_handle_memory(GetCurrentProcess());
         }
         None
     }
@@ -3183,19 +3407,25 @@ fn collect_platform_app_memory_stats() -> AppMemoryStatsPayload {
         }
 
         let root_pid = GetCurrentProcessId();
-        if let Some((ws, priv_b)) = query_pid_memory(root_pid, root_pid) {
+        if let Some((ws, priv_b, priv_ws)) = query_pid_memory(root_pid, root_pid) {
             payload.main_process_bytes = ws;
             payload.private_bytes = priv_b;
+            payload.private_working_set_bytes = priv_ws;
         }
 
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snap != 0 && snap != INVALID_HANDLE_VALUE {
             let mut children_map: HashMap<u32, Vec<u32>> = HashMap::new();
+            let mut allowed_pids: HashSet<u32> = HashSet::new();
             let mut entry: ProcessEntry32W = zeroed();
             entry.dw_size = size_of::<ProcessEntry32W>() as u32;
             if Process32FirstW(snap, &mut entry) != 0 {
                 loop {
-                    if entry.th32_process_id != 0 && entry.th32_process_id != entry.th32_parent_process_id {
+                    if entry.th32_process_id != 0
+                        && entry.th32_process_id != entry.th32_parent_process_id
+                        && is_marklite_or_webview_exe_name(&entry.sz_exe_file)
+                    {
+                        allowed_pids.insert(entry.th32_process_id);
                         children_map
                             .entry(entry.th32_parent_process_id)
                             .or_default()
@@ -3214,13 +3444,17 @@ fn collect_platform_app_memory_stats() -> AppMemoryStatsPayload {
             while let Some(parent) = queue.pop() {
                 if let Some(kids) = children_map.get(&parent) {
                     for &kid in kids {
-                        if visited.insert(kid) {
+                        if allowed_pids.contains(&kid) && visited.insert(kid) {
                             queue.push(kid);
-                            if let Some((ws, priv_b)) = query_pid_memory(kid, root_pid) {
+                            if let Some((ws, priv_b, priv_ws)) = query_pid_memory(kid, root_pid) {
+                                payload.webview_process_count =
+                                    payload.webview_process_count.saturating_add(1);
                                 payload.webview_process_bytes =
                                     payload.webview_process_bytes.saturating_add(ws);
                                 payload.private_bytes =
                                     payload.private_bytes.saturating_add(priv_b);
+                                payload.private_working_set_bytes =
+                                    payload.private_working_set_bytes.saturating_add(priv_ws);
                             }
                         }
                     }
@@ -3232,6 +3466,11 @@ fn collect_platform_app_memory_stats() -> AppMemoryStatsPayload {
     payload.total_working_set_bytes = payload
         .main_process_bytes
         .saturating_add(payload.webview_process_bytes);
+    if payload.private_working_set_bytes == 0 {
+        payload.private_working_set_bytes = payload
+            .total_working_set_bytes
+            .min(payload.private_bytes.max(payload.main_process_bytes));
+    }
     payload
 }
 
@@ -3242,10 +3481,14 @@ fn collect_platform_app_memory_stats() -> AppMemoryStatsPayload {
     let mut payload = AppMemoryStatsPayload::default();
     let root_pid = std::process::id();
 
-    if let Ok(out) = Command::new("ps").args(["-axo", "pid=,ppid=,rss="]).output() {
+    if let Ok(out) = Command::new("ps")
+        .args(["-axo", "pid=,ppid=,rss=,comm="])
+        .output()
+    {
         let text = String::from_utf8_lossy(&out.stdout);
         let mut rss_by_pid: HashMap<u32, u64> = HashMap::new();
         let mut children_map: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut allowed_pids: HashSet<u32> = HashSet::new();
         for line in text.lines() {
             let mut parts = line.split_whitespace();
             let (Some(pid_s), Some(ppid_s), Some(rss_s)) =
@@ -3253,13 +3496,18 @@ fn collect_platform_app_memory_stats() -> AppMemoryStatsPayload {
             else {
                 continue;
             };
+            let comm_lower = parts.collect::<Vec<&str>>().join(" ").to_ascii_lowercase();
             if let (Ok(pid), Ok(ppid), Ok(rss_kb)) = (
                 pid_s.parse::<u32>(),
                 ppid_s.parse::<u32>(),
                 rss_s.parse::<u64>(),
             ) {
                 rss_by_pid.insert(pid, rss_kb.saturating_mul(1024));
-                if pid != ppid {
+                let is_engine_child = pid == root_pid
+                    || comm_lower.contains("webkit")
+                    || comm_lower.contains("marklite");
+                if pid != ppid && is_engine_child {
+                    allowed_pids.insert(pid);
                     children_map.entry(ppid).or_default().push(pid);
                 }
             }
@@ -3272,9 +3520,11 @@ fn collect_platform_app_memory_stats() -> AppMemoryStatsPayload {
         while let Some(parent) = queue.pop() {
             if let Some(kids) = children_map.get(&parent) {
                 for &kid in kids {
-                    if visited.insert(kid) {
+                    if allowed_pids.contains(&kid) && visited.insert(kid) {
                         queue.push(kid);
                         if let Some(&kid_bytes) = rss_by_pid.get(&kid) {
+                            payload.webview_process_count =
+                                payload.webview_process_count.saturating_add(1);
                             payload.webview_process_bytes =
                                 payload.webview_process_bytes.saturating_add(kid_bytes);
                         }
@@ -3324,6 +3574,7 @@ fn collect_platform_app_memory_stats() -> AppMemoryStatsPayload {
     payload.total_working_set_bytes = payload
         .main_process_bytes
         .saturating_add(payload.webview_process_bytes);
+    payload.private_working_set_bytes = payload.total_working_set_bytes;
     payload.private_bytes = payload.total_working_set_bytes;
     payload
 }
@@ -3344,6 +3595,18 @@ fn collect_platform_app_memory_stats() -> AppMemoryStatsPayload {
                 if let Some(kb_str) = rest.split_whitespace().next() {
                     if let Ok(kb) = kb_str.parse::<u64>() {
                         payload.private_bytes = kb.saturating_mul(1024);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(rollup_text) = fs::read_to_string("/proc/self/smaps_rollup") {
+        for line in rollup_text.lines() {
+            if let Some(rest) = line.strip_prefix("Pss:") {
+                if let Some(kb_str) = rest.split_whitespace().next() {
+                    if let Ok(kb) = kb_str.parse::<u64>() {
+                        payload.private_working_set_bytes = kb.saturating_mul(1024);
                     }
                 }
             }
@@ -3374,11 +3637,46 @@ fn collect_platform_app_memory_stats() -> AppMemoryStatsPayload {
     if payload.private_bytes == 0 {
         payload.private_bytes = payload.total_working_set_bytes;
     }
+    if payload.private_working_set_bytes == 0 {
+        payload.private_working_set_bytes = payload.private_bytes;
+    }
     payload
 }
 
 #[tauri::command]
 fn get_app_memory_stats() -> AppMemoryStatsPayload {
+    collect_platform_app_memory_stats()
+}
+
+#[tauri::command]
+fn trim_app_working_set(app: tauri::AppHandle) -> AppMemoryStatsPayload {
+    if let Some(ql) = app.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
+        if !ql.is_visible().unwrap_or(false) {
+            let _ = ql.destroy();
+        }
+    }
+    if let Some(warm) = app.get_webview_window(WARM_IMAGE_VIEWER_LABEL) {
+        if !warm.is_visible().unwrap_or(false) {
+            if let Ok(mut guard) = app.state::<Mutex<StandaloneImageWindows>>().lock() {
+                guard.by_label.remove(WARM_IMAGE_VIEWER_LABEL);
+            }
+            let _ = warm.destroy();
+        }
+    }
+    if let Ok(mut icon_cache) = app.state::<Arc<AppIconCache>>().0.lock() {
+        icon_cache.clear();
+        icon_cache.shrink_to_fit();
+    }
+    if let Ok(mut clips) = app.state::<Arc<SystemClipboardState>>().entries.lock() {
+        clips.shrink_to_fit();
+    }
+
+    #[cfg(windows)]
+    {
+        trim_windows_process_tree_working_set(false);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+
     collect_platform_app_memory_stats()
 }
 
@@ -3502,6 +3800,7 @@ fn is_supported_markdown_path(path: &Path) -> bool {
                 | "txt"
                 | "json"
                 | "todo"
+                | "diary"
                 | "yaml"
                 | "yml"
                 | "toml"
@@ -3544,6 +3843,7 @@ fn infer_doc_kind_from_path(path: &Path) -> &'static str {
         Some("dxf") => "dxf",
         Some("har") => "har",
         Some("todo") => "todo",
+        Some("diary") => "diary",
         Some("pdf") => "pdf",
         Some("zip") => "zip",
         Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ico" | "avif") => "image",
@@ -3845,11 +4145,11 @@ async fn pick_open_markdown_file(
         let mut builder = app
             .dialog()
             .file()
-            .set_title("打开文件（Markdown / 待办卡片 / CAD 图纸 / Word / 表格 / EPUB / IPA / APK / PDF / 配置与日志 / 图片）")
+            .set_title("打开文件（Markdown / 待办卡片 / 日记本 / CAD 图纸 / Word / 表格 / EPUB / IPA / APK / PDF / 配置与日志 / 图片）")
             .add_filter(
                 "全部支持文件",
                 &[
-                    "md", "markdown", "txt", "json", "har", "todo", "dxf", "yaml", "yml", "toml", "ini", "log",
+                    "md", "markdown", "txt", "json", "har", "todo", "diary", "dxf", "yaml", "yml", "toml", "ini", "log",
                     "docx", "xlsx", "csv", "tsv", "epub", "ipa", "apk", "pdf", "zip", "png",
                     "jpg", "jpeg", "webp", "gif", "bmp", "svg", "ico", "avif",
                 ],
@@ -3857,6 +4157,7 @@ async fn pick_open_markdown_file(
             .add_filter("HAR 网络抓包 (.har)", &["har"])
             .add_filter("CAD 工程图纸 (.dxf)", &["dxf"])
             .add_filter("待办卡片 (.todo)", &["todo"])
+            .add_filter("日记本 (.diary)", &["diary"])
             .add_filter(
                 "Markdown 与配置文本",
                 &["md", "markdown", "txt", "json", "yaml", "yml", "toml", "ini", "log"],
@@ -4375,6 +4676,7 @@ fn is_searchable_text_path(path: &Path) -> bool {
             "md" | "markdown"
                 | "txt"
                 | "todo"
+                | "diary"
                 | "json"
                 | "yaml"
                 | "yml"
@@ -4747,6 +5049,7 @@ fn is_disk_index_supported_ext(ext_lower: &str) -> bool {
         "md" | "markdown"
             | "txt"
             | "todo"
+            | "diary"
             | "docx"
             | "xlsx"
             | "csv"
@@ -4780,6 +5083,7 @@ fn is_disk_content_searchable_ext(ext_lower: &str) -> bool {
         "md" | "markdown"
             | "txt"
             | "todo"
+            | "diary"
             | "json"
             | "yaml"
             | "yml"
@@ -5053,6 +5357,8 @@ fn start_disk_index(
         if let Ok(mut lbl) = bg_state.state_label.lock() {
             *lbl = "ready".to_string();
         }
+        #[cfg(windows)]
+        trim_windows_process_tree_working_set(true);
     });
 
     Ok(DiskIndexStatusPayload {
@@ -5517,7 +5823,7 @@ fn create_local_markdown_file(
     let mut safe_name = sanitize_file_name(&file_name, "新文稿.md");
     let lower = safe_name.to_ascii_lowercase();
     let has_allowed_ext = [
-        ".md", ".markdown", ".txt", ".todo", ".json", ".yaml", ".yml", ".toml", ".ini", ".csv",
+        ".md", ".markdown", ".txt", ".todo", ".diary", ".json", ".yaml", ".yml", ".toml", ".ini", ".csv",
         ".tsv", ".docx", ".xlsx",
     ]
     .iter()
@@ -6404,7 +6710,7 @@ fn rename_local_file(old_path: String, new_name: String) -> Result<LocalFilePayl
     }
     let lower = clean_name.to_ascii_lowercase();
     let has_supported_ext = [
-        ".md", ".markdown", ".txt", ".json", ".har", ".todo", ".dxf", ".yaml", ".yml", ".toml", ".ini", ".log",
+        ".md", ".markdown", ".txt", ".json", ".har", ".todo", ".diary", ".dxf", ".yaml", ".yml", ".toml", ".ini", ".log",
         ".docx", ".xlsx", ".csv", ".tsv", ".epub", ".ipa", ".apk", ".pdf", ".png", ".jpg",
         ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".ico", ".avif",
     ]
@@ -8426,6 +8732,14 @@ fn cleanup_mounted_installers_if_installed() {
 }
 
 fn main() {
+    #[cfg(windows)]
+    if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
+        std::env::set_var(
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            "--disable-features=SpareRendererForSitePerProcess,BackForwardCache,Translate,MediaRouter,OptimizationHints,DialMediaRouteProvider",
+        );
+    }
+
     let builder = tauri::Builder::default();
 
     #[cfg(desktop)]
@@ -8639,6 +8953,7 @@ fn main() {
             kill_process_by_pid,
             get_system_network_info,
             get_app_memory_stats,
+            trim_app_working_set,
             list_native_clipboard_history,
             record_native_clipboard_text,
             write_native_clipboard_item,

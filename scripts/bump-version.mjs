@@ -29,7 +29,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const PENDING_DOC_MARKER = '<!-- PENDING_RELEASE_NOTES';
-const PLACEHOLDER_BULLET_RE = /^-\s*待补充本次版本更新说明\s*$/;
+const PLACEHOLDER_BULLET_RE =
+  /^-\s*(?:待补充本次版本更新说明|Pending release notes for this version)\s*$/i;
 
 export function parseSemverTriplet(raw) {
   const cleaned = String(raw || '').trim().replace(/^[vV]/, '');
@@ -271,8 +272,19 @@ export function buildPendingReleaseDocTemplate(tag) {
   return [
     '### 本次更新内容',
     '',
-    `${PENDING_DOC_MARKER}: ${normalized} 开发中；AI 每次修改完代码后，请直接替换下方占位项，逐条追加中文改动说明 -->`,
+    `${PENDING_DOC_MARKER}: ${normalized} 开发中；AI 每次修改完代码后，请同步更新本文件（中文）与 ${normalized}.en.md（英文） -->`,
     '- 待补充本次版本更新说明',
+    '',
+  ].join('\n');
+}
+
+export function buildPendingReleaseDocTemplateEn(tag) {
+  const normalized = normalizeTag(tag);
+  return [
+    "### What's New",
+    '',
+    `${PENDING_DOC_MARKER}_EN: ${normalized} in development; update both ${normalized}.md (Chinese) and this file (English) after code changes -->`,
+    '- Pending release notes for this version',
     '',
   ].join('\n');
 }
@@ -299,48 +311,87 @@ export function extractEffectiveReleaseBody(rawContent) {
   return `${normalized}\n`;
 }
 
+export function composeBilingualReleaseBody(zhContent, enContent) {
+  const zhTrimmed = String(zhContent || '').trim();
+  const enTrimmed = String(enContent || '').trim();
+  if (!enTrimmed) return zhTrimmed ? `${zhTrimmed}\n` : '';
+  if (!zhTrimmed) return `${enTrimmed}\n`;
+  if (/^#{2,4}\s+What's New\b/im.test(zhTrimmed)) {
+    return `${zhTrimmed}\n`;
+  }
+  return `${zhTrimmed}\n\n---\n\n${enTrimmed}\n`;
+}
+
 /**
- * 若 docs/releases/<tag>.md 尚不存在，则预创建待补充模板供 AI 持续记录。
+ * 若 docs/releases/<tag>.md 或 docs/releases/<tag>.en.md 尚不存在，则预创建中英文待补充模板供 AI 持续记录。
  */
 export function ensureReleaseDoc(rootDir, tag) {
   const normalized = normalizeTag(tag);
   const relPath = path.join('docs', 'releases', `${normalized}.md`);
+  const enRelPath = path.join('docs', 'releases', `${normalized}.en.md`);
   const fullPath = path.join(rootDir, relPath);
-  if (fs.existsSync(fullPath)) {
-    return { path: relPath, created: false };
-  }
+  const enFullPath = path.join(rootDir, enRelPath);
+
   fs.mkdirSync(path.dirname(fullPath), { recursive: true });
-  fs.writeFileSync(fullPath, buildPendingReleaseDocTemplate(normalized), 'utf8');
-  return { path: relPath, created: true };
+
+  let created = false;
+  if (!fs.existsSync(fullPath)) {
+    fs.writeFileSync(fullPath, buildPendingReleaseDocTemplate(normalized), 'utf8');
+    created = true;
+  }
+
+  let enCreated = false;
+  if (!fs.existsSync(enFullPath)) {
+    fs.writeFileSync(enFullPath, buildPendingReleaseDocTemplateEn(normalized), 'utf8');
+    enCreated = true;
+  }
+
+  return { path: relPath, created, enPath: enRelPath, enCreated };
 }
 
 /**
- * 归档定稿当前发布版本的更新文档：
- *  - 若 docs/releases/<tag>.md 已有 AI/人工编写的真实改动，清理占位注释后保留；
- *  - 若不存在或仅剩空白占位模板，则自动根据 git 提交记录回填并落盘，确保每个发布版本 100% 有档可溯源。
+ * 归档定稿当前发布版本的中英文更新文档（docs/releases/<tag>.md 与 docs/releases/<tag>.en.md）：
+ *  - 若已有 AI/人工编写的真实改动，清理占位注释后保留；
+ *  - 若不存在或仅剩空白占位模板，则自动根据 git 提交记录回填并落盘，确保每个发布版本中英文双档 100% 可溯源。
  */
 export function finalizeReleaseDoc(
   rootDir,
   tag,
-  { prevTag = '', fallbackCommits = null, writeToDisk = true } = {}
+  { prevTag = '', fallbackCommits = null, fallbackCommitsEn = null, writeToDisk = true } = {}
 ) {
   const normalized = normalizeTag(tag);
   const relPath = path.join('docs', 'releases', `${normalized}.md`);
+  const enRelPath = path.join('docs', 'releases', `${normalized}.en.md`);
   const fullPath = path.join(rootDir, relPath);
+  const enFullPath = path.join(rootDir, enRelPath);
 
   let finalBody = null;
   let source = 'existing-doc';
-
   if (fs.existsSync(fullPath)) {
     const raw = fs.readFileSync(fullPath, 'utf8');
     finalBody = extractEffectiveReleaseBody(raw);
   }
 
+  let finalEnBody = null;
+  let enSource = 'existing-doc';
+  if (fs.existsSync(enFullPath)) {
+    const rawEn = fs.readFileSync(enFullPath, 'utf8');
+    finalEnBody = extractEffectiveReleaseBody(rawEn);
+  }
+
+  let cachedCommits = null;
+  const getCommits = () => {
+    if (cachedCommits === null) {
+      cachedCommits = Array.isArray(fallbackCommits)
+        ? fallbackCommits
+        : collectGitCommitsSince(rootDir, prevTag);
+    }
+    return cachedCommits;
+  };
+
   if (!finalBody) {
     source = 'git-log-fallback';
-    const commits = Array.isArray(fallbackCommits)
-      ? fallbackCommits
-      : collectGitCommitsSince(rootDir, prevTag);
+    const commits = getCommits();
     const bulletLines =
       commits.length > 0
         ? commits
@@ -348,16 +399,33 @@ export function finalizeReleaseDoc(
     finalBody = ['### 本次更新内容', '', ...bulletLines, ''].join('\n');
   }
 
+  if (!finalEnBody) {
+    enSource = 'git-log-fallback';
+    const commitsEn = Array.isArray(fallbackCommitsEn)
+      ? fallbackCommitsEn
+      : getCommits();
+    const bulletLinesEn =
+      commitsEn.length > 0
+        ? commitsEn
+        : ['- Routine build and user experience improvements; see commit history for details.'];
+    finalEnBody = ["### What's New", '', ...bulletLinesEn, ''].join('\n');
+  }
+
   if (writeToDisk) {
     fs.mkdirSync(path.dirname(fullPath), { recursive: true });
     fs.writeFileSync(fullPath, finalBody, 'utf8');
+    fs.writeFileSync(enFullPath, finalEnBody, 'utf8');
   }
 
   return {
     tag: normalized,
     path: relPath,
+    enPath: enRelPath,
     source,
+    enSource,
     content: finalBody,
+    enContent: finalEnBody,
+    bilingualContent: composeBilingualReleaseBody(finalBody, finalEnBody),
   };
 }
 
@@ -398,27 +466,70 @@ export function prependChangelogEntry(rootDir, tag, releaseBody, dateStr) {
 }
 
 /**
+ * 将已发布版本的英文更新记录幂等追加到 CHANGELOG.en.md 顶部（若文件存在且尚未包含该版本）。
+ */
+export function prependEnglishChangelogEntry(rootDir, tag, enReleaseBody, dateStr) {
+  const changelogPath = path.join(rootDir, 'CHANGELOG.en.md');
+  if (!fs.existsSync(changelogPath)) {
+    return { updated: false, reason: 'missing' };
+  }
+
+  const normalized = normalizeTag(tag);
+  const existing = fs.readFileSync(changelogPath, 'utf8');
+  const headingRe = new RegExp(`^##\\s+${normalized.replace(/\./g, '\\.')}\\b`, 'm');
+  if (headingRe.test(existing)) {
+    return { updated: false, reason: 'already-exists' };
+  }
+
+  const today = dateStr || new Date().toISOString().slice(0, 10);
+  const cleanedBody = String(enReleaseBody || '')
+    .replace(/^###\s+What's New\s*$/im, '### Added & Improved')
+    .trim();
+
+  const section = `## ${normalized} (${today})\n\n${cleanedBody}\n\n`;
+
+  const firstReleaseIdx = existing.search(/^##\s+v?\d+\.\d+\.\d+/m);
+  let nextContent;
+  if (firstReleaseIdx >= 0) {
+    nextContent =
+      existing.slice(0, firstReleaseIdx) + section + existing.slice(firstReleaseIdx);
+  } else {
+    nextContent = `${existing.trimEnd()}\n\n${section}`;
+  }
+
+  fs.writeFileSync(changelogPath, nextContent, 'utf8');
+  return { updated: true, reason: 'prepended' };
+}
+
+/**
  * 发布完成后的完整版本滚动闭环：
- *  1. 定稿归档当前已发布版本的 docs/releases/<releasedTag>.md；
- *  2. 将该版本记录幂等同步至 CHANGELOG.md；
+ *  1. 定稿归档当前已发布版本的 docs/releases/<releasedTag>.md 与 <releasedTag>.en.md；
+ *  2. 将该版本记录幂等同步至 CHANGELOG.md（与 CHANGELOG.en.md）；
  *  3. 按逢 10 进 1 计算下一个开发版本，同步 4 处版本号文件；
- *  4. 预生成下一开发版本的 docs/releases/<nextTag>.md 供后续 AI 直接记录改动。
+ *  4. 预生成下一开发版本的 docs/releases/<nextTag>.md 与 <nextTag>.en.md 供后续 AI 直接记录改动。
  */
 export function advanceWorkspaceAfterRelease(
   rootDir,
   releasedTag,
-  { prevTag = '', fallbackCommits = null, dateStr } = {}
+  { prevTag = '', fallbackCommits = null, fallbackCommitsEn = null, dateStr } = {}
 ) {
   const normalizedReleased = normalizeTag(releasedTag);
   const archived = finalizeReleaseDoc(rootDir, normalizedReleased, {
     prevTag,
     fallbackCommits,
+    fallbackCommitsEn,
     writeToDisk: true,
   });
   const changelog = prependChangelogEntry(
     rootDir,
     normalizedReleased,
     archived.content,
+    dateStr
+  );
+  const enChangelog = prependEnglishChangelogEntry(
+    rootDir,
+    normalizedReleased,
+    archived.enContent,
     dateStr
   );
 
@@ -430,13 +541,18 @@ export function advanceWorkspaceAfterRelease(
   return {
     releasedTag: normalizedReleased,
     archivedDoc: archived.path,
+    archivedEnDoc: archived.enPath,
     archivedSource: archived.source,
+    archivedEnSource: archived.enSource,
     changelogUpdated: changelog.updated,
+    enChangelogUpdated: enChangelog.updated,
     nextVersion,
     nextTag,
     updatedVersionFiles,
     nextDoc: nextDoc.path,
+    nextEnDoc: nextDoc.enPath,
     nextDocCreated: nextDoc.created,
+    nextEnDocCreated: nextDoc.enCreated,
   };
 }
 
@@ -494,14 +610,16 @@ function main() {
     if (outputBodyPath) {
       const target = path.resolve(rootDir, outputBodyPath);
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, res.content, 'utf8');
+      fs.writeFileSync(target, res.bilingualContent, 'utf8');
     }
     console.log(
       JSON.stringify(
         {
           tag: res.tag,
           path: res.path,
+          enPath: res.enPath,
           source: res.source,
+          enSource: res.enSource,
           outputBody: outputBodyPath || null,
         },
         null,

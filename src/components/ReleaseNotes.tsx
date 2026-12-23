@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { useI18n } from '../i18n';
 import type { InlineToken } from '../types/editor';
 import { parseMarkdownBlocks, sanitizeUrl } from '../utils/markdown';
 
@@ -73,13 +74,18 @@ const InlineNoteTokens: React.FC<{ tokens: InlineToken[] }> = ({ tokens }) => {
 };
 
 export const ReleaseNotes: React.FC<ReleaseNotesProps> = ({ notes }) => {
+  const { tr } = useI18n();
   const blocks = useMemo(
     () => parseMarkdownBlocks((notes || '').trim()),
     [notes]
   );
 
   if (!notes?.trim()) {
-    return <p className="text-xs text-ink-muted">该版本暂无更新说明。</p>;
+    return (
+      <p className="text-xs text-ink-muted">
+        {tr('该版本暂无更新说明。', 'No release notes available for this version.')}
+      </p>
+    );
   }
 
   return (

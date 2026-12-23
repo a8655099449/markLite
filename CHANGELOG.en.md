@@ -1,0 +1,163 @@
+# Changelog
+
+Key feature iterations, performance optimizations, and bug fixes across MarkLite Desktop and Web releases.
+
+## v0.6.5 (2026-12-22)
+
+### Added & Improved
+- Added an in-app **Memory Monitor** and one-click idle cache cleanup panel in Settings (`f5a244c`).
+
+## v0.6.4 (2026-12-22)
+
+### Added & Improved
+- Switched macOS CI runner for reliable Apple Silicon `arm64` cross-compilation (`7724337`).
+- Fixed external link opening and update checks; migrated Todo Board images to local directory storage with Kanban card drag-and-drop, word wrapping, and one-click Markdown export (`bf946a6`).
+
+## v0.6.3 (2026-12-22)
+
+### Added & Improved
+- Added system-wide image clipboard history capture and fixed sidebar folder row click hit-targets (`f896d66`).
+
+## v0.6.2 (2026-12-22)
+
+### Added & Improved
+- Added interactive cURL cards pasted inside Markdown and built-in `.har` network archive viewer; refined Super Launcher recent apps, shortcut-arrow-free app icons, hotkey recorder, and tray Settings entry (`a4c7ed7`).
+
+## v0.6.1 (2026-12-22)
+
+### Added & Improved
+- Upgraded Super Launcher with default tiled app grid search (Pinyin initials, frequency pinning, native OS icons) and silent launch-at-login option (`d613bf7`).
+
+## v0.6.0 (2026-12-22)
+
+### Added & Improved
+- Implemented on-demand streaming ZIP parsing for multi-GB APK/IPA packages, customizable OS-wide global hotkeys, and native external file drag-and-drop opening (`2542eff`).
+
+## v0.5.9 (2026-12-22)
+
+### Added & Improved
+- Optimized GitHub Actions cross-compilation workflow and introduced Super Launcher (`Alt+Space`), developer toolbox utilities, port/process manager, clipboard history, and bilingual `zh-CN` / `en-US` UI support (`f934f2a`, `bb1d8e6`).
+
+## v0.5.8 (2026-12-21)
+
+### Added & Improved
+- Cleaned up unused view-mode controls from the DXF viewer toolbar (`86df00f`).
+
+## v0.5.7 (2026-12-21)
+
+### Added & Improved
+- **Lightweight 2D DXF CAD Viewer (`.dxf`)**: Zero-heavy-dependency vector `<canvas>` CAD engine supporting ASCII/Binary DXF, UTF-8/GB18030 Chinese layers, `LINE`/`LWPOLYLINE` (bulge arcs)/`CIRCLE`/`ARC`/`ELLIPSE`/`SPLINE`/`SOLID`/`TEXT`/`MTEXT`/`INSERT`/`DIMENSION`, layer toggles, 4 CAD background presets, endpoint/center/midpoint snap measurement, PNG export, and Markdown summary extraction.
+- **Sidebar Folder State & Collapsible Type Filter**: Persisted exact expanded folder paths across restarts, upgraded multi-select file type filter with live counts and file icons, and added per-project allowed file-type settings.
+
+## v0.5.6 (2026-12-21)
+
+### Added & Improved
+- Added configurable Markdown image path styles and smoother editor-preview scroll sync (`1a5ed56`).
+- Added full-disk file indexing and workspace content search (`5a6f16a`).
+- Added Kanban/List Todo Board (`.todo`) file format support (`4d249ea`).
+
+## v0.5.5 (2026-12-20)
+
+### Added & Improved
+- Added local mobile app package inspector for `.apk` and `.ipa` archives (`1fa8285`).
+
+## v0.5.4 (2026-12-20)
+
+### Added & Improved
+- Upgraded theme-adaptive icon engine and file-type icons with multi-color linear SVG rendering (`2921e8f`).
+
+## v0.5.3 (2026-12-20)
+
+### Added & Improved
+- Standardized UI icons onto crisp, understated linear SVGs (`3491611`).
+
+## v0.5.2 (2026-12-20)
+
+### Added & Improved
+- **Self-Hosted High-Speed Release Mirror**: Prioritized `https://releases.kkjss.top/marklite/latest.json` for zero-rate-limit update checks with seamless fallback to GitHub Releases API, keeping the latest 5 versions automatically synced via CI.
+
+## v0.5.1 (2026-12-20)
+
+### Added & Improved
+- Enhanced Markdown image paste/storage handling and editor context menu actions (`3581853`).
+
+## v0.5.0 (2026-12-20)
+
+### Added & Improved
+- Added Windows File Explorer Preview Pane handler registration support (`70a2958`).
+
+## v0.4.9 (2026-12-19)
+
+### Added & Improved
+- Fixed startup crash introduced in `v0.4.8` by restoring dynamic main-window creation, system tray lifecycle handlers, and warm standalone image viewer reuse while preserving all `v0.4.7`–`v0.4.8` features.
+
+## v0.4.8 (2026-12-19)
+
+### Added & Improved
+- Added rich editor context menu and expanded workspace directory scan limits (`90fba75`).
+
+## v0.4.7 (2026-12-19)
+
+### Added & Improved
+- **System Tray Residency & Instant Wake**: Added Tauri system tray integration, close-to-tray preference, and reusable hidden warm window (`img-viewer-1`) for instant image previews.
+- **Cold-Start Acceleration & 8 Curated System Fonts**: Removed render-blocking external Google Fonts requests, added pre-paint theme background injection to eliminate white flashes, enabled `asset://` image streaming, and added 8 cross-platform system typography presets.
+
+## v0.4.6 (2026-12-19)
+
+### Added & Improved
+- **Standalone Lightweight Image Viewer Window**: Opening images from OS file associations launches a dedicated lightweight `StandaloneImageViewer` window without initializing the full editor, plus 24-hour cooldown throttling for automatic update checks.
+
+## v0.4.5 (2026-12-19)
+
+### Added & Improved
+- **Stability, Streaming File Reads & Split-View WikiLinks**: Added isolated React `ErrorBoundary` recovery, 2 MB streaming caps for huge `.log`/text files, 8-level workspace scanning, zero-dependency LCS line diffing for history snapshots, resizable side-by-side split pane (`SecondarySplitPane`), and cross-format `[[File#Anchor]]` deep links.
+
+## v0.4.4 (2026-12-19)
+
+### Added & Improved
+- **Zero-Dependency Markdown Formatter (`Shift + Alt + F`)**: Added CJK double-width-aware GFM table alignment, list normalization, optional CJK-Latin Pangu spacing, and automatic pre-format history snapshots while protecting code fences, math blocks, frontmatter, and URLs.
+
+## v0.4.3 (2026-12-18)
+
+### Added & Improved
+- Enhanced multi-format document viewers with integrated in-document search (`c711472`).
+
+## v0.4.2 (2026-12-18)
+
+### Added & Improved
+- **104 Visual Styles & Searchable Theme Gallery**: Expanded WCAG AA-verified themes to 104 styles across 8 design families with live search, light/dark filtering, and 14-archetype adaptive SVG icons and Markdown typography.
+
+## v0.4.1 (2026-12-18)
+
+### Added & Improved
+- Introduced zero-dependency theme-adaptive SVG icon system, archetype-tailored Markdown blocks, and automated dual-platform GitHub Actions release & base-10 version progression pipeline.
+
+## v0.4.0 (2026-12-18)
+
+### Added & Improved
+- Added multi-sheet `.xlsx`/`.csv`/`.tsv` spreadsheet editor (with GB18030/GBK/UTF-16/UTF-8 auto-detection), built-in `.epub` e-book reader, structured `.json`/`.yaml`/`.toml`/`.ini`/`.log` highlighting, `[[WikiLink]]` backlinks, `.zip` archive import/export, and Git/WebDAV backup.
+
+## v0.3.1 (2026-12-18)
+
+### Size Optimization & On-Demand Runtime
+- Extracted the 4.4 MB PDF engine (`pdfjs-dist`, CMap, WASM) into an on-demand `MarkLite_pdf_runtime.zip` bundle cached locally after first `.pdf` open, shrinking core frontend assets to 743 KB (211 KB gzipped).
+
+## v0.3.0 (2026-12-18)
+
+### Added & Improved
+- Added built-in Image Studio (`oxipng`/JPEG lossless compression, WebP conversion, crop/rotate/flip, watermark & blemish removal), Command Palette (`Ctrl/Cmd+Shift+P`), Outline panel, Zen mode, local history snapshots, WeChat HTML copy, PicGo image hosting, and workspace full-text search.
+
+## v0.2.5 ~ v0.2.6 (2026-12-18)
+
+### Added & Improved
+- Added lightweight two-way Word (`.docx`) editor, built-in read-only `.pdf` viewer, color-coded file icons, Retina `@2x` macOS DMG background, and fixed `rename_local_file` binary payload fields.
+
+## v0.2.0 ~ v0.2.4 (2026-12-18)
+
+### Added & Improved
+- Added multi-cursor editing, `/` slash insert menu, integrated Find & Replace (`Ctrl/Cmd+F/H`), persistent workspace folder trees, offline LaTeX math & zero-dependency SVG Mermaid diagrams, GFM Callouts, resizable sidebar, and one-line macOS `install-mac.sh` installer.
+
+## v0.1.1 ~ v0.1.10 (2026-12-18)
+
+### Initial Releases
+- Built `< 2MB` Tauri v2 Lite native desktop architecture for Windows (NSIS, MSI, Portable) and macOS (`.dmg`), multi-tab local `.md` editing with automatic `/images` asset storage, custom frameless titlebar, OS file associations, and SHA-256 verified in-app updater.

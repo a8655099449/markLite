@@ -118,7 +118,7 @@ async function main() {
 
   const notes =
     notesFile && fs.existsSync(notesFile)
-      ? fs.readFileSync(notesFile, 'utf8').slice(0, 4000)
+      ? fs.readFileSync(notesFile, 'utf8').slice(0, 8000)
       : '';
 
   const publishedAt = new Date().toISOString();

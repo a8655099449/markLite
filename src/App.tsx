@@ -61,6 +61,7 @@ const AppPackageViewer = lazy(() =>
   }))
 );
 const TodoBoardViewer = lazy(() => import('./components/TodoBoardViewer'));
+const DiaryViewer = lazy(() => import('./components/DiaryViewer'));
 const DxfViewer = lazy(() => import('./components/DxfViewer'));
 const HarViewer = lazy(() => import('./components/HarViewer'));
 const SpreadsheetViewer = lazy(() => import('./components/SpreadsheetViewer'));
@@ -244,6 +245,13 @@ import {
 import { parseCrossFormatWikiLink } from './utils/crossFormatLink';
 import { convertClipboardHtmlToMarkdown } from './utils/richPasteToMarkdown';
 import { isCurlCommandText, wrapCurlAsMarkdownBlock } from './utils/curlParser';
+import {
+  createInitialDiaryDocument,
+  diaryDocumentToMarkdown,
+  extractDiaryImageSources,
+  parseDiaryJson,
+  serializeDiaryDocument,
+} from './utils/diaryCodec';
 import {
   createInitialTodoBoard,
   createTodoOutlineItem,
@@ -997,7 +1005,7 @@ export default function App() {
           }
           // Keep localStorage under 5MB quota; full content is persisted safely in IndexedDB
           if (
-            (kind === 'sheet' || kind === 'docx' || kind === 'todo') &&
+            (kind === 'sheet' || kind === 'docx' || kind === 'todo' || kind === 'diary') &&
             d.content.length > 220000
           ) {
             return { ...d, content: '' };
@@ -1028,7 +1036,7 @@ export default function App() {
             return { ...d, content: d.content.slice(0, 24000) };
           }
           if (
-            (kind === 'sheet' || kind === 'docx' || kind === 'todo') &&
+            (kind === 'sheet' || kind === 'docx' || kind === 'todo' || kind === 'diary') &&
             d.content.length > 220000
           ) {
             return { ...d, content: '' };
@@ -1396,7 +1404,9 @@ export default function App() {
             )
           : activeDocKind === 'todo'
             ? todoBoardToMarkdown(parseTodoJson(deferredActiveContent, activeDoc.title).board)
-            : deferredActiveContent;
+            : activeDocKind === 'diary'
+              ? diaryDocumentToMarkdown(parseDiaryJson(deferredActiveContent, activeDoc.title).diary)
+              : deferredActiveContent;
     return calculateStats(textForStats);
   }, [deferredActiveContent, activeDoc.title, activeDocKind]);
   const headings = useMemo(
@@ -1578,14 +1588,22 @@ export default function App() {
 
   // Resolve local relative / custom-path images referenced in active doc (Tauri desktop or Browser workspace folder)
   useEffect(() => {
-    if (activeDocKind !== 'markdown' && activeDocKind !== 'todo') return;
+    if (
+      activeDocKind !== 'markdown' &&
+      activeDocKind !== 'todo' &&
+      activeDocKind !== 'diary'
+    ) {
+      return;
+    }
     const isDesktop = isTauriNativeClient();
     const hasBrowserWorkspace = !isDesktop && hasBoundBrowserWorkspaceRoot(activeDoc.id);
     if (!isDesktop && !hasBrowserWorkspace) return;
     const sources =
       activeDocKind === 'todo'
         ? extractTodoImageSources(activeDoc.content)
-        : extractImageSources(activeDoc.content);
+        : activeDocKind === 'diary'
+          ? extractDiaryImageSources(activeDoc.content)
+          : extractImageSources(activeDoc.content);
     if (sources.length === 0) return;
 
     const currentDocPath = activeDoc.filePath;
@@ -2012,6 +2030,24 @@ export default function App() {
             title,
             docKind: 'todo',
             content: serializeTodoBoard(createInitialTodoBoard(title)),
+            updatedAt: Date.now(),
+            isDirty: false,
+          };
+          setActiveDocId(newDoc.id);
+          return [...prev, newDoc];
+        });
+        setMode('preview');
+      } else if (typeId === 'diary') {
+        setDocuments((prev) => {
+          const diaryCount = prev.filter((d) => getDocumentKind(d) === 'diary').length;
+          const base = isEn ? 'Journal' : '日记本';
+          const title = diaryCount === 0 ? base : `${base} ${diaryCount + 1}`;
+          createdTitle = title;
+          const newDoc: MarkdownDocument = {
+            id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            title,
+            docKind: 'diary',
+            content: serializeDiaryDocument(createInitialDiaryDocument(title)),
             updatedAt: Date.now(),
             isDirty: false,
           };
@@ -2865,6 +2901,60 @@ export default function App() {
         }
       }
 
+      if (kind === 'diary') {
+        try {
+          const bytes = encodeTextWithEncoding(targetDoc.content, 'UTF-8');
+          const mimeType = 'application/json';
+          const res = await saveBinaryDocumentToLocal({
+            docId: targetDoc.id,
+            existingPath: targetDoc.filePath,
+            defaultName: targetDoc.title || '日记本',
+            ext: 'diary',
+            mimeType,
+            description: '日记本 (.diary)',
+            bytes,
+            forceSaveAs,
+            defaultDocDir: settings.defaultDocDir,
+            onDownloadFallback: (filename, raw) =>
+              triggerBinaryDownload(filename, mimeType, raw),
+          });
+          if (!res.saved) return false;
+          if (res.path) {
+            recordRecentFile(res.name || targetDoc.title, res.path);
+          }
+          recordDocumentSnapshot({
+            docId: targetDoc.id,
+            filePath: res.path ?? targetDoc.filePath,
+            title: res.name || targetDoc.title,
+            docKind: 'diary',
+            content: targetDoc.content,
+            reason: 'manual',
+          });
+          setDocuments((prev) =>
+            prev.map((d) =>
+              d.id === targetDoc.id
+                ? {
+                    ...d,
+                    filePath: res.path ?? d.filePath,
+                    title: res.name || d.title,
+                    isDirty: false,
+                    updatedAt: Date.now(),
+                  }
+                : d
+            )
+          );
+          showToast(
+            res.path
+              ? `已保存日记本：${res.path}`
+              : `已保存日记本：${res.name || targetDoc.title}.diary`
+          );
+          return true;
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : '保存日记本失败');
+          return false;
+        }
+      }
+
       if (kind === 'sheet') {
         try {
           const wb = deserializeWorkbookState(targetDoc.content, targetDoc.title);
@@ -3426,7 +3516,7 @@ export default function App() {
       if (paths.length === 0) return;
 
       const supportedExtRe =
-        /\.(md|markdown|txt|docx|xlsx|csv|tsv|epub|ipa|apk|todo|dxf|har|json|ya?ml|toml|ini|log|zip|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i;
+        /\.(md|markdown|txt|docx|xlsx|csv|tsv|epub|ipa|apk|todo|diary|dxf|har|json|ya?ml|toml|ini|log|zip|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i;
       const supportedPaths = paths.filter((p) => supportedExtRe.test(p));
       if (supportedPaths.length === 0) {
         showToast(
@@ -3648,7 +3738,7 @@ export default function App() {
           relativeSubDir: inferredRelSubDir || undefined,
         });
         openDocumentPayload(opened);
-        if (opened.docKind === 'todo') {
+        if (opened.docKind === 'todo' || opened.docKind === 'diary') {
           setMode('preview');
         } else if (/\.(json|ya?ml|toml|ini)$/i.test(opened.path || '')) {
           setMode('source');
@@ -3729,7 +3819,7 @@ export default function App() {
             fileType: effectiveType,
           });
           openDocumentPayload(opened);
-          if (opened.docKind === 'todo') {
+          if (opened.docKind === 'todo' || opened.docKind === 'diary') {
             setMode('preview');
           } else if (/\.(json|ya?ml|toml|ini)$/i.test(opened.path || '')) {
             setMode('source');
@@ -3771,6 +3861,10 @@ export default function App() {
 
   const handleCreateTodoDoc = useCallback(() => {
     void handleSmartCreateFile('todo');
+  }, [handleSmartCreateFile]);
+
+  const handleCreateDiaryDoc = useCallback(() => {
+    void handleSmartCreateFile('diary');
   }, [handleSmartCreateFile]);
 
   const handleCreateDocByType = useCallback(
@@ -5070,7 +5164,7 @@ export default function App() {
             handleSwitchMode('source');
           }
         } else if (!e.shiftKey && e.key === '3') {
-          if (activeDocKind !== 'todo') {
+          if (activeDocKind !== 'todo' && activeDocKind !== 'diary') {
             e.preventDefault();
             handleSwitchMode('split');
           }
@@ -5787,11 +5881,21 @@ export default function App() {
         id: 'new-todo',
         label: tr('新建待办清单 (.todo)', 'New Todo (.todo)'),
         description: tr(
-          '支持大纲速记与三栏看板双视图无缝切换，支持子任务、#标签与行内贴图',
-          'Seamless Outline & 3-column Kanban dual-view todo with subtasks, #tags & images'
+          '支持大纲速记与双栏看板双视图无缝切换，支持纵向可折叠分栏与跨栏拖拽',
+          'Seamless Outline & 2-column Kanban todo with collapsible splits & cross-split drag'
         ),
         keywords: ['todo', 'task', 'outline', 'kanban', 'board', '待办', '任务', '大纲', '看板', '清单'],
         run: handleCreateTodoDoc,
+      },
+      {
+        id: 'new-diary',
+        label: tr('新建日记本 (.diary)', 'New Diary (.diary)'),
+        description: tr(
+          '按月历与时间轴归档的个人日记本，支持天气、心情、地点、#标签与附图',
+          'Personal journal with interactive month calendar, mood, weather, tags & photos'
+        ),
+        keywords: ['diary', 'journal', 'daily', 'calendar', 'note', '日记', '日记本', '手记', '日历', '随笔'],
+        run: handleCreateDiaryDoc,
       },
       {
         id: 'export-epub',
@@ -6100,7 +6204,8 @@ export default function App() {
         activeDocKind === 'app' ||
         activeDocKind === 'dxf' ||
         activeDocKind === 'har' ||
-        activeDocKind === 'todo'
+        activeDocKind === 'todo' ||
+        activeDocKind === 'diary'
       ) {
         for (const imgFile of imageFiles) {
           void handleImportFile(imgFile);
@@ -6114,7 +6219,7 @@ export default function App() {
     }
 
     const docFile = files.find((f) =>
-      /\.(md|markdown|txt|docx|xlsx|csv|tsv|epub|ipa|apk|todo|dxf|har|json|ya?ml|toml|ini|log|zip|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i.test(
+      /\.(md|markdown|txt|docx|xlsx|csv|tsv|epub|ipa|apk|todo|diary|dxf|har|json|ya?ml|toml|ini|log|zip|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i.test(
         f.name
       )
     );
@@ -6165,10 +6270,10 @@ export default function App() {
       <input
         ref={browserFileInputRef}
         type="file"
-        accept=".md,.markdown,.txt,.docx,.xlsx,.csv,.tsv,.epub,.ipa,.apk,.todo,.dxf,.har,.json,.yaml,.yml,.toml,.ini,.log,.zip,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.ico,.avif"
+        accept=".md,.markdown,.txt,.docx,.xlsx,.csv,.tsv,.epub,.ipa,.apk,.todo,.diary,.dxf,.har,.json,.yaml,.yml,.toml,.ini,.log,.zip,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.ico,.avif"
         aria-label={tr(
-          '打开本地文档（Markdown / 待办卡片 / CAD 图纸 / Word / 表格 / EPUB / IPA / APK / PDF / 配置 / ZIP）',
-          'Open local file (Markdown / Todo / CAD / Word / Spreadsheet / EPUB / IPA / APK / PDF / Config / ZIP)'
+          '打开本地文档（Markdown / 待办卡片 / 日记本 / CAD 图纸 / Word / 表格 / EPUB / IPA / APK / PDF / 配置 / ZIP）',
+          'Open local file (Markdown / Todo / Diary / CAD / Word / Spreadsheet / EPUB / IPA / APK / PDF / Config / ZIP)'
         )}
         className="hidden"
         onChange={(e) => {
@@ -6250,6 +6355,7 @@ export default function App() {
             onCreateWordDoc={handleCreateWordDoc}
             onCreateSheetDoc={handleCreateSheetDoc}
             onCreateTodoDoc={handleCreateTodoDoc}
+            onCreateDiaryDoc={handleCreateDiaryDoc}
             onCreateFileByType={handleCreateDocByType}
             onCloseDoc={requestCloseDoc}
             onCloseOtherDocs={handleCloseOtherDocs}
@@ -7071,6 +7177,52 @@ export default function App() {
               </div>
             )}
 
+            {activeDocKind === 'diary' && (
+              <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
+                {mode === 'source' ? (
+                  <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+                    <SourceEditor
+                      ref={sourceEditorRef}
+                      docId={activeDoc.id}
+                      language="json"
+                      value={activeDoc.content}
+                      onChange={(next) => {
+                        if (!activeDoc.readOnly) {
+                          updateDocumentContent(activeDoc.id, next);
+                        }
+                      }}
+                      showLineNumbers={true}
+                      canvasWidth={settings.canvasWidth}
+                      searchMatches={sourceSearchMatches}
+                      activeSearchMatchIndex={safeMatchIndex}
+                    />
+                  </div>
+                ) : (
+                  <Suspense
+                    fallback={
+                      <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
+                        {tr('正在加载日记视图...', 'Loading journal view...')}
+                      </div>
+                    }
+                  >
+                    <DiaryViewer
+                      docId={activeDoc.id}
+                      title={activeDoc.title}
+                      content={activeDoc.content}
+                      docFilePath={activeDoc.filePath}
+                      imageAssets={imageAssets}
+                      readOnly={activeDoc.readOnly}
+                      onChange={(next) => updateDocumentContent(activeDoc.id, next)}
+                      onPersistImages={persistImagesForActiveDoc}
+                      onSwitchToSource={() => setMode('source')}
+                      onConvertToMarkdown={handleOpenConvertedMarkdown}
+                      onNotify={showToast}
+                    />
+                  </Suspense>
+                )}
+              </div>
+            )}
+
             {activeDocKind === 'markdown' && (
               <div className="print-canvas flex-1 min-w-0 min-h-0 flex flex-col">
                 {(isStructuredTextFileName(activeDoc.filePath || activeDoc.title) ||
@@ -7573,7 +7725,12 @@ export default function App() {
                             '待办支持在「大纲」与「看板」两种视图间无缝切换，并按 #标签 快速筛选',
                             'Switch seamlessly between Outline and Board views or filter tasks by #tag'
                           )
-                        : tr('当前文档暂无标题大纲', 'No headings in current document')
+                        : activeDocKind === 'diary'
+                          ? tr(
+                              '日记本内置左侧月历与时间轴目录，可按日期、#标签快速跳转',
+                              'Use the left month calendar and timeline inside the Journal view to browse entries'
+                            )
+                          : tr('当前文档暂无标题大纲', 'No headings in current document')
             }
             showBacklinksTab={activeDocKind === 'markdown'}
             backlinks={activeBacklinks}
@@ -7861,8 +8018,8 @@ export default function App() {
                     epubViewerRef.current?.jumpToChapter(hit.chapterIndex);
                   } else if (hit.docKind === 'docx') {
                     wordEditorRef.current?.focus();
-                  } else if (hit.docKind === 'todo') {
-                    // TodoBoardViewer displays all cards directly
+                  } else if (hit.docKind === 'todo' || hit.docKind === 'diary') {
+                    // TodoBoardViewer / DiaryViewer displays structured items directly
                   } else if (mode === 'preview') {
                     directPreviewRef.current?.scrollToLineSilent(hit.line);
                   } else {
@@ -7931,8 +8088,8 @@ export default function App() {
                 epubViewerRef.current?.jumpToChapter(hit.chapterIndex);
               } else if (hit.docKind === 'docx') {
                 wordEditorRef.current?.focus();
-              } else if (hit.docKind === 'todo') {
-                // TodoBoardViewer displays all cards directly
+              } else if (hit.docKind === 'todo' || hit.docKind === 'diary') {
+                // TodoBoardViewer / DiaryViewer displays structured items directly
               } else if (mode === 'preview') {
                 directPreviewRef.current?.scrollToLineSilent(hit.line);
               } else {

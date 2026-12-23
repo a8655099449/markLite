@@ -4,7 +4,7 @@
  * Design philosophy:
  *  - Single source of truth (`version: 2`, `items: TodoOutlineItem[]`) powering BOTH:
  *      1. Minimalist Paper Keyboard Outline (`viewMode: 'outline'`)
- *      2. Visual Three-Column Kanban Board (`viewMode: 'board'` — 待办 / 进行中 / 已完成)
+ *      2. Visual Two-Column Kanban Board (`viewMode: 'board'` — 未完成 / 已完成)
  *  - Top-level tasks (`depth === 0`) act as Kanban cards, while their indented child tasks (`depth >= 1`)
  *    map 1:1 to each card's interactive subtask checklist.
  *  - Bi-directional inline token helpers keep visual priority/date/tag pickers in Board mode and
@@ -15,7 +15,7 @@ export type TodoViewMode = 'outline' | 'board';
 
 export type TodoOutlineItemKind = 'task' | 'section';
 
-export type TodoTaskStatus = 'todo' | 'doing' | 'done';
+export type TodoTaskStatus = 'todo' | 'done';
 
 export type TodoInlinePriority = 'urgent' | 'high';
 
@@ -31,7 +31,7 @@ export interface TodoOutlineItem {
   kind: TodoOutlineItemKind; // 'task' = checkable todo; 'section' = lightweight group header (## )
   text: string;              // single source of truth containing title + optional #tag / !高优 / !!紧急 / @date
   done: boolean;             // true when status === 'done' (always false for 'section')
-  status?: TodoTaskStatus;   // 'todo' | 'doing' | 'done' (synced with `done`)
+  status?: TodoTaskStatus;   // 'todo' | 'done' (synced with `done`)
   depth: number;             // 0..4 (always 0 for 'section')
   collapsed?: boolean;       // fold state for parent tasks or sections in Outline mode
   note?: string;             // optional inline note / card description
@@ -46,6 +46,7 @@ export interface TodoSplitPane {
   id: string;
   title: string;
   items: TodoOutlineItem[];
+  collapsed?: boolean;
   updatedAt: number;
 }
 
@@ -54,6 +55,7 @@ export interface TodoBoardDocument {
   version: 2;
   title: string;
   mainSplitTitle?: string;
+  mainSplitCollapsed?: boolean;
   items: TodoOutlineItem[];
   splits?: TodoSplitPane[];
   updatedAt: number;
@@ -67,7 +69,6 @@ export interface ParsedTodoResult {
 export interface TodoBoardStats {
   total: number;
   done: number;
-  doing: number;
   todo: number;
   remaining: number;
   completionPercent: number;
@@ -87,7 +88,7 @@ export interface ParsedInlineTokens {
 }
 
 export interface OutlineFilterCriteria {
-  status?: 'all' | 'todo' | 'doing' | 'done';
+  status?: 'all' | 'todo' | 'done';
   tag?: string | null;
   highPriorityOnly?: boolean;
   query?: string;
@@ -123,7 +124,6 @@ export function createTodoId(prefix = 'todo'): string {
 export function getItemTaskStatus(item: Pick<TodoOutlineItem, 'kind' | 'done' | 'status'>): TodoTaskStatus {
   if (item.kind === 'section') return 'todo';
   if (item.done || item.status === 'done') return 'done';
-  if (item.status === 'doing') return 'doing';
   return 'todo';
 }
 
@@ -148,9 +148,7 @@ export function createTodoOutlineItem(
       ? 'todo'
       : partial?.status === 'done' || partial?.done === true
         ? 'done'
-        : partial?.status === 'doing'
-          ? 'doing'
-          : 'todo';
+        : 'todo';
   const done = kind === 'section' ? false : resolvedStatus === 'done';
 
   const item: TodoOutlineItem = {
@@ -170,9 +168,6 @@ export function createTodoOutlineItem(
         : now,
   };
 
-  if (kind === 'task' && resolvedStatus === 'doing') {
-    item.status = 'doing';
-  }
   if (partial?.collapsed) {
     item.collapsed = true;
   }
@@ -191,7 +186,6 @@ export function isBlankPlaceholderBoard(items: readonly TodoOutlineItem[]): bool
     items[0].kind === 'task' &&
     items[0].text.trim().length === 0 &&
     !items[0].done &&
-    items[0].status !== 'doing' &&
     (!items[0].note || items[0].note.trim().length === 0) &&
     items[0].images.length === 0
   );
@@ -245,12 +239,11 @@ export function normalizeOutlineHierarchy(
     maxAllowedTaskDepth = Math.min(MAX_OUTLINE_DEPTH, clampedDepth + 1);
     const status = getItemTaskStatus(item);
     const nextDone = status === 'done';
-    const nextStatusField = status === 'doing' ? 'doing' : undefined;
 
     if (
       clampedDepth === item.depth &&
       nextDone === item.done &&
-      nextStatusField === item.status
+      item.status === undefined
     ) {
       return item;
     }
@@ -259,11 +252,7 @@ export function normalizeOutlineHierarchy(
       depth: clampedDepth,
       done: nextDone,
     };
-    if (nextStatusField) {
-      updated.status = nextStatusField;
-    } else {
-      delete updated.status;
-    }
+    delete updated.status;
     return updated;
   });
 }
@@ -285,7 +274,6 @@ function normalizeImage(raw: unknown, idx: number): TodoCardImage | null {
 }
 
 function normalizeLegacyStatus(raw: unknown): TodoTaskStatus {
-  if (raw === 'doing' || raw === 'in_progress' || raw === 'in-progress') return 'doing';
   if (raw === 'done' || raw === 'completed' || raw === true) return 'done';
   return 'todo';
 }
@@ -379,7 +367,7 @@ function normalizeSplitPane(raw: unknown, idx: number): TodoSplitPane | null {
       ? obj.updatedAt
       : now;
 
-  return {
+  const pane: TodoSplitPane = {
     id,
     title,
     items:
@@ -388,6 +376,10 @@ function normalizeSplitPane(raw: unknown, idx: number): TodoSplitPane | null {
         : [createTodoOutlineItem({ text: '' })],
     updatedAt,
   };
+  if (obj.collapsed) {
+    pane.collapsed = true;
+  }
+  return pane;
 }
 
 interface LegacyNormalizedCard {
@@ -535,7 +527,6 @@ function migrateLegacyCardsToOutlineItems(
   }
 
   const buckets: Record<TodoTaskStatus, LegacyNormalizedCard[]> = {
-    doing: [],
     todo: [],
     done: [],
   };
@@ -543,15 +534,13 @@ function migrateLegacyCardsToOutlineItems(
     buckets[card.status].push(card);
   }
 
-  const nonEmptyBuckets = (['doing', 'todo', 'done'] as const).filter(
+  const nonEmptyBuckets = (['todo', 'done'] as const).filter(
     (status) => buckets[status].length > 0
   );
-  const shouldEmitStatusSections =
-    nonEmptyBuckets.length > 1 || buckets.doing.length > 0;
+  const shouldEmitStatusSections = nonEmptyBuckets.length > 1;
 
   const sectionLabels: Record<TodoTaskStatus, string> = {
-    doing: '进行中',
-    todo: '待办',
+    todo: '未完成',
     done: '已完成',
   };
 
@@ -728,6 +717,9 @@ export function parseTodoJson(rawText: string, fallbackTitle = '待办清单'): 
         if (mainSplitTitle && normalizedSplits.length > 0) {
           boardOut.mainSplitTitle = mainSplitTitle;
         }
+        if (obj.mainSplitCollapsed) {
+          boardOut.mainSplitCollapsed = true;
+        }
         if (normalizedSplits.length > 0) {
           boardOut.splits = normalizedSplits;
         }
@@ -800,9 +792,6 @@ function cleanItemsForSerialization(items: readonly TodoOutlineItem[]): TodoOutl
       createdAt: item.createdAt,
       updatedAt: item.updatedAt,
     };
-    if (item.kind === 'task' && status === 'doing') {
-      out.status = 'doing';
-    }
     if (item.collapsed) {
       out.collapsed = true;
     }
@@ -825,16 +814,26 @@ export function serializeTodoBoard(board: TodoBoardDocument): string {
     updatedAt: board.updatedAt || Date.now(),
   };
 
+  if (board.mainSplitCollapsed) {
+    clean.mainSplitCollapsed = true;
+  }
+
   if (hasExtraSplits && board.splits) {
     if (board.mainSplitTitle && board.mainSplitTitle.trim()) {
       clean.mainSplitTitle = board.mainSplitTitle.trim();
     }
-    clean.splits = board.splits.map((pane, idx) => ({
-      id: pane.id && pane.id !== PRIMARY_TODO_SPLIT_ID ? pane.id : createTodoId('split'),
-      title: pane.title?.trim() || `分栏 ${idx + 2}`,
-      items: cleanItemsForSerialization(pane.items),
-      updatedAt: pane.updatedAt || clean.updatedAt,
-    }));
+    clean.splits = board.splits.map((pane, idx) => {
+      const serializedPane: TodoSplitPane = {
+        id: pane.id && pane.id !== PRIMARY_TODO_SPLIT_ID ? pane.id : createTodoId('split'),
+        title: pane.title?.trim() || `分栏 ${idx + 2}`,
+        items: cleanItemsForSerialization(pane.items),
+        updatedAt: pane.updatedAt || clean.updatedAt,
+      };
+      if (pane.collapsed) {
+        serializedPane.collapsed = true;
+      }
+      return serializedPane;
+    });
   }
 
   return `${JSON.stringify(clean, null, 2)}\n`;
@@ -855,6 +854,9 @@ export function getBoardSplitPanes(
     items: board.items,
     updatedAt: board.updatedAt,
   };
+  if (board.mainSplitCollapsed) {
+    primary.collapsed = true;
+  }
   if (!board.splits || board.splits.length === 0) {
     return [primary];
   }
@@ -1010,6 +1012,9 @@ export function removeBoardSplitPane(
     updatedAt: now,
   };
 
+  if (newPrimary.collapsed) {
+    nextBoard.mainSplitCollapsed = true;
+  }
   if (newExtras.length > 0) {
     nextBoard.mainSplitTitle = newPrimary.title;
     nextBoard.splits = newExtras;
@@ -1024,6 +1029,255 @@ export function removeBoardSplitPane(
 }
 
 /**
+ * Toggles (or explicitly sets) the folded/collapsed state of a Split pane (`'main'` or extra split).
+ */
+export function toggleBoardSplitCollapsed(
+  board: TodoBoardDocument,
+  splitId: string,
+  forceCollapsed?: boolean
+): TodoBoardDocument {
+  const now = Date.now();
+  if (!splitId || splitId === PRIMARY_TODO_SPLIT_ID) {
+    const nextCollapsed =
+      typeof forceCollapsed === 'boolean'
+        ? forceCollapsed
+        : !board.mainSplitCollapsed;
+    const nextBoard: TodoBoardDocument = {
+      ...board,
+      mainSplitCollapsed: nextCollapsed ? true : undefined,
+      updatedAt: now,
+    };
+    if (!nextCollapsed) {
+      delete nextBoard.mainSplitCollapsed;
+    }
+    return nextBoard;
+  }
+
+  if (!board.splits?.length) return board;
+  return {
+    ...board,
+    splits: board.splits.map((pane) => {
+      if (pane.id !== splitId) return pane;
+      const nextCollapsed =
+        typeof forceCollapsed === 'boolean' ? forceCollapsed : !pane.collapsed;
+      const updatedPane: TodoSplitPane = {
+        ...pane,
+        collapsed: nextCollapsed ? true : undefined,
+        updatedAt: now,
+      };
+      if (!nextCollapsed) {
+        delete updatedPane.collapsed;
+      }
+      return updatedPane;
+    }),
+    updatedAt: now,
+  };
+}
+
+/**
+ * Collapses or expands ALL Split panes in a `.todo` document simultaneously.
+ */
+export function setAllBoardSplitsCollapsed(
+  board: TodoBoardDocument,
+  collapsed: boolean
+): TodoBoardDocument {
+  const now = Date.now();
+  const nextBoard: TodoBoardDocument = {
+    ...board,
+    mainSplitCollapsed: collapsed ? true : undefined,
+    splits: board.splits?.map((pane) => {
+      const updatedPane: TodoSplitPane = {
+        ...pane,
+        collapsed: collapsed ? true : undefined,
+        updatedAt: now,
+      };
+      if (!collapsed) {
+        delete updatedPane.collapsed;
+      }
+      return updatedPane;
+    }),
+    updatedAt: now,
+  };
+  if (!collapsed) {
+    delete nextBoard.mainSplitCollapsed;
+  }
+  return nextBoard;
+}
+
+/**
+ * Reorders Split panes via drag-and-drop (`before` or `after` `targetSplitId`),
+ * seamlessly promoting/demoting index 0 (`PRIMARY_TODO_SPLIT_ID`) and returning
+ * the dragged pane's resulting `nextActiveSplitId`.
+ */
+export function reorderBoardSplitPanes(
+  board: TodoBoardDocument,
+  fromSplitId: string,
+  targetSplitId: string,
+  position: 'before' | 'after',
+  defaultMainTitle = '分栏 1'
+): { board: TodoBoardDocument; nextActiveSplitId: string } {
+  const panes = getBoardSplitPanes(board, defaultMainTitle);
+  if (panes.length <= 1 || fromSplitId === targetSplitId) {
+    return { board, nextActiveSplitId: fromSplitId };
+  }
+  const fromIdx = panes.findIndex((p) => p.id === fromSplitId);
+  const targetIdx = panes.findIndex((p) => p.id === targetSplitId);
+  if (fromIdx === -1 || targetIdx === -1) {
+    return { board, nextActiveSplitId: fromSplitId };
+  }
+
+  const rawInsertIdx = position === 'before' ? targetIdx : targetIdx + 1;
+  if (rawInsertIdx === fromIdx || rawInsertIdx === fromIdx + 1) {
+    return { board, nextActiveSplitId: fromSplitId };
+  }
+
+  const movedPane = panes[fromIdx];
+  const remaining = panes.filter((_, idx) => idx !== fromIdx);
+  const insertIdx = rawInsertIdx > fromIdx ? rawInsertIdx - 1 : rawInsertIdx;
+  const reordered = [
+    ...remaining.slice(0, insertIdx),
+    movedPane,
+    ...remaining.slice(insertIdx),
+  ];
+
+  const now = Date.now();
+  const [newPrimary, ...rawExtras] = reordered;
+  const usedIds = new Set<string>([PRIMARY_TODO_SPLIT_ID]);
+  const newExtras: TodoSplitPane[] = rawExtras.map((pane) => {
+    let resolvedId =
+      pane.id && pane.id !== PRIMARY_TODO_SPLIT_ID
+        ? pane.id
+        : createTodoId('split');
+    while (usedIds.has(resolvedId)) {
+      resolvedId = createTodoId('split');
+    }
+    usedIds.add(resolvedId);
+    const out: TodoSplitPane = {
+      id: resolvedId,
+      title: pane.title,
+      items:
+        pane.items.length > 0
+          ? normalizeOutlineHierarchy(pane.items)
+          : [createTodoOutlineItem({ text: '' })],
+      updatedAt: pane.updatedAt || now,
+    };
+    if (pane.collapsed) {
+      out.collapsed = true;
+    }
+    return out;
+  });
+
+  const nextBoard: TodoBoardDocument = {
+    format: 'marklite-todo',
+    version: 2,
+    title: board.title,
+    mainSplitTitle: newPrimary.title,
+    items:
+      newPrimary.items.length > 0
+        ? normalizeOutlineHierarchy(newPrimary.items)
+        : [createTodoOutlineItem({ text: '' })],
+    splits: newExtras,
+    updatedAt: now,
+  };
+  if (newPrimary.collapsed) {
+    nextBoard.mainSplitCollapsed = true;
+  }
+
+  const nextActiveSplitId =
+    insertIdx === 0
+      ? PRIMARY_TODO_SPLIT_ID
+      : newExtras[insertIdx - 1]?.id || PRIMARY_TODO_SPLIT_ID;
+
+  return { board: nextBoard, nextActiveSplitId };
+}
+
+/**
+ * Moves an outline row (together with its governed subtask/section subtree) either
+ * within the same Split or across two different Splits (`targetIndex === null` appends at the end).
+ * Preserves relative indentation within the moved subtree and automatically expands a collapsed
+ * destination Split so the dropped items are immediately visible.
+ */
+export function moveOutlineSubtreeAcrossSplits(
+  board: TodoBoardDocument,
+  fromSplitId: string,
+  fromIndex: number,
+  toSplitId: string,
+  targetIndex: number | null
+): TodoBoardDocument {
+  const panes = getBoardSplitPanes(board, '分栏 1');
+  const sourcePane = panes.find((p) => p.id === fromSplitId);
+  const destPane = panes.find((p) => p.id === toSplitId);
+  if (!sourcePane || !destPane) return board;
+  if (fromIndex < 0 || fromIndex >= sourcePane.items.length) return board;
+
+  if (fromSplitId === toSplitId) {
+    const slot = targetIndex === null ? sourcePane.items.length : targetIndex;
+    return updateBoardSplitItems(board, fromSplitId, (prev) =>
+      moveItemSubtreeToIndex(prev, fromIndex, slot)
+    );
+  }
+
+  if (isBlankPlaceholderBoard(sourcePane.items)) {
+    return board;
+  }
+
+  const now = Date.now();
+  const { start, end } = getSubtreeRange(sourcePane.items, fromIndex);
+  const rawSubtree = sourcePane.items.slice(start, end + 1);
+  const remainingSource = [
+    ...sourcePane.items.slice(0, start),
+    ...sourcePane.items.slice(end + 1),
+  ];
+
+  const destBase = isBlankPlaceholderBoard(destPane.items)
+    ? []
+    : [...destPane.items];
+  const clampedInsert =
+    targetIndex === null
+      ? destBase.length
+      : Math.max(0, Math.min(destBase.length, Math.trunc(targetIndex)));
+
+  let rebasedSubtree = rawSubtree;
+  const rootItem = rawSubtree[0];
+  if (rootItem && rootItem.kind === 'task') {
+    const prevDestItem = clampedInsert > 0 ? destBase[clampedInsert - 1] : null;
+    const maxAllowedRootDepth =
+      !prevDestItem || prevDestItem.kind === 'section'
+        ? 0
+        : Math.min(MAX_OUTLINE_DEPTH, prevDestItem.depth + 1);
+    const targetRootDepth = Math.min(rootItem.depth, maxAllowedRootDepth);
+    const depthDelta = targetRootDepth - rootItem.depth;
+    if (depthDelta !== 0) {
+      rebasedSubtree = rawSubtree.map((it) =>
+        it.kind === 'task'
+          ? {
+              ...it,
+              depth: Math.max(
+                0,
+                Math.min(MAX_OUTLINE_DEPTH, it.depth + depthDelta)
+              ),
+              updatedAt: now,
+            }
+          : it
+      );
+    }
+  }
+
+  const mergedDest = normalizeOutlineHierarchy([
+    ...destBase.slice(0, clampedInsert),
+    ...rebasedSubtree,
+    ...destBase.slice(clampedInsert),
+  ]);
+
+  let nextBoard = updateBoardSplitItems(board, fromSplitId, () => remainingSource);
+  nextBoard = updateBoardSplitItems(nextBoard, toSplitId, () => mergedDest);
+  if (destPane.collapsed) {
+    nextBoard = toggleBoardSplitCollapsed(nextBoard, toSplitId, false);
+  }
+  return nextBoard;
+}
+
+/**
  * Computes aggregate task statistics across ALL splits in a `.todo` document.
  */
 export function computeBoardAggregateStats(board: TodoBoardDocument): TodoBoardStats {
@@ -1032,32 +1286,27 @@ export function computeBoardAggregateStats(board: TodoBoardDocument): TodoBoardS
   }
   let total = 0;
   let done = 0;
-  let doing = 0;
   for (const pane of getBoardSplitPanes(board)) {
     const st = computeTodoStats(pane.items);
     total += st.total;
     done += st.done;
-    doing += st.doing;
   }
   const remaining = Math.max(0, total - done);
-  const todo = Math.max(0, remaining - doing);
   return {
     total,
     done,
-    doing,
-    todo,
+    todo: remaining,
     remaining,
     completionPercent: total > 0 ? Math.round((done / total) * 100) : 0,
   };
 }
 
 /**
- * Extracts union of `#tags`, `hasHighPriority`, and `hasDoingTasks` across all splits.
+ * Extracts union of `#tags` and `hasHighPriority` across all splits.
  */
 export function extractBoardAggregateMetadata(board: TodoBoardDocument): {
   tags: string[];
   hasHighPriority: boolean;
-  hasDoingTasks: boolean;
 } {
   if (!board.splits || board.splits.length === 0) {
     return extractOutlineMetadata(board.items);
@@ -1587,7 +1836,6 @@ export function computeTodoStats(items: readonly TodoOutlineItem[]): TodoBoardSt
     return {
       total: 0,
       done: 0,
-      doing: 0,
       todo: 0,
       remaining: 0,
       completionPercent: 0,
@@ -1595,44 +1843,36 @@ export function computeTodoStats(items: readonly TodoOutlineItem[]): TodoBoardSt
   }
   let total = 0;
   let done = 0;
-  let doing = 0;
   for (const item of items) {
     if (item.kind !== 'task') continue;
     total += 1;
-    const st = getItemTaskStatus(item);
-    if (st === 'done') done += 1;
-    else if (st === 'doing') doing += 1;
+    if (getItemTaskStatus(item) === 'done') {
+      done += 1;
+    }
   }
   const remaining = Math.max(0, total - done);
-  const todo = Math.max(0, remaining - doing);
   return {
     total,
     done,
-    doing,
-    todo,
+    todo: remaining,
     remaining,
     completionPercent: total > 0 ? Math.round((done / total) * 100) : 0,
   };
 }
 
 /**
- * Extracts all unique `#tags` (in appearance order), whether any `!高优` / `!!紧急`
- * task exists, and whether any `doing` task exists across the document.
+ * Extracts all unique `#tags` (in appearance order) and whether any `!高优` / `!!紧急`
+ * task exists across the document.
  */
 export function extractOutlineMetadata(items: readonly TodoOutlineItem[]): {
   tags: string[];
   hasHighPriority: boolean;
-  hasDoingTasks: boolean;
 } {
   const tags: string[] = [];
   const seenLower = new Set<string>();
   let hasHighPriority = false;
-  let hasDoingTasks = false;
 
   for (const item of items) {
-    if (item.kind === 'task' && getItemTaskStatus(item) === 'doing') {
-      hasDoingTasks = true;
-    }
     const parsed = parseInlineTokens(item.text);
     if (parsed.priority === 'high' || parsed.priority === 'urgent') {
       hasHighPriority = true;
@@ -1645,7 +1885,7 @@ export function extractOutlineMetadata(items: readonly TodoOutlineItem[]): {
       }
     }
   }
-  return { tags, hasHighPriority, hasDoingTasks };
+  return { tags, hasHighPriority };
 }
 
 /**
@@ -1689,7 +1929,7 @@ export function computeCollapsedState(items: readonly TodoOutlineItem[]): {
 }
 
 /**
- * Filters outline items by status (`all` | `todo` | `doing` | `done`), `#tag`, `!高优`/`!!紧急`,
+ * Filters outline items by status (`all` | `todo` | `done`), `#tag`, `!高优`/`!!紧急`,
  * and search query, automatically retaining all ancestor `task` rows and owning `section` headers
  * whenever any descendant matches.
  */
@@ -1744,7 +1984,6 @@ export function filterOutlineItems(
 
     const itemStatus = getItemTaskStatus(item);
     if (status === 'todo' && itemStatus === 'done') continue;
-    if (status === 'doing' && itemStatus !== 'doing') continue;
     if (status === 'done' && itemStatus !== 'done') continue;
 
     const tokens = parseInlineTokens(item.text);
@@ -1891,7 +2130,7 @@ export function extractKanbanCards(
 }
 
 /**
- * Updates a task's status (`todo` | `doing` | `done`) cleanly while preserving all outline fields.
+ * Updates a task's status (`todo` | `done`) cleanly while preserving all outline fields.
  */
 export function setOutlineItemStatus(
   items: readonly TodoOutlineItem[],
@@ -1906,12 +2145,9 @@ export function setOutlineItemStatus(
       const updated: TodoOutlineItem = {
         ...it,
         done: nextStatus === 'done',
-        status: nextStatus === 'doing' ? 'doing' : undefined,
         updatedAt: now,
       };
-      if (nextStatus !== 'doing') {
-        delete updated.status;
-      }
+      delete updated.status;
       return updated;
     })
   );
@@ -1980,8 +2216,7 @@ function appendFormattedOutlineItems(
     const relDepth = Math.max(0, item.depth - baseDepth);
     const indent = '  '.repeat(relDepth);
     const status = getItemTaskStatus(item);
-    const statusPrefix = status === 'doing' ? '[进行中] ' : '';
-    lines.push(`${indent}- [${status === 'done' ? 'x' : ' '}] ${statusPrefix}${item.text}`);
+    lines.push(`${indent}- [${status === 'done' ? 'x' : ' '}] ${item.text}`);
 
     if (item.note && item.note.trim()) {
       for (const noteLine of item.note.trim().split('\n')) {

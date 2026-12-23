@@ -22,6 +22,7 @@ const LazyAppPackageViewer = lazy(() =>
   import('./AppPackageViewer').then((m) => ({ default: m.AppPackageViewer }))
 );
 const LazyTodoBoardViewer = lazy(() => import('./TodoBoardViewer'));
+const LazyDiaryViewer = lazy(() => import('./DiaryViewer'));
 const LazyDxfViewer = lazy(() => import('./DxfViewer'));
 const LazyHarViewer = lazy(() => import('./HarViewer'));
 
@@ -489,6 +490,27 @@ export const SecondarySplitPane: React.FC<SecondarySplitPaneProps> = ({
               readOnly={secondaryDoc.readOnly}
               viewMode={todoViewMode}
               onViewModeChange={setTodoViewMode}
+              onChange={(next) => onUpdateSecondaryContent(secondaryDoc.id, next)}
+              onPersistImages={
+                onPersistImagesForDoc
+                  ? (files) => onPersistImagesForDoc(secondaryDoc, files)
+                  : undefined
+              }
+              onConvertToMarkdown={onConvertToMarkdown}
+              onNotify={onNotify}
+            />
+          </Suspense>
+        )}
+
+        {kind === 'diary' && (
+          <Suspense fallback={<PaneFallback />}>
+            <LazyDiaryViewer
+              docId={secondaryDoc.id}
+              title={secondaryDoc.title}
+              content={secondaryDoc.content}
+              docFilePath={secondaryDoc.filePath}
+              imageAssets={imageAssets}
+              readOnly={secondaryDoc.readOnly}
               onChange={(next) => onUpdateSecondaryContent(secondaryDoc.id, next)}
               onPersistImages={
                 onPersistImagesForDoc

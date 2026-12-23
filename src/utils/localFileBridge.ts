@@ -220,7 +220,12 @@ export function decodeOpenedFileFromBytes(
     path: fileNameOrPath,
     name: stemName,
     content: decoded.text,
-    docKind: docKind === 'todo' ? 'todo' : 'markdown',
+    docKind:
+      docKind === 'todo'
+        ? 'todo'
+        : docKind === 'diary'
+        ? 'diary'
+        : 'markdown',
     encoding: decoded.encoding,
     truncatedBytes: decoded.truncatedBytes,
   };
@@ -244,6 +249,7 @@ function normalizeTauriOpenedPayload(res: TauriLocalFilePayload): OpenedLocalFil
     res.docKind === 'epub' ||
     res.docKind === 'app' ||
     res.docKind === 'todo' ||
+    res.docKind === 'diary' ||
     res.docKind === 'dxf' ||
     res.docKind === 'har'
       ? res.docKind
@@ -555,11 +561,11 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
         types: [
           {
             description:
-              '全部支持文件（Markdown / 待办卡片 / CAD 图纸 / Word / 表格 / EPUB / PDF / IPA / APK / 配置与日志 / 图片）',
+              '全部支持文件（Markdown / 待办卡片 / 日记本 / CAD 图纸 / Word / 表格 / EPUB / PDF / IPA / APK / 配置与日志 / 图片）',
             accept: {
               'text/markdown': ['.md', '.markdown'],
-              'text/plain': ['.txt', '.json', '.har', '.todo', '.dxf', '.yaml', '.yml', '.toml', '.ini', '.log', '.csv', '.tsv'],
-              'application/json': ['.json', '.har', '.todo'],
+              'text/plain': ['.txt', '.json', '.har', '.todo', '.diary', '.dxf', '.yaml', '.yml', '.toml', '.ini', '.log', '.csv', '.tsv'],
+              'application/json': ['.json', '.har', '.todo', '.diary'],
               'application/dxf': ['.dxf'],
               'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
               'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
@@ -583,6 +589,13 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
             accept: {
               'application/json': ['.todo'],
               'text/plain': ['.todo'],
+            },
+          },
+          {
+            description: '日记本 (.diary)',
+            accept: {
+              'application/json': ['.diary'],
+              'text/plain': ['.diary'],
             },
           },
           {
@@ -650,7 +663,8 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
         decoded.docKind === 'markdown' ||
         decoded.docKind === 'docx' ||
         decoded.docKind === 'sheet' ||
-        decoded.docKind === 'todo';
+        decoded.docKind === 'todo' ||
+        decoded.docKind === 'diary';
       return {
         ...decoded,
         browserHandle: isWritableFormat
@@ -3018,7 +3032,12 @@ export async function openDiskFileByPathNative(
     path: filePath,
     name: stem,
     content: text,
-    docKind: kind === 'todo' ? 'todo' : 'markdown',
+    docKind:
+      kind === 'todo'
+        ? 'todo'
+        : kind === 'diary'
+        ? 'diary'
+        : 'markdown',
     encoding: 'UTF-8',
   };
 }
@@ -3525,9 +3544,27 @@ export interface NativeAppMemoryStatsPayload {
   mainProcessBytes: number;
   webviewProcessBytes: number;
   totalWorkingSetBytes: number;
+  privateWorkingSetBytes?: number;
   privateBytes: number;
+  webviewProcessCount?: number;
   systemTotalBytes: number;
   systemAvailableBytes: number;
+}
+
+function normalizeNativeMemoryPayload(
+  res: Partial<NativeAppMemoryStatsPayload> | null | undefined
+): NativeAppMemoryStatsPayload | null {
+  if (!res || typeof res !== 'object') return null;
+  return {
+    mainProcessBytes: Math.max(0, Number(res.mainProcessBytes) || 0),
+    webviewProcessBytes: Math.max(0, Number(res.webviewProcessBytes) || 0),
+    totalWorkingSetBytes: Math.max(0, Number(res.totalWorkingSetBytes) || 0),
+    privateWorkingSetBytes: Math.max(0, Number(res.privateWorkingSetBytes) || 0),
+    privateBytes: Math.max(0, Number(res.privateBytes) || 0),
+    webviewProcessCount: Math.max(0, Math.round(Number(res.webviewProcessCount) || 0)),
+    systemTotalBytes: Math.max(0, Number(res.systemTotalBytes) || 0),
+    systemAvailableBytes: Math.max(0, Number(res.systemAvailableBytes) || 0),
+  };
 }
 
 export async function getAppMemoryStatsNative(): Promise<NativeAppMemoryStatsPayload | null> {
@@ -3535,15 +3572,18 @@ export async function getAppMemoryStatsNative(): Promise<NativeAppMemoryStatsPay
   if (!invoke) return null;
   try {
     const res = await invoke<NativeAppMemoryStatsPayload>('get_app_memory_stats');
-    if (!res || typeof res !== 'object') return null;
-    return {
-      mainProcessBytes: Math.max(0, Number(res.mainProcessBytes) || 0),
-      webviewProcessBytes: Math.max(0, Number(res.webviewProcessBytes) || 0),
-      totalWorkingSetBytes: Math.max(0, Number(res.totalWorkingSetBytes) || 0),
-      privateBytes: Math.max(0, Number(res.privateBytes) || 0),
-      systemTotalBytes: Math.max(0, Number(res.systemTotalBytes) || 0),
-      systemAvailableBytes: Math.max(0, Number(res.systemAvailableBytes) || 0),
-    };
+    return normalizeNativeMemoryPayload(res);
+  } catch {
+    return null;
+  }
+}
+
+export async function trimAppWorkingSetNative(): Promise<NativeAppMemoryStatsPayload | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  try {
+    const res = await invoke<NativeAppMemoryStatsPayload>('trim_app_working_set');
+    return normalizeNativeMemoryPayload(res);
   } catch {
     return null;
   }

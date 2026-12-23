@@ -129,6 +129,28 @@ test('buildAppMemorySnapshot prioritizes native Tauri working set, falls back to
   assert.equal(nativeSnap.breakdown.diskIndexFiles, 120);
   assert.equal(nativeSnap.breakdown.diskIndexBytes, 65536);
 
+  // 1b. Native desktop stats with Private Working Set -> uses privateWorkingSetBytes instead of inflated multi-process shared working set
+  const privateWsSnap = buildAppMemorySnapshot({
+    now: 1700000002000,
+    nativeStats: {
+      mainProcessBytes: 42 * 1024 * 1024,
+      webviewProcessBytes: 480 * 1024 * 1024,
+      totalWorkingSetBytes: 522 * 1024 * 1024,
+      privateWorkingSetBytes: 138 * 1024 * 1024,
+      privateBytes: 240 * 1024 * 1024,
+      webviewProcessCount: 5,
+      systemTotalBytes: 28 * 1024 * 1024 * 1024,
+      systemAvailableBytes: 8 * 1024 * 1024 * 1024,
+    },
+    jsHeapStats: null,
+    documents: sampleDocs,
+    imageAssets: {},
+    binaryStats,
+  });
+  assert.equal(privateWsSnap.source, 'native');
+  assert.equal(privateWsSnap.headlineBytes, 138 * 1024 * 1024);
+  assert.equal(privateWsSnap.healthStatus, 'nominal');
+
   // 2. Web environment with Chromium JS heap -> source = 'js-heap'
   const heapSnap = buildAppMemorySnapshot({
     nativeStats: null,

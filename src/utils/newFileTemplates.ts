@@ -1,12 +1,14 @@
 import { isEnglishLanguage, type AppLanguage } from '../i18n';
 import type { DocKind } from '../types/editor';
 import { createBlankDocxHtml } from './docxCodec';
+import { createInitialDiaryDocument, serializeDiaryDocument } from './diaryCodec';
 import { createBlankWorkbook, serializeWorkbookState } from './sheetCodec';
 import { createInitialTodoBoard, serializeTodoBoard } from './todoCodec';
 
 export type CreatableFileTypeId =
   | 'md'
   | 'todo'
+  | 'diary'
   | 'docx'
   | 'xlsx'
   | 'txt'
@@ -66,8 +68,26 @@ export const CREATABLE_FILE_TYPES: readonly CreatableFileTypeOption[] = [
     sampleFileName: 'tasks.todo',
     defaultStem: '待办清单',
     defaultStemEn: 'Todo List',
-    description: '大纲速记与三栏看板双模式待办，支持子任务与贴图',
-    descriptionEn: 'Dual-mode Outline & Kanban todo with subtasks & images',
+    description: '大纲速记与双栏看板双模式待办，支持折叠分栏与贴图',
+    descriptionEn: 'Dual-mode Outline & 2-column Kanban todo with collapsible splits',
+    isBinaryOnDisk: false,
+    mimeType: 'application/json;charset=utf-8',
+  },
+  {
+    id: 'diary',
+    label: '日记本',
+    labelEn: 'Diary Journal',
+    shortLabel: '日记本',
+    shortLabelEn: 'Diary',
+    chipLabel: '日记',
+    chipLabelEn: 'Diary',
+    ext: '.diary',
+    docKind: 'diary',
+    sampleFileName: 'journal.diary',
+    defaultStem: '日记本',
+    defaultStemEn: 'Journal',
+    description: '按日历与时间轴归档的个人日记本，支持心情天气与附图',
+    descriptionEn: 'Personal journal with month calendar, mood, weather & photos',
     isBinaryOnDisk: false,
     mimeType: 'application/json;charset=utf-8',
   },
@@ -204,6 +224,7 @@ const CREATABLE_EXT_MAP: Record<string, CreatableFileTypeId> = {
   '.md': 'md',
   '.markdown': 'md',
   '.todo': 'todo',
+  '.diary': 'diary',
   '.docx': 'docx',
   '.xlsx': 'xlsx',
   '.csv': 'xlsx',
@@ -215,7 +236,7 @@ const CREATABLE_EXT_MAP: Record<string, CreatableFileTypeId> = {
 };
 
 const KNOWN_TEXT_OR_DOC_EXT_RE =
-  /\.(md|markdown|todo|docx|xlsx|csv|tsv|txt|json|ya?ml|toml|ini|log)$/i;
+  /\.(md|markdown|todo|diary|docx|xlsx|csv|tsv|txt|json|ya?ml|toml|ini|log)$/i;
 
 export function getCreatableFileTypeOption(
   typeId: CreatableFileTypeId
@@ -240,6 +261,7 @@ export function resolveDefaultCreatableTypeForFolder(
   if (set.has('md')) return 'md';
   if (set.has('docx')) return 'docx';
   if (set.has('todo')) return 'todo';
+  if (set.has('diary')) return 'diary';
   if (set.has('sheet')) return 'xlsx';
   if (set.has('txt')) return 'txt';
   if (set.has('config')) return 'json';
@@ -524,6 +546,8 @@ export function buildInitialContentForFileType(
   switch (typeId) {
     case 'todo':
       return serializeTodoBoard(createInitialTodoBoard(cleanStem));
+    case 'diary':
+      return serializeDiaryDocument(createInitialDiaryDocument(cleanStem));
     case 'docx':
       return createBlankDocxHtml(cleanStem);
     case 'xlsx':

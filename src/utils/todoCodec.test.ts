@@ -23,6 +23,7 @@ import {
   moveItemSubtree,
   moveItemSubtreeToIndex,
   moveKanbanCardSubtree,
+  moveOutlineSubtreeAcrossSplits,
   outdentItemSubtree,
   parseInlineTokens,
   parseMultiLinePaste,
@@ -30,14 +31,17 @@ import {
   removeBoardSplitPane,
   removeInlineTagFromText,
   renameBoardSplitPane,
+  reorderBoardSplitPanes,
   replaceCleanTaskTitle,
   serializeTodoBoard,
+  setAllBoardSplitsCollapsed,
   setInlineDueInText,
   setInlinePriorityInText,
   setOutlineItemStatus,
   todoBoardToMarkdown,
   todoItemsToMarkdown,
   todoSplitsToMarkdown,
+  toggleBoardSplitCollapsed,
   updateBoardSplitItems,
 } from './todoCodec';
 
@@ -69,7 +73,6 @@ test('serializeTodoBoard and parseTodoJson round-trip v2 sections, nested tasks,
       kind: 'task',
       text: '重构大纲待办视图 #视觉 !高优 @今天',
       done: false,
-      status: 'doing',
       depth: 0,
       collapsed: true,
       note: '保持居中纸面布局，零卡片边框。',
@@ -93,7 +96,7 @@ test('serializeTodoBoard and parseTodoJson round-trip v2 sections, nested tasks,
   const json = serializeTodoBoard(board);
   assert.ok(json.includes('"format": "marklite-todo"'));
   assert.ok(json.includes('"version": 2'));
-  assert.ok(json.includes('"status": "doing"'));
+  assert.equal(json.includes('"status": "doing"'), false);
 
   const parsed = parseTodoJson(json);
   assert.equal(parsed.parseError, null);
@@ -105,7 +108,7 @@ test('serializeTodoBoard and parseTodoJson round-trip v2 sections, nested tasks,
   assert.equal(sec.kind, 'section');
   assert.equal(sec.depth, 0);
   assert.equal(parent.text, '重构大纲待办视图 #视觉 !高优 @今天');
-  assert.equal(getItemTaskStatus(parent), 'doing');
+  assert.equal(getItemTaskStatus(parent), 'todo');
   assert.equal(parent.collapsed, true);
   assert.equal(parent.note, '保持居中纸面布局，零卡片边框。');
   assert.equal(parent.images.length, 1);
@@ -115,8 +118,7 @@ test('serializeTodoBoard and parseTodoJson round-trip v2 sections, nested tasks,
 
   const stats = computeTodoStats(parsed.board.items);
   assert.equal(stats.total, 2);
-  assert.equal(stats.doing, 1);
-  assert.equal(stats.todo, 0);
+  assert.equal(stats.todo, 1);
   assert.equal(stats.done, 1);
   assert.equal(stats.remaining, 1);
   assert.equal(stats.completionPercent, 50);
@@ -127,7 +129,7 @@ test('serializeTodoBoard and parseTodoJson round-trip v2 sections, nested tasks,
   assert.equal(collapsed.hiddenIndices.has(2), true);
 });
 
-test('parseTodoJson losslessly migrates v1 three-column Kanban .todo files, hand-written arrays, and handles invalid JSON safely', () => {
+test('parseTodoJson normalizes legacy v1/v2 doing tasks into 2-state todo/done without losing items, and handles invalid JSON safely', () => {
   const legacyV1Json = JSON.stringify({
     format: 'marklite-todo',
     version: 1,
@@ -173,16 +175,16 @@ test('parseTodoJson losslessly migrates v1 three-column Kanban .todo files, hand
   assert.equal(migrated.board.version, 2);
   assert.equal(migrated.board.title, '历史迭代看板');
 
-  // Expect sections in order: 进行中 -> 待办 -> 已完成
+  // Legacy 'doing' normalizes cleanly into '未完成' ('todo'), yielding 2 sections: 未完成 -> 已完成
   const sectionTitles = migrated.board.items
     .filter((it) => it.kind === 'section')
     .map((it) => it.text);
-  assert.deepEqual(sectionTitles, ['进行中', '待办', '已完成']);
+  assert.deepEqual(sectionTitles, ['未完成', '已完成']);
 
   const doingTask = migrated.board.items.find((it) => it.id === 'c-doing');
   assert.ok(doingTask);
   assert.equal(doingTask.done, false);
-  assert.equal(getItemTaskStatus(doingTask), 'doing');
+  assert.equal(getItemTaskStatus(doingTask), 'todo');
   assert.ok(doingTask.text.includes('!!紧急'));
   assert.ok(doingTask.text.includes('#键盘流'));
   assert.ok(doingTask.text.includes('#IME'));
@@ -372,7 +374,7 @@ test('bi-directional Outline <-> Kanban helpers synchronize clean titles, tags, 
     createTodoOutlineItem({ id: 'card-1', kind: 'task', text: '完成双视图 #看板 !高优 @今天', depth: 0 }),
     createTodoOutlineItem({ id: 'sub-1', kind: 'task', text: '子任务一', depth: 1, done: true }),
     createTodoOutlineItem({ id: 'sub-2', kind: 'task', text: '子任务二', depth: 1, done: false }),
-    createTodoOutlineItem({ id: 'card-2', kind: 'task', text: '移除多余JSON模式', depth: 0, status: 'doing' }),
+    createTodoOutlineItem({ id: 'card-2', kind: 'task', text: '移除多余JSON模式', depth: 0, done: false }),
   ];
 
   const cards = extractKanbanCards(items);
@@ -385,20 +387,23 @@ test('bi-directional Outline <-> Kanban helpers synchronize clean titles, tags, 
   assert.deepEqual(cards[0].tags, ['看板']);
   assert.equal(cards[0].subtasks.length, 2);
   assert.equal(cards[0].subtasks[0].item.done, true);
-  assert.equal(cards[1].status, 'doing');
+  assert.equal(cards[1].status, 'todo');
 
-  // Move card-1 subtree into 'doing' before card-2
-  items = moveKanbanCardSubtree(items, cards[0].itemIndex, 'doing', cards[1].itemIndex);
+  // Move card-1 subtree into 'done' before card-2
+  items = moveKanbanCardSubtree(items, cards[0].itemIndex, 'done', cards[1].itemIndex);
   const movedCards = extractKanbanCards(items);
   assert.equal(movedCards[0].item.id, 'card-1');
-  assert.equal(movedCards[0].status, 'doing');
+  assert.equal(movedCards[0].status, 'done');
   assert.equal(movedCards[0].subtasks.length, 2);
 
-  // Set card-2 to 'done'
+  // Set card-2 to 'done', then back to 'todo'
   const card2Idx = items.findIndex((it) => it.id === 'card-2');
   items = setOutlineItemStatus(items, card2Idx, 'done');
   assert.equal(items[card2Idx].done, true);
   assert.equal(getItemTaskStatus(items[card2Idx]), 'done');
+  items = setOutlineItemStatus(items, card2Idx, 'todo');
+  assert.equal(items[card2Idx].done, false);
+  assert.equal(getItemTaskStatus(items[card2Idx]), 'todo');
 });
 
 test('multi-split .todo panes support independent editing, single-split Markdown copy, aggregate stats, round-trip JSON, and lossless merge/discard close', () => {
@@ -476,5 +481,78 @@ test('multi-split .todo panes support independent editing, single-split Markdown
   assert.equal(mergedClose.board.splits, undefined);
   assert.equal(mergedClose.board.items.length, 3);
   assert.ok(mergedClose.board.items.some((it) => it.text.includes('设置页增加应用内存占用监控')));
+});
+
+test('splits support per-split folding, cross-split task subtree dragging, and split drag reordering', () => {
+  let board = createInitialTodoBoard('迭代排期');
+  board = updateBoardSplitItems(board, PRIMARY_TODO_SPLIT_ID, () => [
+    createTodoOutlineItem({ id: 'p1', kind: 'task', text: '主任务 1', depth: 0 }),
+    createTodoOutlineItem({ id: 'p1-sub', kind: 'task', text: '主任务 1 子项', depth: 1 }),
+    createTodoOutlineItem({ id: 'p2', kind: 'task', text: '主任务 2', depth: 0 }),
+  ]);
+
+  const s2 = addBoardSplitPane(board, '第二分栏', '第一分栏');
+  board = s2.board;
+  const split2Id = s2.createdSplit.id;
+
+  const s3 = addBoardSplitPane(board, '第三分栏', '第一分栏');
+  board = s3.board;
+  const split3Id = s3.createdSplit.id;
+
+  // 1. Fold Split 2 and verify JSON round-trip preserves collapsed state
+  board = toggleBoardSplitCollapsed(board, split2Id);
+  assert.equal(getBoardSplitPanes(board)[1].collapsed, true);
+  const roundTripped = parseTodoJson(serializeTodoBoard(board)).board;
+  assert.equal(getBoardSplitPanes(roundTripped)[1].collapsed, true);
+
+  // 2. Drag 'p1' (together with 'p1-sub') from Split 1 onto collapsed Split 2 (`targetIndex: null`)
+  //    -> Split 2 receives both items, auto-expands, and Split 1 retains 'p2'
+  board = moveOutlineSubtreeAcrossSplits(roundTripped, PRIMARY_TODO_SPLIT_ID, 0, split2Id, null);
+  const panesAfterMove = getBoardSplitPanes(board);
+  assert.deepEqual(
+    panesAfterMove[0].items.map((it) => it.id),
+    ['p2']
+  );
+  assert.deepEqual(
+    panesAfterMove[1].items.map((it) => ({ id: it.id, depth: it.depth })),
+    [
+      { id: 'p1', depth: 0 },
+      { id: 'p1-sub', depth: 1 },
+    ]
+  );
+  assert.equal(panesAfterMove[1].collapsed, undefined);
+
+  // 3. Drag 'p2' (the last item in Split 1) into Split 3 -> Split 1 resets cleanly to 1 blank placeholder row
+  board = moveOutlineSubtreeAcrossSplits(board, PRIMARY_TODO_SPLIT_ID, 0, split3Id, 0);
+  const panesAfterEmptySource = getBoardSplitPanes(board);
+  assert.equal(isBlankPlaceholderBoard(panesAfterEmptySource[0].items), true);
+  assert.deepEqual(
+    panesAfterEmptySource[2].items.map((it) => it.id),
+    ['p2']
+  );
+
+  // 4. Collapse all splits, then expand all splits
+  board = setAllBoardSplitsCollapsed(board, true);
+  assert.ok(getBoardSplitPanes(board).every((p) => p.collapsed === true));
+  board = setAllBoardSplitsCollapsed(board, false);
+  assert.ok(getBoardSplitPanes(board).every((p) => !p.collapsed));
+
+  // 5. Drag Split 3 before Split 1 ('main') -> Split 3 becomes index 0 ('main'), preserving titles & items
+  const reordered = reorderBoardSplitPanes(board, split3Id, PRIMARY_TODO_SPLIT_ID, 'before');
+  board = reordered.board;
+  assert.equal(reordered.nextActiveSplitId, PRIMARY_TODO_SPLIT_ID);
+  const orderedPanes = getBoardSplitPanes(board);
+  assert.deepEqual(
+    orderedPanes.map((p) => p.title),
+    ['第三分栏', '第一分栏', '第二分栏']
+  );
+  assert.deepEqual(
+    orderedPanes[0].items.map((it) => it.id),
+    ['p2']
+  );
+  assert.deepEqual(
+    orderedPanes[2].items.map((it) => it.id),
+    ['p1', 'p1-sub']
+  );
 });
 

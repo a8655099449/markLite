@@ -9,6 +9,7 @@ import {
   resolveDefaultCreatableTypeForFolder,
   resolveNewWorkspaceFileTarget,
 } from './newFileTemplates';
+import { parseDiaryJson } from './diaryCodec';
 import { parseTodoJson } from './todoCodec';
 
 test('resolveNewWorkspaceFileTarget appends selected extension when omitted and respects explicit extensions', () => {
@@ -17,6 +18,12 @@ test('resolveNewWorkspaceFileTarget appends selected extension when omitted and 
   assert.equal(todoTarget.stem, '本周排期');
   assert.equal(todoTarget.docKind, 'todo');
   assert.equal(todoTarget.typeId, 'todo');
+
+  const diaryTarget = resolveNewWorkspaceFileTarget('2026手记', 'diary');
+  assert.equal(diaryTarget.fileName, '2026手记.diary');
+  assert.equal(diaryTarget.stem, '2026手记');
+  assert.equal(diaryTarget.docKind, 'diary');
+  assert.equal(diaryTarget.typeId, 'diary');
 
   const jsonTarget = resolveNewWorkspaceFileTarget('settings', 'json');
   assert.equal(jsonTarget.fileName, 'settings.json');
@@ -46,6 +53,10 @@ test('detectExplicitCreatableType & replaceTypedExtensionForType sync format chi
   assert.deepEqual(detectExplicitCreatableType('sub/tasks.todo'), {
     typeId: 'todo',
     ext: '.todo',
+  });
+  assert.deepEqual(detectExplicitCreatableType('life/may.diary'), {
+    typeId: 'diary',
+    ext: '.diary',
   });
 
   // Bare stem stays bare when switching format pill
@@ -109,6 +120,7 @@ test('resolveDefaultCreatableTypeForFolder respects per-project allowed file typ
   assert.equal(resolveDefaultCreatableTypeForFolder(['md', 'docx']), 'md');
   assert.equal(resolveDefaultCreatableTypeForFolder(['docx']), 'docx');
   assert.equal(resolveDefaultCreatableTypeForFolder(['todo']), 'todo');
+  assert.equal(resolveDefaultCreatableTypeForFolder(['diary']), 'diary');
   assert.equal(resolveDefaultCreatableTypeForFolder(['sheet']), 'xlsx');
   assert.equal(resolveDefaultCreatableTypeForFolder(['config']), 'json');
 });
@@ -124,6 +136,12 @@ test('buildInitialContentForFileType generates valid starter content for every c
       assert.equal(parsed.board.items.length, 1);
       assert.equal(parsed.board.items[0].kind, 'task');
       assert.equal(parsed.board.items[0].text, '');
+    } else if (item.id === 'diary') {
+      const parsed = parseDiaryJson(content);
+      assert.equal(parsed.parseError, null);
+      assert.equal(parsed.diary.format, 'marklite-diary');
+      assert.equal(parsed.diary.title, '示例文档');
+      assert.equal(parsed.diary.entries.length, 1);
     } else if (item.id === 'json') {
       const parsed = JSON.parse(content);
       assert.equal(parsed.name, '示例文档');

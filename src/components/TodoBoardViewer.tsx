@@ -8,11 +8,9 @@ import React, {
 } from 'react';
 import {
   AlertCircle,
-  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronRight,
-  Clock,
   Copy,
   FileText,
   Image,
@@ -47,14 +45,13 @@ import {
   extractKanbanCards,
   filterOutlineItems,
   getBoardSplitPanes,
-  getItemTaskStatus,
   getSubtreeRange,
   getTaskChildProgress,
   indentItemSubtree,
   isBlankPlaceholderBoard,
   moveItemSubtree,
-  moveItemSubtreeToIndex,
   moveKanbanCardSubtree,
+  moveOutlineSubtreeAcrossSplits,
   normalizeOutlineHierarchy,
   outdentItemSubtree,
   parseInlineTokens,
@@ -63,14 +60,17 @@ import {
   removeBoardSplitPane,
   removeInlineTagFromText,
   renameBoardSplitPane,
+  reorderBoardSplitPanes,
   replaceCleanTaskTitle,
   serializeTodoBoard,
+  setAllBoardSplitsCollapsed,
   setInlineDueInText,
   setInlinePriorityInText,
   setOutlineItemStatus,
   todoBoardToMarkdown,
   todoItemsToMarkdown,
   todoSplitsToMarkdown,
+  toggleBoardSplitCollapsed,
   updateBoardSplitItems,
   type KanbanCardProjection,
   type TodoBoardDocument,
@@ -100,7 +100,7 @@ export interface TodoBoardViewerProps {
   onNotify?: (message: string) => void;
 }
 
-type TodoStatusFilter = 'all' | 'todo' | 'doing' | 'done';
+type TodoStatusFilter = 'all' | 'todo' | 'done';
 
 interface PendingFocusRequest {
   itemId: string;
@@ -110,7 +110,12 @@ interface PendingFocusRequest {
 
 interface DropIndicatorState {
   splitId: string;
-  targetIndex: number;
+  targetIndex: number | null;
+  position: 'before' | 'after' | 'inside';
+}
+
+interface SplitDropIndicatorState {
+  targetSplitId: string;
   position: 'before' | 'after';
 }
 
@@ -138,17 +143,10 @@ const KANBAN_COLUMNS: ReadonlyArray<{
 }> = [
   {
     id: 'todo',
-    zh: '待办',
+    zh: '未完成',
     en: 'To Do',
     placeholderZh: '添加待办，回车创建…',
     placeholderEn: 'Add task, press Enter…',
-  },
-  {
-    id: 'doing',
-    zh: '进行中',
-    en: 'In Progress',
-    placeholderZh: '添加进行中任务，回车创建…',
-    placeholderEn: 'Add in-progress task…',
   },
   {
     id: 'done',
@@ -370,7 +368,6 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
     // Kanban Board state
     const [columnDrafts, setColumnDrafts] = useState<Record<TodoTaskStatus, string>>({
       todo: '',
-      doing: '',
       done: '',
     });
     const [editingCardId, setEditingCardId] = useState<string | null>(null);
@@ -393,12 +390,26 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
     const [copiedFilteredMd, setCopiedFilteredMd] = useState(false);
     const [localResolvedImages, setLocalResolvedImages] = useState<Record<string, string>>({});
 
-    // Outline Drag & Drop state
+    // Outline Row & Split Drag & Drop state
     const [draggingRow, setDraggingRow] = useState<{
       splitId: string;
       index: number;
     } | null>(null);
     const [dropIndicator, setDropIndicator] = useState<DropIndicatorState | null>(null);
+    const [outlineRowGhost, setOutlineRowGhost] = useState<{
+      title: string;
+      extraCount: number;
+      x: number;
+      y: number;
+    } | null>(null);
+    const [draggingSplitId, setDraggingSplitId] = useState<string | null>(null);
+    const [splitDropIndicator, setSplitDropIndicator] =
+      useState<SplitDropIndicatorState | null>(null);
+    const [splitDragGhost, setSplitDragGhost] = useState<{
+      title: string;
+      x: number;
+      y: number;
+    } | null>(null);
     const [imageDropOverId, setImageDropOverId] = useState<string | null>(null);
 
     // Refs for IME protection & deterministic cursor placement
@@ -716,6 +727,30 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
       }));
     }, [aggregateCollapsibleInfo.anyCollapsed, commitBoard]);
 
+    const handleToggleSplitCollapsed = useCallback(
+      (splitId: string) => {
+        if (parsed.parseError) return;
+        commitBoard((prev) => toggleBoardSplitCollapsed(prev, splitId));
+      },
+      [commitBoard, parsed.parseError]
+    );
+
+    const anySplitPaneCollapsed = useMemo(
+      () => splitPanes.some((p) => Boolean(p.collapsed)),
+      [splitPanes]
+    );
+
+    const allSplitPanesCollapsed = useMemo(
+      () => splitPanes.length > 0 && splitPanes.every((p) => Boolean(p.collapsed)),
+      [splitPanes]
+    );
+
+    const handleToggleAllSplitsCollapsed = useCallback(() => {
+      if (parsed.parseError) return;
+      const shouldCollapse = !allSplitPanesCollapsed;
+      commitBoard((prev) => setAllBoardSplitsCollapsed(prev, shouldCollapse));
+    }, [allSplitPanesCollapsed, commitBoard, parsed.parseError]);
+
     const handleCreateNewSplit = useCallback(() => {
       if (readOnly || parsed.parseError) return;
       if (activeViewMode !== 'outline') {
@@ -848,9 +883,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
         const statusLabel =
           statusFilter === 'todo'
             ? tr('未完成', 'Active')
-            : statusFilter === 'doing'
-              ? tr('进行中', 'In Progress')
-              : tr('已完成', 'Done');
+            : tr('已完成', 'Done');
         filterParts.push(statusLabel);
       }
       if (highPriorityOnly) {
@@ -1124,52 +1157,106 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
       [allUnfilteredKanbanCards, commitSplitItems, readOnly, resolvedActiveSplitId, tr]
     );
 
-    // Pointer-event Outline six-dot grip drag & drop (scoped to its Split pane)
+    // Pointer-event Outline six-dot grip drag & drop (supports both intra-split and cross-split task subtree moves)
     const startOutlineRowPointerDrag = useCallback(
       (
         e: React.PointerEvent<HTMLSpanElement>,
-        splitId: string,
+        fromSplitId: string,
         fromIndex: number
       ) => {
         if (readOnly || e.button !== 0) return;
         e.preventDefault();
         e.stopPropagation();
 
-        setActiveSplitId(splitId);
-        setDraggingRow({ splitId, index: fromIndex });
-        let latestDrop: DropIndicatorState | null = null;
-
-        const getPaneItems = () => {
+        const getPaneItems = (paneId: string) => {
           const panes = getBoardSplitPanes(localBoardRef.current);
-          return (panes.find((p) => p.id === splitId) || panes[0]).items;
+          return (panes.find((p) => p.id === paneId) || panes[0]).items;
         };
 
+        const sourceItems = getPaneItems(fromSplitId);
+        const sourceRoot = sourceItems[fromIndex];
+        if (!sourceRoot) return;
+        const sourceRange = getSubtreeRange(sourceItems, fromIndex);
+        const ghostTitle =
+          extractCleanTaskTitle(sourceRoot.text) ||
+          sourceRoot.text.trim() ||
+          (sourceRoot.kind === 'section'
+            ? tr('未命名分组', 'Untitled section')
+            : tr('未命名待办', 'Untitled task'));
+        const extraCount = Math.max(0, sourceRange.end - sourceRange.start);
+
+        setActiveSplitId(fromSplitId);
+        setDraggingRow({ splitId: fromSplitId, index: fromIndex });
+        let latestDrop: DropIndicatorState | null = null;
+        let hasMoved = false;
+        const startX = e.clientX;
+        const startY = e.clientY;
+
         const onPointerMove = (ev: PointerEvent) => {
+          if (!hasMoved && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 3) {
+            return;
+          }
+          hasMoved = true;
+          setOutlineRowGhost({
+            title: ghostTitle,
+            extraCount,
+            x: ev.clientX,
+            y: ev.clientY,
+          });
+
           const hitEls = document.elementsFromPoint(ev.clientX, ev.clientY);
           const rowEl = hitEls.find(
             (el) =>
               el instanceof HTMLElement &&
               el.dataset.outlineIndex !== undefined &&
-              el.dataset.outlineSplitId === splitId
+              Boolean(el.dataset.outlineSplitId)
           ) as HTMLElement | undefined;
-          if (!rowEl) {
-            latestDrop = null;
-            setDropIndicator(null);
+
+          if (rowEl) {
+            const targetSplitId = rowEl.dataset.outlineSplitId!;
+            const targetIdx = Number(rowEl.dataset.outlineIndex);
+            if (!Number.isFinite(targetIdx)) return;
+            if (targetSplitId === fromSplitId) {
+              const dragRange = getSubtreeRange(getPaneItems(fromSplitId), fromIndex);
+              if (targetIdx >= dragRange.start && targetIdx <= dragRange.end) {
+                latestDrop = null;
+                setDropIndicator(null);
+                return;
+              }
+            }
+            const rect = rowEl.getBoundingClientRect();
+            const pos: 'before' | 'after' =
+              ev.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+            latestDrop = {
+              splitId: targetSplitId,
+              targetIndex: targetIdx,
+              position: pos,
+            };
+            setDropIndicator(latestDrop);
             return;
           }
-          const targetIdx = Number(rowEl.dataset.outlineIndex);
-          if (!Number.isFinite(targetIdx)) return;
-          const dragRange = getSubtreeRange(getPaneItems(), fromIndex);
-          if (targetIdx >= dragRange.start && targetIdx <= dragRange.end) {
-            latestDrop = null;
-            setDropIndicator(null);
-            return;
+
+          const splitEl = hitEls.find(
+            (el) =>
+              el instanceof HTMLElement &&
+              Boolean(el.dataset.todoSplitDropId)
+          ) as HTMLElement | undefined;
+
+          if (splitEl) {
+            const targetSplitId = splitEl.dataset.todoSplitDropId!;
+            if (targetSplitId !== fromSplitId) {
+              latestDrop = {
+                splitId: targetSplitId,
+                targetIndex: null,
+                position: 'inside',
+              };
+              setDropIndicator(latestDrop);
+              return;
+            }
           }
-          const rect = rowEl.getBoundingClientRect();
-          const pos: 'before' | 'after' =
-            ev.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-          latestDrop = { splitId, targetIndex: targetIdx, position: pos };
-          setDropIndicator(latestDrop);
+
+          latestDrop = null;
+          setDropIndicator(null);
         };
 
         const cleanup = () => {
@@ -1178,19 +1265,42 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
           window.removeEventListener('pointercancel', onPointerCancel);
           setDraggingRow(null);
           setDropIndicator(null);
+          setOutlineRowGhost(null);
         };
 
         const onPointerUp = () => {
           const drop = latestDrop;
           cleanup();
-          if (!drop || drop.splitId !== splitId) return;
+          if (!drop) return;
+          if (drop.position === 'inside' || drop.targetIndex === null) {
+            commitBoard((prev) =>
+              moveOutlineSubtreeAcrossSplits(
+                prev,
+                fromSplitId,
+                fromIndex,
+                drop.splitId,
+                null
+              )
+            );
+            setActiveSplitId(drop.splitId);
+            return;
+          }
+
+          const destItems = getPaneItems(drop.splitId);
           const slot =
             drop.position === 'before'
               ? drop.targetIndex
-              : getSubtreeRange(getPaneItems(), drop.targetIndex).end + 1;
-          commitSplitItems(splitId, (prevItems) =>
-            moveItemSubtreeToIndex(prevItems, fromIndex, slot)
+              : getSubtreeRange(destItems, drop.targetIndex).end + 1;
+          commitBoard((prev) =>
+            moveOutlineSubtreeAcrossSplits(
+              prev,
+              fromSplitId,
+              fromIndex,
+              drop.splitId,
+              slot
+            )
           );
+          setActiveSplitId(drop.splitId);
         };
 
         const onPointerCancel = () => {
@@ -1201,7 +1311,97 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
         window.addEventListener('pointerup', onPointerUp);
         window.addEventListener('pointercancel', onPointerCancel);
       },
-      [commitSplitItems, readOnly]
+      [commitBoard, readOnly, tr]
+    );
+
+    // Pointer-event Split header drag-to-reorder in Outline mode
+    const startSplitHeaderPointerDrag = useCallback(
+      (
+        e: React.PointerEvent<HTMLElement>,
+        fromSplitId: string,
+        splitTitle: string
+      ) => {
+        if (readOnly || e.button !== 0 || splitPanes.length <= 1) return;
+        e.preventDefault();
+        e.stopPropagation();
+
+        setDraggingSplitId(fromSplitId);
+        let latestSplitDrop: SplitDropIndicatorState | null = null;
+        let hasMoved = false;
+        const startX = e.clientX;
+        const startY = e.clientY;
+
+        const onPointerMove = (ev: PointerEvent) => {
+          if (!hasMoved && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 3) {
+            return;
+          }
+          hasMoved = true;
+          setSplitDragGhost({
+            title: splitTitle,
+            x: ev.clientX,
+            y: ev.clientY,
+          });
+
+          const hitEls = document.elementsFromPoint(ev.clientX, ev.clientY);
+          const targetSplitEl = hitEls.find(
+            (el) =>
+              el instanceof HTMLElement &&
+              Boolean(el.dataset.todoSplitDropId) &&
+              el.dataset.todoSplitDropId !== fromSplitId
+          ) as HTMLElement | undefined;
+
+          if (!targetSplitEl) {
+            latestSplitDrop = null;
+            setSplitDropIndicator(null);
+            return;
+          }
+
+          const targetSplitId = targetSplitEl.dataset.todoSplitDropId!;
+          const rect = targetSplitEl.getBoundingClientRect();
+          const position: 'before' | 'after' =
+            ev.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+          latestSplitDrop = { targetSplitId, position };
+          setSplitDropIndicator(latestSplitDrop);
+        };
+
+        const cleanup = () => {
+          window.removeEventListener('pointermove', onPointerMove);
+          window.removeEventListener('pointerup', onPointerUp);
+          window.removeEventListener('pointercancel', onPointerCancel);
+          setDraggingSplitId(null);
+          setSplitDropIndicator(null);
+          setSplitDragGhost(null);
+        };
+
+        const onPointerUp = () => {
+          const drop = latestSplitDrop;
+          cleanup();
+          if (!drop) return;
+          const { board: nextBoard, nextActiveSplitId } = reorderBoardSplitPanes(
+            localBoardRef.current,
+            fromSplitId,
+            drop.targetSplitId,
+            drop.position,
+            tr('分栏 1', 'Split 1')
+          );
+          if (nextBoard === localBoardRef.current) return;
+          const serialized = serializeTodoBoard(nextBoard);
+          localBoardRef.current = nextBoard;
+          lastEmittedContentRef.current = serialized;
+          setLocalBoard(nextBoard);
+          onChange(serialized);
+          setActiveSplitId(nextActiveSplitId);
+        };
+
+        const onPointerCancel = () => {
+          cleanup();
+        };
+
+        window.addEventListener('pointermove', onPointerMove);
+        window.addEventListener('pointerup', onPointerUp);
+        window.addEventListener('pointercancel', onPointerCancel);
+      },
+      [onChange, readOnly, splitPanes.length, tr]
     );
 
     const handleUpdateItemText = useCallback(
@@ -1327,7 +1527,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
         setActiveSplitId(splitId);
 
         // Keep 'todo' (未完成) filter intact! Only clear filters that would hide a brand-new blank task.
-        if (statusFilter === 'done' || statusFilter === 'doing') {
+        if (statusFilter === 'done') {
           setStatusFilter('todo');
         }
         if (hasNarrowingSearchFilter) {
@@ -1336,13 +1536,15 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
 
         const pane =
           splitPanes.find((p) => p.id === splitId) || splitPanes[0];
+        if (pane.collapsed) {
+          commitBoard((prev) => toggleBoardSplitCollapsed(prev, splitId, false));
+        }
         const last = pane.items[pane.items.length - 1];
         if (
           last &&
           last.kind === 'task' &&
           last.text === '' &&
           !last.done &&
-          last.status !== 'doing' &&
           !last.note &&
           last.images.length === 0
         ) {
@@ -1354,12 +1556,18 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
           text: '',
           depth: 0,
         });
-        commitSplitItems(splitId, (prevItems) => [...prevItems, created]);
+        commitBoard((prev) => {
+          const uncollapsed = toggleBoardSplitCollapsed(prev, splitId, false);
+          return updateBoardSplitItems(uncollapsed, splitId, (prevItems) => [
+            ...prevItems,
+            created,
+          ]);
+        });
         requestItemFocus(created.id, 'main', 0);
       },
       [
         clearNarrowingFilters,
-        commitSplitItems,
+        commitBoard,
         hasNarrowingSearchFilter,
         parsed.parseError,
         readOnly,
@@ -2003,44 +2211,32 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
             {activeViewMode === 'outline' ? (
               (
                 [
-                  { id: 'all', zh: '全部', en: 'All', show: true },
-                  { id: 'todo', zh: '未完成', en: 'Active', show: true },
-                  {
-                    id: 'doing',
-                    zh: '进行中',
-                    en: 'In Progress',
-                    show: outlineMeta.hasDoingTasks || statusFilter === 'doing',
-                  },
-                  { id: 'done', zh: '已完成', en: 'Done', show: true },
+                  { id: 'all', zh: '全部', en: 'All' },
+                  { id: 'todo', zh: '未完成', en: 'Active' },
+                  { id: 'done', zh: '已完成', en: 'Done' },
                 ] as const
-              )
-                .filter((tab) => tab.show)
-                .map((tab) => {
-                  const isActive = statusFilter === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      aria-pressed={isActive}
-                      onClick={() => setStatusFilter(tab.id)}
-                      className={`px-2 py-0.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                        isActive
-                          ? 'text-ink font-medium bg-subtle'
-                          : 'text-ink-muted hover:text-ink'
-                      }`}
-                    >
-                      {tr(tab.zh, tab.en)}
-                    </button>
-                  );
-                })
+              ).map((tab) => {
+                const isActive = statusFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-pressed={isActive}
+                    onClick={() => setStatusFilter(tab.id)}
+                    className={`px-2 py-0.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      isActive
+                        ? 'text-ink font-medium bg-subtle'
+                        : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    {tr(tab.zh, tab.en)}
+                  </button>
+                );
+              })
             ) : (
               <div className="flex items-center gap-2 text-xs text-ink-muted tabular-nums">
                 <span>
-                  {tr('待办', 'To Do')} {stats.todo}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  {tr('进行中', 'In Progress')} {stats.doing}
+                  {tr('未完成', 'To Do')} {stats.todo}
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>
@@ -2111,13 +2307,39 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                 </button>
               )}
 
+              {activeViewMode === 'outline' && isMultiSplit && !parsed.parseError && (
+                <button
+                  type="button"
+                  onClick={handleToggleAllSplitsCollapsed}
+                  title={
+                    allSplitPanesCollapsed
+                      ? tr('展开全部分栏', 'Expand all splits')
+                      : anySplitPaneCollapsed
+                        ? tr('折叠全部分栏', 'Collapse all splits')
+                        : tr('折叠全部分栏', 'Collapse all splits')
+                  }
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-hairline bg-surface text-ink-secondary hover:text-ink hover:border-accent/50 text-[11px] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  {allSplitPanesCollapsed ? (
+                    <ChevronRight className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>
+                    {allSplitPanesCollapsed
+                      ? tr('展开分栏', 'Expand Splits')
+                      : tr('折叠分栏', 'Collapse Splits')}
+                  </span>
+                </button>
+              )}
+
               {!readOnly && !parsed.parseError && (
                 <button
                   type="button"
                   onClick={handleCreateNewSplit}
                   title={tr(
-                    '在当前待办中新建一个独立分栏（Split），可并排编辑或单独复制',
-                    'Add a new side-by-side Split pane to edit and copy independently'
+                    '在当前待办中新建一个独立分栏（Split），纵向排布、支持折叠与跨分栏拖拽',
+                    'Add a new vertically stacked Split pane with folding and cross-split task drag-and-drop'
                   )}
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-hairline bg-surface text-ink-secondary hover:text-ink hover:border-accent/50 text-[11px] transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
@@ -2193,7 +2415,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
             </div>
           )}
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
             {KANBAN_COLUMNS.map((col) => {
             const colCards = kanbanCards.filter((c) => c.status === col.id);
             const isColDragTarget = kanbanDragOverColumn === col.id;
@@ -2429,28 +2651,6 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
 
                           {!readOnly && (
                             <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-0.5 shrink-0">
-                              {card.status === 'todo' && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    commitSplitItems(
-                                      resolvedActiveSplitId,
-                                      (prevItems) =>
-                                        setOutlineItemStatus(
-                                          prevItems,
-                                          card.itemIndex,
-                                          'doing'
-                                        )
-                                    );
-                                  }}
-                                  title={tr('移至进行中', 'Move to In Progress')}
-                                  aria-label={tr('移至进行中', 'Move to In Progress')}
-                                  className="w-5 h-5 rounded text-ink-muted hover:text-accent hover:bg-subtle flex items-center justify-center cursor-pointer"
-                                >
-                                  <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
-                                </button>
-                              )}
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -3227,26 +3427,22 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
           <div
             className={
               activeViewMode === 'board'
-                ? 'max-w-6xl w-full mx-auto px-6 pt-7 pb-16'
+                ? 'max-w-5xl w-full mx-auto px-6 pt-7 pb-16'
                 : isMultiSplit
-                  ? 'max-w-7xl w-full mx-auto px-6 pt-7 pb-20'
+                  ? 'max-w-4xl w-full mx-auto px-6 sm:px-10 pt-7 pb-24'
                   : 'max-w-3xl w-full mx-auto px-6 sm:px-10 pt-8 pb-24'
             }
           >
             {renderSharedHeaderAndFilters()}
 
-            {/* Mode 2: Three-Column Kanban Board */}
+            {/* Mode 2: Two-Column Kanban Board */}
             {activeViewMode === 'board' && renderKanbanBoardView()}
 
-            {/* Mode 1: Minimalist Paper Outline Stream (Single Pane or Multi-Split Side-by-Side) */}
+            {/* Mode 1: Minimalist Paper Outline Stream (Single Pane or Vertical Collapsible Multi-Split) */}
             {activeViewMode === 'outline' && !parsed.parseError && (
               <div
                 className={
-                  isMultiSplit
-                    ? splitPaneViews.length >= 3
-                      ? 'mt-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-start'
-                      : 'mt-4 grid grid-cols-1 lg:grid-cols-2 gap-4 items-start'
-                    : 'mt-3'
+                  isMultiSplit ? 'mt-4 flex flex-col gap-3.5' : 'mt-3'
                 }
               >
                 {splitPaneViews.map((view) => {
@@ -3262,11 +3458,23 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                   const isThisSplitCopied = copiedSplitId === splitId;
                   const isConfirmingClose = confirmCloseSplitId === splitId;
                   const isSplitBlank = isBlankPlaceholderBoard(pane.items);
+                  const isSplitCollapsed = isMultiSplit && Boolean(pane.collapsed);
+                  const isTaskDropInsideThisSplit =
+                    dropIndicator?.splitId === splitId &&
+                    dropIndicator.position === 'inside';
+                  const showSplitDropBefore =
+                    splitDropIndicator?.targetSplitId === splitId &&
+                    splitDropIndicator.position === 'before';
+                  const showSplitDropAfter =
+                    splitDropIndicator?.targetSplitId === splitId &&
+                    splitDropIndicator.position === 'after';
+                  const isSplitBeingDragged = draggingSplitId === splitId;
 
                   return (
                     <section
                       key={splitId}
                       data-testid={`todo-split-pane-${splitId}`}
+                      data-todo-split-drop-id={splitId}
                       aria-label={
                         isMultiSplit
                           ? `${tr('分栏', 'Split')}: ${pane.title}`
@@ -3283,6 +3491,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                         }
                         if (
                           isMultiSplit &&
+                          !isSplitCollapsed &&
                           e.target === e.currentTarget &&
                           !readOnly
                         ) {
@@ -3291,18 +3500,109 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                       }}
                       className={
                         isMultiSplit
-                          ? `rounded-xl border p-4 min-h-[320px] flex flex-col transition-colors ${
-                              isActivePane
-                                ? 'border-accent/45 bg-surface'
-                                : 'border-hairline bg-canvas/70 hover:border-hairline'
+                          ? `relative rounded-xl border ${
+                              isSplitCollapsed ? 'px-3.5 py-2.5' : 'p-4'
+                            } flex flex-col transition-colors ${
+                              isTaskDropInsideThisSplit
+                                ? 'border-accent bg-accent/8 ring-2 ring-accent/25'
+                                : isActivePane
+                                  ? 'border-accent/45 bg-surface'
+                                  : 'border-hairline bg-canvas/70 hover:border-hairline'
+                            } ${
+                              isSplitBeingDragged
+                                ? 'opacity-45 ring-1 ring-dashed ring-accent/60'
+                                : ''
                             }`
                           : ''
                       }
                     >
+                      {showSplitDropBefore && (
+                        <div
+                          aria-hidden="true"
+                          className="pointer-events-none absolute left-2 right-2 -top-2 h-0.5 bg-accent rounded-full z-20"
+                        />
+                      )}
+                      {showSplitDropAfter && (
+                        <div
+                          aria-hidden="true"
+                          className="pointer-events-none absolute left-2 right-2 -bottom-2 h-0.5 bg-accent rounded-full z-20"
+                        />
+                      )}
+
                       {/* Individual Split Header (shown when 2+ splits exist) */}
                       {isMultiSplit && (
-                        <div className="pb-2.5 mb-2 border-b border-hairline/70 flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <div
+                          className={`${
+                            isSplitCollapsed
+                              ? ''
+                              : 'pb-2.5 mb-2 border-b border-hairline/70'
+                          } flex flex-wrap items-center justify-between gap-2`}
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                            {!readOnly && (
+                              <span
+                                role="button"
+                                tabIndex={-1}
+                                data-testid={`todo-split-drag-handle-${splitId}`}
+                                aria-label={tr(
+                                  `拖拽排序分栏 ${pane.title}`,
+                                  `Drag to reorder split ${pane.title}`
+                                )}
+                                title={tr(
+                                  '按住上下拖拽调整分栏顺序',
+                                  'Drag vertically to reorder split'
+                                )}
+                                onPointerDown={(e) =>
+                                  startSplitHeaderPointerDrag(
+                                    e,
+                                    splitId,
+                                    pane.title
+                                  )
+                                }
+                                className="w-5 h-6 rounded flex items-center justify-center text-ink-muted/70 hover:text-ink hover:bg-subtle cursor-grab active:cursor-grabbing shrink-0 select-none"
+                              >
+                                <SixDotGripSvg />
+                              </span>
+                            )}
+
+                            <button
+                              type="button"
+                              aria-expanded={!isSplitCollapsed}
+                              aria-label={
+                                isSplitCollapsed
+                                  ? tr(
+                                      `展开分栏 ${pane.title}`,
+                                      `Expand split ${pane.title}`
+                                    )
+                                  : tr(
+                                      `折叠分栏 ${pane.title}`,
+                                      `Collapse split ${pane.title}`
+                                    )
+                              }
+                              title={
+                                isSplitCollapsed
+                                  ? tr('展开分栏', 'Expand split')
+                                  : tr('折叠分栏', 'Collapse split')
+                              }
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleToggleSplitCollapsed(splitId);
+                              }}
+                              className="w-6 h-6 rounded-md flex items-center justify-center text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer shrink-0"
+                            >
+                              {isSplitCollapsed ? (
+                                <ChevronRight
+                                  className="w-3.5 h-3.5"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <ChevronDown
+                                  className="w-3.5 h-3.5"
+                                  aria-hidden="true"
+                                />
+                              )}
+                            </button>
+
                             <input
                               type="text"
                               value={pane.title}
@@ -3321,19 +3621,31 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                               onKeyDown={(e) => {
                                 if (
                                   e.key === 'Enter' &&
-                                  !e.nativeEvent.isComposing &&
-                                  paneVisibleIndices.length > 0
+                                  !e.nativeEvent.isComposing
                                 ) {
                                   e.preventDefault();
-                                  const firstItem =
-                                    pane.items[paneVisibleIndices[0]];
-                                  if (firstItem) {
-                                    requestItemFocus(firstItem.id, 'main', 'end');
+                                  if (isSplitCollapsed) {
+                                    handleToggleSplitCollapsed(splitId);
+                                    return;
+                                  }
+                                  if (paneVisibleIndices.length > 0) {
+                                    const firstItem =
+                                      pane.items[paneVisibleIndices[0]];
+                                    if (firstItem) {
+                                      requestItemFocus(firstItem.id, 'main', 'end');
+                                    }
                                   }
                                 }
                               }}
                               className="min-w-0 flex-1 text-sm font-semibold text-ink bg-transparent outline-none truncate focus:underline underline-offset-4 placeholder:text-ink-muted/50"
                             />
+
+                            {isTaskDropInsideThisSplit && (
+                              <span className="text-[11px] font-medium text-accent whitespace-nowrap shrink-0 select-none">
+                                {tr('松开移入此分栏', 'Drop into split')}
+                              </span>
+                            )}
+
                             <span className="text-[11px] text-ink-muted font-mono tabular-nums whitespace-nowrap shrink-0">
                               {tr(
                                 `未完成 ${paneStats.remaining}/${paneStats.total}`,
@@ -3447,14 +3759,13 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                         </div>
                       )}
 
+                      {!isSplitCollapsed && (
                       <div role="list" className="space-y-0.5">
                         {paneVisibleIndices.map((index) => {
                           const item = pane.items[index];
                           if (!item) return null;
 
                           const isSection = item.kind === 'section';
-                          const itemStatus = getItemTaskStatus(item);
-                          const isDoing = !isSection && itemStatus === 'doing';
                           const isEditing =
                             !readOnly &&
                             (focusedId === item.id || item.text.length === 0);
@@ -3665,21 +3976,10 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                     className={`mt-1.5 mr-1.5 w-4 h-4 rounded-[5px] border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
                                       item.done
                                         ? 'bg-accent border-accent text-accent-fg'
-                                        : isDoing
-                                          ? 'border-accent bg-accent/12 text-accent'
-                                          : 'border-ink-muted/45 hover:border-accent bg-transparent text-transparent'
+                                        : 'border-ink-muted/45 hover:border-accent bg-transparent text-transparent'
                                     }`}
                                   >
-                                    {item.done ? (
-                                      <Check className="w-3 h-3" aria-hidden="true" />
-                                    ) : isDoing ? (
-                                      <span
-                                        className="w-1.5 h-1.5 rounded-full bg-accent"
-                                        aria-hidden="true"
-                                      />
-                                    ) : (
-                                      <Check className="w-3 h-3" aria-hidden="true" />
-                                    )}
+                                    <Check className="w-3 h-3" aria-hidden="true" />
                                   </button>
                                 )}
 
@@ -3773,12 +4073,6 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                     </div>
                                   )}
 
-                                  {isDoing && (
-                                    <span className="text-[11px] leading-4 font-medium text-accent whitespace-nowrap shrink-0 select-none">
-                                      {tr('进行中', 'Doing')}
-                                    </span>
-                                  )}
-
                                   {childProgress.total > 0 && (
                                     <span className="text-[11px] text-ink-muted tabular-nums whitespace-nowrap shrink-0 select-none">
                                       {childProgress.done}/{childProgress.total}
@@ -3809,7 +4103,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                   )}
                                 </div>
 
-                                {/* Right Hover Micro-Actions (Outdent for subtasks, Doing, Note, Image, Delete) */}
+                                {/* Right Hover Micro-Actions (Outdent for subtasks, Note, Image, Delete) */}
                                 {!readOnly && (
                                   <div className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-0.5 shrink-0">
                                     {!isSection && item.depth > 0 && (
@@ -3834,43 +4128,6 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                         className="w-6 h-6 rounded text-ink-muted hover:text-ink hover:bg-subtle flex items-center justify-center cursor-pointer"
                                       >
                                         <OutdentStepSvg />
-                                      </button>
-                                    )}
-                                    {!isSection && !item.done && (
-                                      <button
-                                        type="button"
-                                        tabIndex={-1}
-                                        onMouseDown={(e) => e.preventDefault()}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          commitSplitItems(splitId, (prevItems) =>
-                                            setOutlineItemStatus(
-                                              prevItems,
-                                              index,
-                                              isDoing ? 'todo' : 'doing'
-                                            )
-                                          );
-                                        }}
-                                        aria-label={
-                                          isDoing
-                                            ? tr('取消进行中', 'Unset In Progress')
-                                            : tr('标记为进行中', 'Mark In Progress')
-                                        }
-                                        title={
-                                          isDoing
-                                            ? tr('取消进行中状态', 'Move back to To Do')
-                                            : tr('标记为进行中', 'Mark as In Progress')
-                                        }
-                                        className={`w-6 h-6 rounded flex items-center justify-center cursor-pointer ${
-                                          isDoing
-                                            ? 'text-accent bg-accent-soft'
-                                            : 'text-ink-muted hover:text-ink hover:bg-subtle'
-                                        }`}
-                                      >
-                                        <Clock
-                                          className="w-3.5 h-3.5"
-                                          aria-hidden="true"
-                                        />
                                       </button>
                                     )}
                                     <button
@@ -4168,6 +4425,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                           </div>
                         )}
                       </div>
+                      )}
                     </section>
                   );
                 })}
@@ -4175,6 +4433,40 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
             )}
           </div>
         </div>
+
+        {/* Floating Outline Task Drag Ghost */}
+        {outlineRowGhost && (
+          <div
+            aria-hidden="true"
+            style={{
+              left: outlineRowGhost.x + 12,
+              top: outlineRowGhost.y - 14,
+            }}
+            className="pointer-events-none fixed z-50 max-w-xs rounded-lg border border-accent bg-surface/95 px-3 py-1.5 shadow-xl text-xs font-medium text-ink flex items-center gap-1.5 truncate opacity-95"
+          >
+            <span className="truncate">{outlineRowGhost.title}</span>
+            {outlineRowGhost.extraCount > 0 && (
+              <span className="text-[10px] font-mono tabular-nums text-accent shrink-0">
+                +{outlineRowGhost.extraCount}
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Floating Outline Split Reorder Ghost */}
+        {splitDragGhost && (
+          <div
+            aria-hidden="true"
+            style={{
+              left: splitDragGhost.x + 12,
+              top: splitDragGhost.y - 14,
+            }}
+            className="pointer-events-none fixed z-50 max-w-xs rounded-lg border border-accent bg-surface/95 px-3 py-1.5 shadow-xl text-xs font-semibold text-ink flex items-center gap-1.5 truncate opacity-95"
+          >
+            <SplitColumnsSvg className="w-3 h-3 text-accent shrink-0" />
+            <span className="truncate">{splitDragGhost.title}</span>
+          </div>
+        )}
 
         {/* Floating Kanban Drag Ghost Card */}
         {kanbanPointerGhost && (

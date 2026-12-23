@@ -998,6 +998,98 @@ export function searchOpenDocumentClean(
     }
   }
 
+  if (kind === 'diary') {
+    const hits: UnifiedDocSearchHit[] = [];
+    let totalMatches = 0;
+    try {
+      const parsed = JSON.parse(doc.content || '{}') as {
+        entries?: Array<{
+          date?: string;
+          time?: string;
+          title?: string;
+          content?: string;
+          location?: string;
+          tags?: string[];
+        }>;
+      };
+      const entries = Array.isArray(parsed.entries) ? parsed.entries : [];
+      entries.forEach((entry, entryIdx) => {
+        const dateLabel = entry?.date || `#${entryIdx + 1}`;
+        const entryHeading = entry?.title?.trim()
+          ? `${dateLabel} · ${entry.title.trim()}`
+          : dateLabel;
+        const fields: Array<{ label: string; text: string }> = [
+          { label: entryHeading, text: String(entry?.title || '') },
+          { label: entryHeading, text: String(entry?.content || '') },
+        ];
+        if (entry?.location) {
+          fields.push({
+            label: `${entryHeading} · 地点`,
+            text: String(entry.location),
+          });
+        }
+        if (Array.isArray(entry?.tags) && entry.tags.length > 0) {
+          fields.push({
+            label: `${entryHeading} · 标签`,
+            text: entry.tags.join(' '),
+          });
+        }
+        for (const field of fields) {
+          if (!field.text.trim()) continue;
+          const matches = findTextMatches(field.text, query, options);
+          if (matches.length === 0) continue;
+          totalMatches += matches.length;
+          for (const m of matches) {
+            if (hits.length >= maxHits) break;
+            const lineStart =
+              field.text.lastIndexOf('\n', Math.max(0, m.start - 1)) + 1;
+            const nextNl = field.text.indexOf('\n', m.start);
+            const lineEnd = nextNl === -1 ? field.text.length : nextNl;
+            hits.push({
+              docId: doc.id,
+              docKind: kind,
+              filePath: doc.filePath,
+              docTitle: title,
+              line: entryIdx + 1,
+              start: m.start,
+              end: m.end,
+              lineText: field.text.slice(lineStart, lineEnd),
+              colStart: m.start - lineStart,
+              colEnd: Math.min(lineEnd - lineStart, m.end - lineStart),
+              locationLabel: field.label,
+            });
+          }
+        }
+      });
+      return { totalMatches, hits };
+    } catch {
+      const matches = findTextMatches(doc.content, query, options);
+      const rawHits: UnifiedDocSearchHit[] = matches
+        .slice(0, maxHits)
+        .map((m) => {
+          const lineStart =
+            doc.content.lastIndexOf('\n', Math.max(0, m.start - 1)) + 1;
+          const nextNl = doc.content.indexOf('\n', m.start);
+          const lineEnd = nextNl === -1 ? doc.content.length : nextNl;
+          const lineNum = doc.content.slice(0, lineStart).split('\n').length;
+          return {
+            docId: doc.id,
+            docKind: kind,
+            filePath: doc.filePath,
+            docTitle: title,
+            line: lineNum,
+            start: m.start,
+            end: m.end,
+            lineText: doc.content.slice(lineStart, lineEnd),
+            colStart: m.start - lineStart,
+            colEnd: Math.min(lineEnd - lineStart, m.end - lineStart),
+            locationLabel: `L${lineNum}`,
+          };
+        });
+      return { totalMatches: matches.length, hits: rawHits };
+    }
+  }
+
   // Image: search title / path metadata only
   const metaText = `${title} ${doc.filePath || ''}`.trim();
   const matches = findTextMatches(metaText, query, options);

@@ -17,10 +17,11 @@ const SHEET_EXT_REGEX = /\.(xlsx|csv|tsv)$/i;
 const STRUCTURED_TEXT_EXT_REGEX = /\.(json|ya?ml|toml|ini|log)$/i;
 const APP_PACKAGE_EXT_REGEX = /\.(ipa|apk)$/i;
 const TODO_EXT_REGEX = /\.todo$/i;
+const DIARY_EXT_REGEX = /\.diary$/i;
 const DXF_EXT_REGEX = /\.dxf$/i;
 const HAR_EXT_REGEX = /\.har$/i;
 const DOC_EXT_REGEX =
-  /\.(md|markdown|txt|json|ya?ml|toml|ini|log|todo|dxf|har|docx|xlsx|csv|tsv|epub|pdf|ipa|apk|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i;
+  /\.(md|markdown|txt|json|ya?ml|toml|ini|log|todo|diary|dxf|har|docx|xlsx|csv|tsv|epub|pdf|ipa|apk|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i;
 
 export function isImageFileName(nameOrPath?: string): boolean {
   if (!nameOrPath) return false;
@@ -60,6 +61,11 @@ export function isAppPackageFileName(nameOrPath?: string): boolean {
 export function isTodoFileName(nameOrPath?: string): boolean {
   if (!nameOrPath) return false;
   return TODO_EXT_REGEX.test(nameOrPath.trim());
+}
+
+export function isDiaryFileName(nameOrPath?: string): boolean {
+  if (!nameOrPath) return false;
+  return DIARY_EXT_REGEX.test(nameOrPath.trim());
 }
 
 export function isDxfFileName(nameOrPath?: string): boolean {
@@ -105,6 +111,7 @@ export function detectDocKindFromName(nameOrPath?: string): DocKind {
   if (lower.endsWith('.pdf')) return 'pdf';
   if (lower.endsWith('.epub')) return 'epub';
   if (lower.endsWith('.todo')) return 'todo';
+  if (lower.endsWith('.diary')) return 'diary';
   if (lower.endsWith('.dxf')) return 'dxf';
   if (lower.endsWith('.har')) return 'har';
   if (APP_PACKAGE_EXT_REGEX.test(lower)) return 'app';
@@ -128,6 +135,7 @@ export function getDocumentKind(
     doc.docKind === 'epub' ||
     doc.docKind === 'app' ||
     doc.docKind === 'todo' ||
+    doc.docKind === 'diary' ||
     doc.docKind === 'dxf' ||
     doc.docKind === 'har' ||
     doc.docKind === 'markdown'
