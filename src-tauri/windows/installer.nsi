@@ -401,6 +401,70 @@ FunctionEnd
 Var InstalledSize
 Var InstalledFileCount
 Var InstalledDirCount
+Var FileTypeIcon
+
+!macro RESOLVE_FILETYPE_ICON EXT
+  StrCpy $FileTypeIcon "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  ${If} "${EXT}" == "md"
+  ${OrIf} "${EXT}" == "markdown"
+    StrCpy $FileTypeIcon "$\"$INSTDIR\icons\filetypes\filetype-markdown.ico$\",0"
+  ${ElseIf} "${EXT}" == "docx"
+    StrCpy $FileTypeIcon "$\"$INSTDIR\icons\filetypes\filetype-docx.ico$\",0"
+  ${ElseIf} "${EXT}" == "xlsx"
+  ${OrIf} "${EXT}" == "csv"
+  ${OrIf} "${EXT}" == "tsv"
+    StrCpy $FileTypeIcon "$\"$INSTDIR\icons\filetypes\filetype-sheet.ico$\",0"
+  ${ElseIf} "${EXT}" == "pdf"
+    StrCpy $FileTypeIcon "$\"$INSTDIR\icons\filetypes\filetype-pdf.ico$\",0"
+  ${ElseIf} "${EXT}" == "epub"
+    StrCpy $FileTypeIcon "$\"$INSTDIR\icons\filetypes\filetype-epub.ico$\",0"
+  ${ElseIf} "${EXT}" == "txt"
+  ${OrIf} "${EXT}" == "log"
+    StrCpy $FileTypeIcon "$\"$INSTDIR\icons\filetypes\filetype-text.ico$\",0"
+  ${ElseIf} "${EXT}" == "json"
+  ${OrIf} "${EXT}" == "yaml"
+  ${OrIf} "${EXT}" == "yml"
+  ${OrIf} "${EXT}" == "toml"
+  ${OrIf} "${EXT}" == "ini"
+    StrCpy $FileTypeIcon "$\"$INSTDIR\icons\filetypes\filetype-config.ico$\",0"
+  ${ElseIf} "${EXT}" == "ico"
+    StrCpy $FileTypeIcon "%1"
+  ${ElseIf} "${EXT}" == "png"
+  ${OrIf} "${EXT}" == "jpg"
+  ${OrIf} "${EXT}" == "jpeg"
+  ${OrIf} "${EXT}" == "webp"
+  ${OrIf} "${EXT}" == "gif"
+  ${OrIf} "${EXT}" == "bmp"
+  ${OrIf} "${EXT}" == "svg"
+  ${OrIf} "${EXT}" == "avif"
+    StrCpy $FileTypeIcon "$\"$INSTDIR\icons\filetypes\filetype-image.ico$\",0"
+  ${ElseIf} "${EXT}" == "todo"
+    StrCpy $FileTypeIcon "$\"$INSTDIR\icons\filetypes\filetype-todo.ico$\",0"
+  ${ElseIf} "${EXT}" == "diary"
+    StrCpy $FileTypeIcon "$\"$INSTDIR\icons\filetypes\filetype-diary.ico$\",0"
+  ${ElseIf} "${EXT}" == "dxf"
+    StrCpy $FileTypeIcon "$\"$INSTDIR\icons\filetypes\filetype-dxf.ico$\",0"
+  ${ElseIf} "${EXT}" == "har"
+    StrCpy $FileTypeIcon "$\"$INSTDIR\icons\filetypes\filetype-har.ico$\",0"
+  ${ElseIf} "${EXT}" == "apk"
+    StrCpy $FileTypeIcon "$\"$INSTDIR\icons\filetypes\filetype-apk.ico$\",0"
+  ${ElseIf} "${EXT}" == "ipa"
+    StrCpy $FileTypeIcon "$\"$INSTDIR\icons\filetypes\filetype-ipa.ico$\",0"
+  ${EndIf}
+!macroend
+
+!macro REGISTER_MARKLITE_PROGID PROGID DESC ICONSPEC
+  WriteRegStr HKCU "Software\Classes\${PROGID}" "" "${DESC}"
+  WriteRegStr HKCU "Software\Classes\${PROGID}\DefaultIcon" "" "${ICONSPEC}"
+  WriteRegStr HKCU "Software\Classes\${PROGID}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+!macroend
+
+!macro REGISTER_MARKLITE_EXT EXT PROGID
+  WriteRegStr HKCU "Software\Classes\Applications\${MAINBINARYNAME}.exe\SupportedTypes" "${EXT}" ""
+  WriteRegStr HKCU "Software\Classes\${EXT}\OpenWithProgids" "${PROGID}" ""
+  DeleteRegValue HKCU "Software\Classes\${EXT}\OpenWithProgids" "MarkLite.Document"
+  WriteRegStr HKCU "Software\${PRODUCTNAME}\Capabilities\FileAssociations" "${EXT}" "${PROGID}"
+!macroend
 
 Section Install
   SetOutPath $INSTDIR
@@ -413,6 +477,12 @@ Section Install
 
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"
+
+  ; Copy per-file-type Windows Explorer document icons
+  CreateDirectory "$INSTDIR\icons\filetypes"
+  SetOutPath "$INSTDIR\icons\filetypes"
+  File /nonfatal "${TAURIDIR}\icons\filetypes\*.ico"
+  SetOutPath $INSTDIR
 
   ; Release idle Windows Preview Handler host if overwriting existing marklite_preview.dll
   ${If} ${FileExists} "$INSTDIR\marklite_preview.dll"
@@ -436,11 +506,12 @@ Section Install
     File /a "/oname={{this}}" "{{no-escape @key}}"
   {{/each}}
 
-  ; Create file associations
+  ; Create file associations with distinct per-file-type document icons
   {{#each file_associations as |association| ~}}
     {{#each association.ext as |ext| ~}}
       {{#with (association-description association.description ext) as |description| ~}}
-         !insertmacro APP_ASSOCIATE "{{ext}}" "{{or association.name ext}}" "{{description}}" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0" "Open with ${PRODUCTNAME}" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+         !insertmacro RESOLVE_FILETYPE_ICON "{{ext}}"
+         !insertmacro APP_ASSOCIATE "{{ext}}" "{{or association.name ext}}" "{{description}}" "$FileTypeIcon" "Open with ${PRODUCTNAME}" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
       {{/with}}
     {{/each}}
   {{/each}}
@@ -512,7 +583,7 @@ Section Install
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
 
-  ; Register Explorer right-click context menu ("使用 MarkLite 打开") & Default Apps capabilities for .md, .markdown, .docx, .pdf
+  ; Register Explorer right-click context menu ("使用 MarkLite 打开") & Default Apps capabilities with per-file-type icons
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.md\shell\MarkLite" "" "使用 MarkLite 打开"
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.md\shell\MarkLite" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.md\shell\MarkLite\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
@@ -527,26 +598,61 @@ Section Install
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.pdf\shell\MarkLite\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
 
   WriteRegStr HKCU "Software\Classes\Applications\${MAINBINARYNAME}.exe" "FriendlyAppName" "${PRODUCTNAME}"
-  WriteRegStr HKCU "Software\Classes\Applications\${MAINBINARYNAME}.exe\SupportedTypes" ".md" ""
-  WriteRegStr HKCU "Software\Classes\Applications\${MAINBINARYNAME}.exe\SupportedTypes" ".markdown" ""
-  WriteRegStr HKCU "Software\Classes\Applications\${MAINBINARYNAME}.exe\SupportedTypes" ".docx" ""
-  WriteRegStr HKCU "Software\Classes\Applications\${MAINBINARYNAME}.exe\SupportedTypes" ".pdf" ""
   WriteRegStr HKCU "Software\Classes\Applications\${MAINBINARYNAME}.exe\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
 
-  WriteRegStr HKCU "Software\Classes\MarkLite.Document" "" "MarkLite 文档"
-  WriteRegStr HKCU "Software\Classes\MarkLite.Document\DefaultIcon" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
-  WriteRegStr HKCU "Software\Classes\MarkLite.Document\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
-  WriteRegStr HKCU "Software\Classes\.md\OpenWithProgids" "MarkLite.Document" ""
-  WriteRegStr HKCU "Software\Classes\.markdown\OpenWithProgids" "MarkLite.Document" ""
-  WriteRegStr HKCU "Software\Classes\.docx\OpenWithProgids" "MarkLite.Document" ""
-  WriteRegStr HKCU "Software\Classes\.pdf\OpenWithProgids" "MarkLite.Document" ""
+  ; Register dedicated ProgID per file type so Explorer displays distinct document icons
+  !insertmacro REGISTER_MARKLITE_PROGID "MarkLite.Markdown" "MarkLite Markdown 文档" "$\"$INSTDIR\icons\filetypes\filetype-markdown.ico$\",0"
+  !insertmacro REGISTER_MARKLITE_PROGID "MarkLite.Word" "MarkLite Word 文档" "$\"$INSTDIR\icons\filetypes\filetype-docx.ico$\",0"
+  !insertmacro REGISTER_MARKLITE_PROGID "MarkLite.Spreadsheet" "MarkLite 表格文档" "$\"$INSTDIR\icons\filetypes\filetype-sheet.ico$\",0"
+  !insertmacro REGISTER_MARKLITE_PROGID "MarkLite.PDF" "MarkLite PDF 文档" "$\"$INSTDIR\icons\filetypes\filetype-pdf.ico$\",0"
+  !insertmacro REGISTER_MARKLITE_PROGID "MarkLite.EPUB" "MarkLite EPUB 电子书" "$\"$INSTDIR\icons\filetypes\filetype-epub.ico$\",0"
+  !insertmacro REGISTER_MARKLITE_PROGID "MarkLite.Text" "MarkLite 纯文本文档" "$\"$INSTDIR\icons\filetypes\filetype-text.ico$\",0"
+  !insertmacro REGISTER_MARKLITE_PROGID "MarkLite.Config" "MarkLite 配置文件" "$\"$INSTDIR\icons\filetypes\filetype-config.ico$\",0"
+  !insertmacro REGISTER_MARKLITE_PROGID "MarkLite.Image" "MarkLite 图片文件" "$\"$INSTDIR\icons\filetypes\filetype-image.ico$\",0"
+  !insertmacro REGISTER_MARKLITE_PROGID "MarkLite.Icon" "MarkLite 图标文件" "%1"
+  !insertmacro REGISTER_MARKLITE_PROGID "MarkLite.Todo" "MarkLite 待办清单" "$\"$INSTDIR\icons\filetypes\filetype-todo.ico$\",0"
+  !insertmacro REGISTER_MARKLITE_PROGID "MarkLite.Diary" "MarkLite 日记文档" "$\"$INSTDIR\icons\filetypes\filetype-diary.ico$\",0"
+  !insertmacro REGISTER_MARKLITE_PROGID "MarkLite.DXF" "MarkLite CAD 图纸" "$\"$INSTDIR\icons\filetypes\filetype-dxf.ico$\",0"
+  !insertmacro REGISTER_MARKLITE_PROGID "MarkLite.HAR" "MarkLite 网络抓包日志" "$\"$INSTDIR\icons\filetypes\filetype-har.ico$\",0"
+  !insertmacro REGISTER_MARKLITE_PROGID "MarkLite.APK" "MarkLite Android 安装包" "$\"$INSTDIR\icons\filetypes\filetype-apk.ico$\",0"
+  !insertmacro REGISTER_MARKLITE_PROGID "MarkLite.IPA" "MarkLite iOS 安装包" "$\"$INSTDIR\icons\filetypes\filetype-ipa.ico$\",0"
+  ; Keep legacy MarkLite.Document pointing to a clean document icon rather than the app icon
+  !insertmacro REGISTER_MARKLITE_PROGID "MarkLite.Document" "MarkLite 文档" "$\"$INSTDIR\icons\filetypes\filetype-markdown.ico$\",0"
 
   WriteRegStr HKCU "Software\${PRODUCTNAME}\Capabilities" "ApplicationName" "${PRODUCTNAME}"
-  WriteRegStr HKCU "Software\${PRODUCTNAME}\Capabilities" "ApplicationDescription" "极简轻量文档编辑器（支持 Markdown / Word / PDF）"
-  WriteRegStr HKCU "Software\${PRODUCTNAME}\Capabilities\FileAssociations" ".md" "MarkLite.Document"
-  WriteRegStr HKCU "Software\${PRODUCTNAME}\Capabilities\FileAssociations" ".markdown" "MarkLite.Document"
-  WriteRegStr HKCU "Software\${PRODUCTNAME}\Capabilities\FileAssociations" ".docx" "MarkLite.Document"
-  WriteRegStr HKCU "Software\${PRODUCTNAME}\Capabilities\FileAssociations" ".pdf" "MarkLite.Document"
+  WriteRegStr HKCU "Software\${PRODUCTNAME}\Capabilities" "ApplicationDescription" "极简轻量全能文档编辑器（支持 Markdown / Word / 表格 / EPUB / PDF / 配置与图片）"
+
+  !insertmacro REGISTER_MARKLITE_EXT ".md" "MarkLite.Markdown"
+  !insertmacro REGISTER_MARKLITE_EXT ".markdown" "MarkLite.Markdown"
+  !insertmacro REGISTER_MARKLITE_EXT ".docx" "MarkLite.Word"
+  !insertmacro REGISTER_MARKLITE_EXT ".xlsx" "MarkLite.Spreadsheet"
+  !insertmacro REGISTER_MARKLITE_EXT ".csv" "MarkLite.Spreadsheet"
+  !insertmacro REGISTER_MARKLITE_EXT ".tsv" "MarkLite.Spreadsheet"
+  !insertmacro REGISTER_MARKLITE_EXT ".pdf" "MarkLite.PDF"
+  !insertmacro REGISTER_MARKLITE_EXT ".epub" "MarkLite.EPUB"
+  !insertmacro REGISTER_MARKLITE_EXT ".txt" "MarkLite.Text"
+  !insertmacro REGISTER_MARKLITE_EXT ".log" "MarkLite.Text"
+  !insertmacro REGISTER_MARKLITE_EXT ".json" "MarkLite.Config"
+  !insertmacro REGISTER_MARKLITE_EXT ".yaml" "MarkLite.Config"
+  !insertmacro REGISTER_MARKLITE_EXT ".yml" "MarkLite.Config"
+  !insertmacro REGISTER_MARKLITE_EXT ".toml" "MarkLite.Config"
+  !insertmacro REGISTER_MARKLITE_EXT ".ini" "MarkLite.Config"
+  !insertmacro REGISTER_MARKLITE_EXT ".png" "MarkLite.Image"
+  !insertmacro REGISTER_MARKLITE_EXT ".jpg" "MarkLite.Image"
+  !insertmacro REGISTER_MARKLITE_EXT ".jpeg" "MarkLite.Image"
+  !insertmacro REGISTER_MARKLITE_EXT ".webp" "MarkLite.Image"
+  !insertmacro REGISTER_MARKLITE_EXT ".gif" "MarkLite.Image"
+  !insertmacro REGISTER_MARKLITE_EXT ".bmp" "MarkLite.Image"
+  !insertmacro REGISTER_MARKLITE_EXT ".svg" "MarkLite.Image"
+  !insertmacro REGISTER_MARKLITE_EXT ".avif" "MarkLite.Image"
+  !insertmacro REGISTER_MARKLITE_EXT ".ico" "MarkLite.Icon"
+  !insertmacro REGISTER_MARKLITE_EXT ".todo" "MarkLite.Todo"
+  !insertmacro REGISTER_MARKLITE_EXT ".diary" "MarkLite.Diary"
+  !insertmacro REGISTER_MARKLITE_EXT ".dxf" "MarkLite.DXF"
+  !insertmacro REGISTER_MARKLITE_EXT ".har" "MarkLite.HAR"
+  !insertmacro REGISTER_MARKLITE_EXT ".apk" "MarkLite.APK"
+  !insertmacro REGISTER_MARKLITE_EXT ".ipa" "MarkLite.IPA"
+
   WriteRegStr HKCU "Software\RegisteredApplications" "${PRODUCTNAME}" "Software\${PRODUCTNAME}\Capabilities"
 
   ; Register MarkLite Windows Explorer Preview Pane Handler (HKCU, Low-IL prevhost.exe surrogate)
@@ -576,8 +682,10 @@ Section Install
     WriteRegStr HKCU "Software\Classes\.log\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}" "" "{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}"
     WriteRegStr HKCU "Software\Classes\.csv\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}" "" "{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}"
     WriteRegStr HKCU "Software\Classes\.tsv\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}" "" "{8F4B9A2C-6E31-4D7A-9C52-7B1E4F8A2D60}"
-    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   ${EndIf}
+
+  ; Notify Windows Shell so Explorer refreshes all per-file-type icons immediately
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 
   ; Auto close this page for passive mode
   ${If} $PassiveMode = 1
@@ -648,6 +756,9 @@ Section Uninstall
   ; Delete the app directory and its content from disk
   ; Copy main executable
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
+  Delete "$INSTDIR\icons\filetypes\*.ico"
+  RMDir "$INSTDIR\icons\filetypes"
+  RMDir "$INSTDIR\icons"
 
   ${If} ${FileExists} "$INSTDIR\marklite_preview.dll"
     nsExec::ExecToStack 'cmd.exe /c taskkill /F /IM prevhost.exe >nul 2>&1'
@@ -724,10 +835,55 @@ Section Uninstall
     DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.pdf\shell\MarkLite"
     DeleteRegKey HKCU "Software\Classes\Applications\${MAINBINARYNAME}.exe"
     DeleteRegKey HKCU "Software\Classes\MarkLite.Document"
-    DeleteRegValue HKCU "Software\Classes\.md\OpenWithProgids" "MarkLite.Document"
-    DeleteRegValue HKCU "Software\Classes\.markdown\OpenWithProgids" "MarkLite.Document"
-    DeleteRegValue HKCU "Software\Classes\.docx\OpenWithProgids" "MarkLite.Document"
-    DeleteRegValue HKCU "Software\Classes\.pdf\OpenWithProgids" "MarkLite.Document"
+    DeleteRegKey HKCU "Software\Classes\MarkLite.Markdown"
+    DeleteRegKey HKCU "Software\Classes\MarkLite.Word"
+    DeleteRegKey HKCU "Software\Classes\MarkLite.Spreadsheet"
+    DeleteRegKey HKCU "Software\Classes\MarkLite.PDF"
+    DeleteRegKey HKCU "Software\Classes\MarkLite.EPUB"
+    DeleteRegKey HKCU "Software\Classes\MarkLite.Text"
+    DeleteRegKey HKCU "Software\Classes\MarkLite.Config"
+    DeleteRegKey HKCU "Software\Classes\MarkLite.Image"
+    DeleteRegKey HKCU "Software\Classes\MarkLite.Icon"
+    DeleteRegKey HKCU "Software\Classes\MarkLite.Todo"
+    DeleteRegKey HKCU "Software\Classes\MarkLite.Diary"
+    DeleteRegKey HKCU "Software\Classes\MarkLite.DXF"
+    DeleteRegKey HKCU "Software\Classes\MarkLite.HAR"
+    DeleteRegKey HKCU "Software\Classes\MarkLite.APK"
+    DeleteRegKey HKCU "Software\Classes\MarkLite.IPA"
+    !macro UNREGISTER_MARKLITE_EXT EXT PROGID
+      DeleteRegValue HKCU "Software\Classes\${EXT}\OpenWithProgids" "${PROGID}"
+      DeleteRegValue HKCU "Software\Classes\${EXT}\OpenWithProgids" "MarkLite.Document"
+    !macroend
+    !insertmacro UNREGISTER_MARKLITE_EXT ".md" "MarkLite.Markdown"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".markdown" "MarkLite.Markdown"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".docx" "MarkLite.Word"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".xlsx" "MarkLite.Spreadsheet"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".csv" "MarkLite.Spreadsheet"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".tsv" "MarkLite.Spreadsheet"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".pdf" "MarkLite.PDF"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".epub" "MarkLite.EPUB"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".txt" "MarkLite.Text"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".log" "MarkLite.Text"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".json" "MarkLite.Config"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".yaml" "MarkLite.Config"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".yml" "MarkLite.Config"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".toml" "MarkLite.Config"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".ini" "MarkLite.Config"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".png" "MarkLite.Image"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".jpg" "MarkLite.Image"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".jpeg" "MarkLite.Image"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".webp" "MarkLite.Image"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".gif" "MarkLite.Image"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".bmp" "MarkLite.Image"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".svg" "MarkLite.Image"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".avif" "MarkLite.Image"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".ico" "MarkLite.Icon"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".todo" "MarkLite.Todo"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".diary" "MarkLite.Diary"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".dxf" "MarkLite.DXF"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".har" "MarkLite.HAR"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".apk" "MarkLite.APK"
+    !insertmacro UNREGISTER_MARKLITE_EXT ".ipa" "MarkLite.IPA"
     DeleteRegKey HKCU "Software\${PRODUCTNAME}\Capabilities"
     DeleteRegValue HKCU "Software\RegisteredApplications" "${PRODUCTNAME}"
 

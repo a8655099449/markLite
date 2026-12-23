@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
+import { ensureFileTypeIcons } from './file-type-icons.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -400,6 +401,7 @@ function hasCompleteDesktopIcons() {
 }
 
 export function ensureDesktopIcons({ force = false } = {}) {
+  ensureFileTypeIcons({ force });
   if (!force && hasCompleteDesktopIcons()) {
     return;
   }

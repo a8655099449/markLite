@@ -1844,6 +1844,12 @@ export async function openWindowsDefaultApps(): Promise<void> {
   await invoke('open_windows_default_apps');
 }
 
+export async function refreshWindowsFileTypeIconsNative(): Promise<number> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return 0;
+  return await invoke<number>('refresh_windows_file_type_icons');
+}
+
 export interface WorkspaceTreeEntry {
   name: string;
   relativePath: string;
@@ -3324,14 +3330,21 @@ export function matchesHotkeyEvent(e: KeyboardEvent, shortcut?: string): boolean
   return formatted.toLowerCase() === target.toLowerCase();
 }
 
+export interface PersistedGlobalHotkeyConfig {
+  enabled: boolean;
+  shortcut: string;
+}
+
 export async function setQuickLauncherHotkeyNative(
-  shortcut: string
+  shortcut: string,
+  options?: { persist?: boolean }
 ): Promise<GlobalHotkeyStatus | null> {
   const invoke = getTauriInvoke();
   if (!invoke) return null;
   try {
     return await invoke<GlobalHotkeyStatus>('set_quick_launcher_hotkey', {
       shortcut,
+      persist: options?.persist ?? true,
     });
   } catch (err) {
     return {
@@ -3348,6 +3361,16 @@ export async function getQuickLauncherHotkeyStatusNative(): Promise<GlobalHotkey
   if (!invoke) return null;
   try {
     return await invoke<GlobalHotkeyStatus>('get_quick_launcher_hotkey_status');
+  } catch {
+    return null;
+  }
+}
+
+export async function getQuickLauncherHotkeyConfigNative(): Promise<PersistedGlobalHotkeyConfig | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  try {
+    return await invoke<PersistedGlobalHotkeyConfig>('get_quick_launcher_hotkey_config');
   } catch {
     return null;
   }

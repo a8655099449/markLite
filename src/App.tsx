@@ -203,6 +203,7 @@ import {
   pickCustomImageDirectory,
   pickDefaultDocDirectory,
   pickDiskSearchDirectoryNative,
+  getQuickLauncherHotkeyConfigNative,
   setCloseToTrayNative,
   setQuickLauncherHotkeyNative,
   pickWorkspaceMarkdownFolder,
@@ -227,6 +228,12 @@ import {
   type OpenedLocalFile,
   type WorkspaceTreeEntry,
 } from './utils/localFileBridge';
+import {
+  computeHotkeyRetryDelayMs,
+  normalizeQuickLauncherHotkeyConfig,
+  reconcileHotkeySettingsWithNativeConfig,
+  shouldRetryHotkeyRegistration,
+} from './utils/quickLauncherHotkey';
 import {
   recordClipboardImage,
   recordClipboardText,
@@ -1670,11 +1677,78 @@ export default function App() {
 
   useEffect(() => {
     if (!isTauriNativeClient()) return;
-    const enabled = settings.quickLauncherHotkeyEnabled !== false;
-    const shortcut = enabled
-      ? (settings.quickLauncherHotkey || DEFAULT_QUICK_LAUNCHER_HOTKEY).trim()
-      : '';
-    void setQuickLauncherHotkeyNative(shortcut);
+    let cancelled = false;
+    let hasExplicitLocalSetting = false;
+    try {
+      const raw = safeLocalStorage.getItem(STORAGE_KEYS.settings);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<EditorSettings>;
+        hasExplicitLocalSetting =
+          typeof parsed.quickLauncherHotkey === 'string' ||
+          typeof parsed.quickLauncherHotkeyEnabled === 'boolean';
+      }
+    } catch {
+      hasExplicitLocalSetting = false;
+    }
+    if (hasExplicitLocalSetting) return;
+    void getQuickLauncherHotkeyConfigNative().then((nativeCfg) => {
+      if (cancelled || !nativeCfg) return;
+      const merged = reconcileHotkeySettingsWithNativeConfig(
+        {
+          enabled: settings.quickLauncherHotkeyEnabled !== false,
+          shortcut: settings.quickLauncherHotkey || DEFAULT_QUICK_LAUNCHER_HOTKEY,
+          hasExplicitLocalSetting: false,
+        },
+        nativeCfg
+      );
+      if (merged.adoptedFromNative) {
+        setSettings((prev) => ({
+          ...prev,
+          quickLauncherHotkey: merged.shortcut,
+          quickLauncherHotkeyEnabled: merged.enabled,
+        }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isTauriNativeClient()) return;
+    let cancelled = false;
+    let retryTimer: number | null = null;
+    const normalized = normalizeQuickLauncherHotkeyConfig(
+      {
+        enabled: settings.quickLauncherHotkeyEnabled,
+        shortcut: settings.quickLauncherHotkey,
+      },
+      DEFAULT_QUICK_LAUNCHER_HOTKEY
+    );
+    const shortcut = normalized.effectiveShortcut;
+
+    const syncWithRetry = async (attempt: number) => {
+      const status = await setQuickLauncherHotkeyNative(shortcut, {
+        persist: true,
+      });
+      if (cancelled) return;
+      if (shouldRetryHotkeyRegistration(status, shortcut)) {
+        const delayMs = computeHotkeyRetryDelayMs(attempt);
+        if (delayMs !== null) {
+          retryTimer = window.setTimeout(() => {
+            void syncWithRetry(attempt + 1);
+          }, delayMs);
+        }
+      }
+    };
+
+    void syncWithRetry(0);
+    return () => {
+      cancelled = true;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+      }
+    };
   }, [settings.quickLauncherHotkey, settings.quickLauncherHotkeyEnabled]);
 
   const updateDocumentContent = useCallback(

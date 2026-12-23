@@ -75,6 +75,7 @@ import {
   isMarkdownContextMenuRegistered,
   isTauriNativeClient,
   openWindowsDefaultApps,
+  refreshWindowsFileTypeIconsNative,
   removePdfRuntime,
   restoreWindowsDefaultPreviews,
   setAutoLaunchEnabledNative,
@@ -86,6 +87,7 @@ import {
   type GlobalHotkeyStatus,
   type PdfRuntimeStatus,
 } from '../utils/localFileBridge';
+import { FILE_TYPE_ICON_SHOWCASE } from '../utils/quickLauncherHotkey';
 import {
   WINDOWS_PREVIEW_GROUPS,
   countEnabledWindowsPreviewGroups,
@@ -329,8 +331,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [syncHint, setSyncHint] = useState<string | null>(null);
   const [webdavBusy, setWebdavBusy] = useState<'push' | 'pull' | null>(null);
   const [hotkeyStatus, setHotkeyStatus] = useState<GlobalHotkeyStatus | null>(null);
+  const [hotkeyBusy, setHotkeyBusy] = useState(false);
   const [recordingHotkey, setRecordingHotkey] = useState(false);
   const [recordingModifiers, setRecordingModifiers] = useState('');
+  const [iconRefreshBusy, setIconRefreshBusy] = useState(false);
   const [autoLaunchEnabled, setAutoLaunchEnabled] = useState(false);
   const [autoLaunchBusy, setAutoLaunchBusy] = useState(false);
   const [autoLaunchHint, setAutoLaunchHint] = useState<string | null>(null);
@@ -421,9 +425,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (isNative && settings.quickLauncherHotkeyEnabled !== false) {
       const restoreKey =
         settings.quickLauncherHotkey || DEFAULT_QUICK_LAUNCHER_HOTKEY;
-      void setQuickLauncherHotkeyNative(restoreKey).then(setHotkeyStatus);
+      void setQuickLauncherHotkeyNative(restoreKey, { persist: false }).then(
+        setHotkeyStatus
+      );
     }
   };
+
+  useEffect(() => {
+    if (recordingHotkey && activeCategory !== 'about') {
+      setRecordingHotkey(false);
+      setRecordingModifiers('');
+      if (isNative && settings.quickLauncherHotkeyEnabled !== false) {
+        const restoreKey =
+          settings.quickLauncherHotkey || DEFAULT_QUICK_LAUNCHER_HOTKEY;
+        void setQuickLauncherHotkeyNative(restoreKey, { persist: false }).then(
+          setHotkeyStatus
+        );
+      }
+    }
+  }, [
+    activeCategory,
+    recordingHotkey,
+    isNative,
+    settings.quickLauncherHotkey,
+    settings.quickLauncherHotkeyEnabled,
+  ]);
 
   useEffect(() => {
     if (!open) {
@@ -433,7 +459,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         if (isNative && settings.quickLauncherHotkeyEnabled !== false) {
           const restoreKey =
             settings.quickLauncherHotkey || DEFAULT_QUICK_LAUNCHER_HOTKEY;
-          void setQuickLauncherHotkeyNative(restoreKey).then(setHotkeyStatus);
+          void setQuickLauncherHotkeyNative(restoreKey, { persist: false }).then(
+            setHotkeyStatus
+          );
         }
       }
       return;
@@ -459,7 +487,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           quickLauncherHotkeyEnabled: true,
         });
         if (isNative) {
-          void setQuickLauncherHotkeyNative(captured).then(setHotkeyStatus);
+          void setQuickLauncherHotkeyNative(captured, { persist: true }).then(
+            setHotkeyStatus
+          );
         }
         return;
       }
@@ -2732,9 +2762,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               if (recordingHotkey) return;
                               setRecordingModifiers('');
                               setRecordingHotkey(true);
-                              // Pause active OS global hotkey so Windows won't intercept Alt+Space / Ctrl+Space while recording
+                              // Pause active OS global hotkey without clearing persisted config on disk
                               if (isNative) {
-                                void setQuickLauncherHotkeyNative('');
+                                void setQuickLauncherHotkeyNative('', {
+                                  persist: false,
+                                });
                               }
                             }}
                             onKeyDown={(e) => {
@@ -2743,7 +2775,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 setRecordingModifiers('');
                                 setRecordingHotkey(true);
                                 if (isNative) {
-                                  void setQuickLauncherHotkeyNative('');
+                                  void setQuickLauncherHotkeyNative('', {
+                                    persist: false,
+                                  });
                                 }
                               }
                             }}
@@ -2796,7 +2830,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                     quickLauncherHotkeyEnabled: true,
                                   });
                                   if (isNative) {
-                                    void setQuickLauncherHotkeyNative(preset).then(setHotkeyStatus);
+                                    void setQuickLauncherHotkeyNative(preset, {
+                                      persist: true,
+                                    }).then(setHotkeyStatus);
                                   }
                                 }}
                                 className={`h-7 px-2 rounded-md border text-[11px] font-mono transition-colors cursor-pointer ${
@@ -2812,23 +2848,55 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         </div>
 
                         {isNative && hotkeyStatus && (
-                          <div
-                            className={`text-[11px] ${
-                              hotkeyStatus.error
-                                ? 'text-rose-600 dark:text-rose-400'
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div
+                              className={`text-[11px] ${
+                                hotkeyStatus.error
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : hotkeyStatus.registered
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-ink-muted'
+                              }`}
+                            >
+                              {hotkeyStatus.error
+                                ? hotkeyStatus.error
                                 : hotkeyStatus.registered
-                                  ? 'text-emerald-600 dark:text-emerald-400'
-                                  : 'text-ink-muted'
-                            }`}
-                          >
-                            {hotkeyStatus.error
-                              ? hotkeyStatus.error
-                              : hotkeyStatus.registered
-                                ? tr(
-                                    `系统级全局热键「${hotkeyStatus.shortcut}」已生效（任意窗口下均可呼出）`,
-                                    `Global hotkey "${hotkeyStatus.shortcut}" is active system-wide`
-                                  )
-                                : tr('全局热键已暂停', 'Global hotkey is paused')}
+                                  ? tr(
+                                      `系统级全局热键「${hotkeyStatus.shortcut}」已生效（重启后自动恢复）`,
+                                      `Global hotkey "${hotkeyStatus.shortcut}" is active (auto-restored on restart)`
+                                    )
+                                  : tr('全局热键已暂停', 'Global hotkey is paused')}
+                            </div>
+                            {!hotkeyStatus.registered &&
+                              hotkeyStatus.supported &&
+                              !recordingHotkey && (
+                                <button
+                                  type="button"
+                                  disabled={hotkeyBusy}
+                                  onClick={async () => {
+                                    setHotkeyBusy(true);
+                                    try {
+                                      const curKey =
+                                        settings.quickLauncherHotkey ||
+                                        DEFAULT_QUICK_LAUNCHER_HOTKEY;
+                                      const nextStatus =
+                                        await setQuickLauncherHotkeyNative(curKey, {
+                                          persist: true,
+                                        });
+                                      setHotkeyStatus(nextStatus);
+                                    } finally {
+                                      setHotkeyBusy(false);
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-hairline bg-canvas hover:bg-subtle text-[11px] text-ink-secondary hover:text-ink disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                >
+                                  <RefreshCw
+                                    className={`w-3 h-3 ${hotkeyBusy ? 'animate-spin' : ''}`}
+                                    aria-hidden="true"
+                                  />
+                                  <span>{tr('重新注册', 'Re-register')}</span>
+                                </button>
+                              )}
                           </div>
                         )}
                       </div>
@@ -3159,6 +3227,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             {tr('打开系统默认应用设置', 'Open Windows Default Apps')}
                           </span>
                         </button>
+                        <button
+                          type="button"
+                          disabled={iconRefreshBusy}
+                          onClick={async () => {
+                            setIconRefreshBusy(true);
+                            setIntegrationHint(null);
+                            try {
+                              const count = await refreshWindowsFileTypeIconsNative();
+                              setIntegrationHint(
+                                tr(
+                                  `已按文件类型重新注册并刷新 ${count} 种扩展名的系统图标缓存`,
+                                  `Re-registered distinct OS icons for ${count} file extensions`
+                                )
+                              );
+                            } catch (err) {
+                              setIntegrationHint(
+                                err instanceof Error
+                                  ? err.message
+                                  : tr('刷新文件类型图标失败', 'Failed to refresh file type icons')
+                              );
+                            } finally {
+                              setIconRefreshBusy(false);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-hairline bg-canvas hover:bg-subtle text-xs text-ink-secondary hover:text-ink disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <RefreshCw
+                            className={`w-3 h-3 ${iconRefreshBusy ? 'animate-spin' : ''}`}
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {tr('刷新文件类型图标', 'Refresh File Type Icons')}
+                          </span>
+                        </button>
                       </div>
 
                       {integrationHint && (
@@ -3168,6 +3270,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       )}
                     </>
                   )}
+
+                  <div className="pt-3 mt-1 border-t border-hairline/70 space-y-2.5">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-xs font-medium text-ink">
+                        {tr('按文件类型分配专属系统图标', 'Dedicated OS Icons by File Type')}
+                      </div>
+                      <div className="text-[11px] text-ink-muted leading-relaxed">
+                        {tr(
+                          '将 MarkLite 设为默认打开方式后，系统会根据文件格式自动显示对应的专属文档图标，而不再统一显示应用主图标（.ico 文件保留自身图标）。',
+                          'When MarkLite is set as the default app, each file format displays its own color-coded document icon instead of a single uniform app icon (.ico keeps its own icon).'
+                        )}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-1.5">
+                      {FILE_TYPE_ICON_SHOWCASE.map((item) => (
+                        <div
+                          key={item.id}
+                          title={item.extSummary}
+                          className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg border border-hairline/70 bg-canvas/60 min-w-0"
+                        >
+                          <FileTypeIcon
+                            fileName={item.sampleName}
+                            className="w-4 h-4 shrink-0"
+                          />
+                          <span className="text-[11px] text-ink-secondary truncate">
+                            {isEn ? item.labelEn : item.labelZh}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
                 </div>
               </div>
             )}

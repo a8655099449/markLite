@@ -34,11 +34,19 @@ const WARM_QUICK_LAUNCHER_LABEL: &str = "quick-launcher";
 const WARM_WINDOW_IDLE_TTL_SECS: u64 = 180;
 static WARM_IMAGE_HIDE_GEN: AtomicU64 = AtomicU64::new(0);
 static QUICK_LAUNCHER_HIDE_GEN: AtomicU64 = AtomicU64::new(0);
+static QUICK_LAUNCHER_LAST_SHOW_MS: AtomicU64 = AtomicU64::new(0);
 const QUICK_LAUNCHER_SHOW_EVENT: &str = "marklite-quick-launcher-show";
 const QUICK_APPEND_TODO_EVENT: &str = "marklite-quick-append-todo";
 const NATIVE_DRAG_DROP_EVENT: &str = "marklite-native-drag-drop";
 const OPEN_SETTINGS_EVENT: &str = "marklite-open-settings";
 const CLIPBOARD_CHANGED_EVENT: &str = "marklite-clipboard-changed";
+
+fn current_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 fn schedule_idle_warm_window_reclaim(
     app: tauri::AppHandle,
@@ -246,6 +254,7 @@ fn quit_app(app: tauri::AppHandle) {
     app.state::<AppLifecycleState>()
         .is_quitting
         .store(true, Ordering::Relaxed);
+    app.state::<GlobalHotkeyState>().shutdown();
     app.exit(0);
 }
 
@@ -619,6 +628,7 @@ fn ensure_or_toggle_quick_launcher_window(app: &tauri::AppHandle, force_show: bo
             return;
         }
         QUICK_LAUNCHER_HIDE_GEN.fetch_add(1, Ordering::SeqCst);
+        QUICK_LAUNCHER_LAST_SHOW_MS.store(current_epoch_ms(), Ordering::SeqCst);
         let _ = win.center();
         let _ = win.emit(QUICK_LAUNCHER_SHOW_EVENT, ());
         let _ = win.show();
@@ -630,6 +640,7 @@ fn ensure_or_toggle_quick_launcher_window(app: &tauri::AppHandle, force_show: bo
     }
 
     QUICK_LAUNCHER_HIDE_GEN.fetch_add(1, Ordering::SeqCst);
+    QUICK_LAUNCHER_LAST_SHOW_MS.store(current_epoch_ms(), Ordering::SeqCst);
     if let Ok(win) = tauri::WebviewWindowBuilder::new(
         app,
         WARM_QUICK_LAUNCHER_LABEL,
@@ -663,6 +674,11 @@ fn ensure_or_toggle_quick_launcher_window(app: &tauri::AppHandle, force_show: bo
                 }
             }
             tauri::WindowEvent::Focused(false) => {
+                let elapsed = current_epoch_ms()
+                    .saturating_sub(QUICK_LAUNCHER_LAST_SHOW_MS.load(Ordering::SeqCst));
+                if elapsed < 220 {
+                    return;
+                }
                 if let Some(w) = app_handle.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
                     let _ = w.hide();
                 }
@@ -694,9 +710,79 @@ fn hide_quick_launcher(app: tauri::AppHandle) {
     }
 }
 
+const DEFAULT_QUICK_LAUNCHER_HOTKEY: &str = "Alt+Space";
+const HOTKEY_CONFIG_FILE: &str = "quick-launcher-hotkey.json";
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedHotkeyConfig {
+    enabled: bool,
+    shortcut: String,
+}
+
+impl Default for PersistedHotkeyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            shortcut: DEFAULT_QUICK_LAUNCHER_HOTKEY.to_string(),
+        }
+    }
+}
+
+fn load_persisted_hotkey_config(data_dir: &Path) -> PersistedHotkeyConfig {
+    let path = data_dir.join(HOTKEY_CONFIG_FILE);
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return PersistedHotkeyConfig::default();
+    };
+    let Ok(mut cfg) = serde_json::from_str::<PersistedHotkeyConfig>(&raw) else {
+        return PersistedHotkeyConfig::default();
+    };
+    cfg.shortcut = cfg.shortcut.trim().to_string();
+    if cfg.enabled && cfg.shortcut.is_empty() {
+        cfg.shortcut = DEFAULT_QUICK_LAUNCHER_HOTKEY.to_string();
+    }
+    cfg
+}
+
+fn save_persisted_hotkey_config(data_dir: &Path, shortcut: &str) -> PersistedHotkeyConfig {
+    let trimmed = shortcut.trim();
+    let cfg = if trimmed.is_empty() {
+        PersistedHotkeyConfig {
+            enabled: false,
+            shortcut: String::new(),
+        }
+    } else {
+        PersistedHotkeyConfig {
+            enabled: true,
+            shortcut: trimmed.to_string(),
+        }
+    };
+    let _ = fs::create_dir_all(data_dir);
+    let path = data_dir.join(HOTKEY_CONFIG_FILE);
+    let tmp = data_dir.join(format!("{HOTKEY_CONFIG_FILE}.tmp"));
+    if let Ok(json) = serde_json::to_string_pretty(&cfg) {
+        if fs::write(&tmp, &json).is_ok() {
+            if fs::rename(&tmp, &path).is_err() {
+                let _ = fs::write(&path, &json);
+                let _ = fs::remove_file(&tmp);
+            }
+        } else {
+            let _ = fs::write(&path, &json);
+        }
+    }
+    cfg
+}
+
 #[cfg(windows)]
 mod win_global_hotkey {
-    use super::{ensure_or_toggle_quick_launcher_window, GlobalHotkeyStatus};
+    use super::{
+        ensure_or_toggle_quick_launcher_window, load_persisted_hotkey_config,
+        save_persisted_hotkey_config, GlobalHotkeyStatus, PersistedHotkeyConfig,
+    };
+    use std::collections::VecDeque;
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::PathBuf;
     use std::sync::{mpsc, Arc, Mutex};
     use std::thread;
 
@@ -706,9 +792,16 @@ mod win_global_hotkey {
     const MOD_WIN: u32 = 0x0008;
     const MOD_NOREPEAT: u32 = 0x4000;
     const WM_HOTKEY: u32 = 0x0312;
+    const WM_TIMER: u32 = 0x0113;
     const WM_APP_UPDATE_HOTKEY: u32 = 0x8001;
+    const WM_APP_SHUTDOWN: u32 = 0x8002;
     const PM_NOREMOVE: u32 = 0x0000;
+    const HWND_MESSAGE: isize = -3;
     const HOTKEY_ID: i32 = 0x4D4C;
+    const RETRY_TIMER_ID: usize = 0x4D4D;
+    const RETRY_INTERVAL_MS: u32 = 350;
+    const MAX_RETRY_ATTEMPTS: u32 = 10;
+    const ERROR_HOTKEY_ALREADY_REGISTERED: u32 = 1409;
 
     #[repr(C)]
     #[derive(Default)]
@@ -733,6 +826,24 @@ mod win_global_hotkey {
     extern "system" {
         fn RegisterHotKey(hwnd: isize, id: i32, fs_modifiers: u32, vk: u32) -> i32;
         fn UnregisterHotKey(hwnd: isize, id: i32) -> i32;
+        fn CreateWindowExW(
+            dw_ex_style: u32,
+            lp_class_name: *const u16,
+            lp_window_name: *const u16,
+            dw_style: u32,
+            x: i32,
+            y: i32,
+            n_width: i32,
+            n_height: i32,
+            hwnd_parent: isize,
+            h_menu: isize,
+            h_instance: isize,
+            lp_param: *const std::ffi::c_void,
+        ) -> isize;
+        fn DestroyWindow(hwnd: isize) -> i32;
+        fn SetTimer(hwnd: isize, n_id_event: usize, u_elapse: u32, lp_timer_func: usize) -> usize;
+        fn KillTimer(hwnd: isize, u_id_event: usize) -> i32;
+        fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
         fn PeekMessageW(
             lp_msg: *mut WinMsg,
             hwnd: isize,
@@ -741,6 +852,8 @@ mod win_global_hotkey {
             remove_msg: u32,
         ) -> i32;
         fn GetMessageW(lp_msg: *mut WinMsg, hwnd: isize, msg_min: u32, msg_max: u32) -> i32;
+        fn TranslateMessage(lp_msg: *const WinMsg) -> i32;
+        fn DispatchMessageW(lp_msg: *const WinMsg) -> isize;
         fn PostThreadMessageW(
             thread_id: u32,
             msg: u32,
@@ -752,17 +865,36 @@ mod win_global_hotkey {
     #[link(name = "kernel32")]
     extern "system" {
         fn GetCurrentThreadId() -> u32;
+        fn GetLastError() -> u32;
     }
 
-    struct HotkeyRequest {
-        shortcut: String,
-        reply: mpsc::Sender<GlobalHotkeyStatus>,
+    enum HotkeyCommand {
+        Set {
+            shortcut: String,
+            persist: bool,
+            allow_retry: bool,
+            reply: Option<mpsc::Sender<GlobalHotkeyStatus>>,
+        },
+        Shutdown(mpsc::Sender<()>),
+    }
+
+    struct RetrySpec {
+        mods: u32,
+        vk: u32,
+        canonical: String,
+        attempts: u32,
     }
 
     pub struct GlobalHotkeyState {
         thread_id: u32,
-        pending: Arc<Mutex<Option<HotkeyRequest>>>,
+        hwnd: isize,
+        pending: Arc<Mutex<VecDeque<HotkeyCommand>>>,
         status: Arc<Mutex<GlobalHotkeyStatus>>,
+        config: Arc<Mutex<PersistedHotkeyConfig>>,
+    }
+
+    fn to_wide_null(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(Some(0)).collect()
     }
 
     fn parse_hotkey_spec(raw: &str) -> Result<(u32, u32, String), String> {
@@ -877,29 +1009,59 @@ mod win_global_hotkey {
     }
 
     impl GlobalHotkeyState {
-        pub fn new(app: tauri::AppHandle) -> Self {
-            let pending: Arc<Mutex<Option<HotkeyRequest>>> = Arc::new(Mutex::new(None));
+        pub fn new(app: tauri::AppHandle, data_dir: PathBuf) -> Self {
+            let initial_cfg = load_persisted_hotkey_config(&data_dir);
+            let pending: Arc<Mutex<VecDeque<HotkeyCommand>>> =
+                Arc::new(Mutex::new(VecDeque::new()));
             let status = Arc::new(Mutex::new(GlobalHotkeyStatus {
-                shortcut: String::new(),
+                shortcut: if initial_cfg.enabled {
+                    initial_cfg.shortcut.clone()
+                } else {
+                    String::new()
+                },
                 registered: false,
                 supported: true,
                 error: None,
             }));
+            let config = Arc::new(Mutex::new(initial_cfg.clone()));
 
-            let (tid_tx, tid_rx) = mpsc::channel::<u32>();
+            let (ready_tx, ready_rx) = mpsc::channel::<(u32, isize)>();
             let pending_bg = Arc::clone(&pending);
             let status_bg = Arc::clone(&status);
+            let config_bg = Arc::clone(&config);
+            let data_dir_bg = data_dir;
 
             thread::spawn(move || {
                 let mut msg = WinMsg::default();
-                unsafe {
-                    // Force message queue creation before sending thread id back
+                let class_name = to_wide_null("STATIC");
+                let win_title = to_wide_null("MarkLiteHotkey");
+                let hwnd = unsafe {
+                    // Force message queue creation before creating message-only window
                     PeekMessageW(&mut msg, 0, 0, 0, PM_NOREMOVE);
+                    let created_hwnd = CreateWindowExW(
+                        0,
+                        class_name.as_ptr(),
+                        win_title.as_ptr(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        HWND_MESSAGE,
+                        0,
+                        0,
+                        std::ptr::null(),
+                    );
                     let tid = GetCurrentThreadId();
-                    let _ = tid_tx.send(tid);
-                }
+                    let _ = ready_tx.send((tid, created_hwnd));
+                    created_hwnd
+                };
 
                 let mut is_registered = false;
+                let mut active_spec: Option<(u32, u32)> = None;
+                let mut active_timer_id: usize = 0;
+                let mut pending_retry: Option<RetrySpec> = None;
+
                 loop {
                     let ret = unsafe { GetMessageW(&mut msg, 0, 0, 0) };
                     if ret <= 0 {
@@ -910,83 +1072,285 @@ mod win_global_hotkey {
                         let _ = app.run_on_main_thread(move || {
                             ensure_or_toggle_quick_launcher_window(&app_for_ui, false);
                         });
-                    } else if msg.message == WM_APP_UPDATE_HOTKEY {
-                        let req_opt = pending_bg.lock().ok().and_then(|mut g| g.take());
-                        if let Some(req) = req_opt {
-                            if is_registered {
+                    } else if msg.message == WM_TIMER
+                        && active_timer_id != 0
+                        && msg.wparam == active_timer_id
+                    {
+                        if let Some(mut spec) = pending_retry.take() {
+                            spec.attempts += 1;
+                            let ok = unsafe {
+                                RegisterHotKey(
+                                    hwnd,
+                                    HOTKEY_ID,
+                                    spec.mods | MOD_NOREPEAT,
+                                    spec.vk,
+                                ) != 0
+                            };
+                            if ok {
                                 unsafe {
-                                    UnregisterHotKey(0, HOTKEY_ID);
+                                    KillTimer(hwnd, active_timer_id);
                                 }
-                                is_registered = false;
-                            }
-
-                            let trimmed = req.shortcut.trim();
-                            let next_status = if trimmed.is_empty() {
-                                GlobalHotkeyStatus {
-                                    shortcut: String::new(),
-                                    registered: false,
-                                    supported: true,
-                                    error: None,
+                                active_timer_id = 0;
+                                is_registered = true;
+                                active_spec = Some((spec.mods, spec.vk));
+                                if let Ok(mut guard) = status_bg.lock() {
+                                    *guard = GlobalHotkeyStatus {
+                                        shortcut: spec.canonical,
+                                        registered: true,
+                                        supported: true,
+                                        error: None,
+                                    };
                                 }
+                            } else if spec.attempts < MAX_RETRY_ATTEMPTS {
+                                pending_retry = Some(spec);
                             } else {
-                                match parse_hotkey_spec(trimmed) {
-                                    Ok((mods, vk, canonical)) => {
-                                        let ok = unsafe {
-                                            RegisterHotKey(0, HOTKEY_ID, mods | MOD_NOREPEAT, vk)
-                                                != 0
-                                        };
-                                        if ok {
-                                            is_registered = true;
-                                            GlobalHotkeyStatus {
-                                                shortcut: canonical,
-                                                registered: true,
-                                                supported: true,
-                                                error: None,
-                                            }
-                                        } else {
-                                            GlobalHotkeyStatus {
-                                                shortcut: canonical.clone(),
-                                                registered: false,
-                                                supported: true,
-                                                error: Some(format!(
-                                                    "热键「{canonical}」已被系统或其他软件占用，请换一个组合键"
-                                                )),
-                                            }
+                                unsafe {
+                                    KillTimer(hwnd, active_timer_id);
+                                }
+                                active_timer_id = 0;
+                            }
+                        } else {
+                            unsafe {
+                                KillTimer(hwnd, active_timer_id);
+                            }
+                            active_timer_id = 0;
+                        }
+                    } else if msg.message == WM_APP_UPDATE_HOTKEY
+                        || msg.message == WM_APP_SHUTDOWN
+                    {
+                        let mut should_exit = false;
+                        loop {
+                            let cmd_opt = pending_bg
+                                .lock()
+                                .ok()
+                                .and_then(|mut g| g.pop_front());
+                            let Some(cmd) = cmd_opt else {
+                                break;
+                            };
+                            match cmd {
+                                HotkeyCommand::Shutdown(done_tx) => {
+                                    if active_timer_id != 0 {
+                                        unsafe {
+                                            KillTimer(hwnd, active_timer_id);
+                                        }
+                                        active_timer_id = 0;
+                                    }
+                                    pending_retry = None;
+                                    if is_registered {
+                                        unsafe {
+                                            UnregisterHotKey(hwnd, HOTKEY_ID);
+                                        }
+                                        is_registered = false;
+                                        active_spec = None;
+                                    }
+                                    let _ = done_tx.send(());
+                                    should_exit = true;
+                                    break;
+                                }
+                                HotkeyCommand::Set {
+                                    shortcut,
+                                    persist,
+                                    allow_retry,
+                                    reply,
+                                } => {
+                                    if persist {
+                                        let saved = save_persisted_hotkey_config(
+                                            &data_dir_bg,
+                                            &shortcut,
+                                        );
+                                        if let Ok(mut cfg_guard) = config_bg.lock() {
+                                            *cfg_guard = saved;
                                         }
                                     }
-                                    Err(err_msg) => GlobalHotkeyStatus {
-                                        shortcut: trimmed.to_string(),
-                                        registered: false,
-                                        supported: true,
-                                        error: Some(err_msg),
-                                    },
-                                }
-                            };
 
-                            if let Ok(mut guard) = status_bg.lock() {
-                                *guard = next_status.clone();
+                                    if active_timer_id != 0 {
+                                        unsafe {
+                                            KillTimer(hwnd, active_timer_id);
+                                        }
+                                        active_timer_id = 0;
+                                    }
+                                    pending_retry = None;
+
+                                    let trimmed = shortcut.trim();
+                                    let next_status = if trimmed.is_empty() {
+                                        if is_registered {
+                                            unsafe {
+                                                UnregisterHotKey(hwnd, HOTKEY_ID);
+                                            }
+                                            is_registered = false;
+                                            active_spec = None;
+                                        }
+                                        GlobalHotkeyStatus {
+                                            shortcut: String::new(),
+                                            registered: false,
+                                            supported: true,
+                                            error: None,
+                                        }
+                                    } else {
+                                        match parse_hotkey_spec(trimmed) {
+                                            Ok((mods, vk, canonical)) => {
+                                                if is_registered && active_spec == Some((mods, vk))
+                                                {
+                                                    GlobalHotkeyStatus {
+                                                        shortcut: canonical,
+                                                        registered: true,
+                                                        supported: true,
+                                                        error: None,
+                                                    }
+                                                } else {
+                                                    if is_registered {
+                                                        unsafe {
+                                                            UnregisterHotKey(hwnd, HOTKEY_ID);
+                                                        }
+                                                        is_registered = false;
+                                                        active_spec = None;
+                                                    }
+                                                    let ok = unsafe {
+                                                        RegisterHotKey(
+                                                            hwnd,
+                                                            HOTKEY_ID,
+                                                            mods | MOD_NOREPEAT,
+                                                            vk,
+                                                        ) != 0
+                                                    };
+                                                    if ok {
+                                                        is_registered = true;
+                                                        active_spec = Some((mods, vk));
+                                                        GlobalHotkeyStatus {
+                                                            shortcut: canonical,
+                                                            registered: true,
+                                                            supported: true,
+                                                            error: None,
+                                                        }
+                                                    } else {
+                                                        let err_code = unsafe { GetLastError() };
+                                                        if allow_retry
+                                                            && err_code
+                                                                == ERROR_HOTKEY_ALREADY_REGISTERED
+                                                        {
+                                                            pending_retry = Some(RetrySpec {
+                                                                mods,
+                                                                vk,
+                                                                canonical: canonical.clone(),
+                                                                attempts: 0,
+                                                            });
+                                                            let timer_req = if hwnd != 0 {
+                                                                RETRY_TIMER_ID
+                                                            } else {
+                                                                0
+                                                            };
+                                                            active_timer_id = unsafe {
+                                                                SetTimer(
+                                                                    hwnd,
+                                                                    timer_req,
+                                                                    RETRY_INTERVAL_MS,
+                                                                    0,
+                                                                )
+                                                            };
+                                                        }
+                                                        GlobalHotkeyStatus {
+                                                            shortcut: canonical.clone(),
+                                                            registered: false,
+                                                            supported: true,
+                                                            error: Some(format!(
+                                                                "热键「{canonical}」已被系统或其他软件占用，请换一个组合键"
+                                                            )),
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Err(err_msg) => {
+                                                if is_registered {
+                                                    unsafe {
+                                                        UnregisterHotKey(hwnd, HOTKEY_ID);
+                                                    }
+                                                    is_registered = false;
+                                                    active_spec = None;
+                                                }
+                                                GlobalHotkeyStatus {
+                                                    shortcut: trimmed.to_string(),
+                                                    registered: false,
+                                                    supported: true,
+                                                    error: Some(err_msg),
+                                                }
+                                            }
+                                        }
+                                    };
+
+                                    if let Ok(mut guard) = status_bg.lock() {
+                                        *guard = next_status.clone();
+                                    }
+                                    if let Some(tx) = reply {
+                                        let _ = tx.send(next_status);
+                                    }
+                                }
                             }
-                            let _ = req.reply.send(next_status);
+                        }
+                        if should_exit {
+                            break;
+                        }
+                    } else {
+                        unsafe {
+                            TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
                         }
                     }
                 }
 
+                if active_timer_id != 0 {
+                    unsafe {
+                        KillTimer(hwnd, active_timer_id);
+                    }
+                }
                 if is_registered {
                     unsafe {
-                        UnregisterHotKey(0, HOTKEY_ID);
+                        UnregisterHotKey(hwnd, HOTKEY_ID);
+                    }
+                }
+                if hwnd != 0 {
+                    unsafe {
+                        DestroyWindow(hwnd);
                     }
                 }
             });
 
-            let thread_id = tid_rx.recv().unwrap_or(0);
-            Self {
+            let (thread_id, hwnd) = ready_rx.recv().unwrap_or((0, 0));
+            let state = Self {
                 thread_id,
+                hwnd,
                 pending,
                 status,
+                config,
+            };
+
+            if initial_cfg.enabled && !initial_cfg.shortcut.trim().is_empty() && state.thread_id != 0
+            {
+                if let Ok(mut guard) = state.pending.lock() {
+                    guard.push_back(HotkeyCommand::Set {
+                        shortcut: initial_cfg.shortcut,
+                        persist: false,
+                        allow_retry: true,
+                        reply: None,
+                    });
+                }
+                state.wake_thread(WM_APP_UPDATE_HOTKEY);
+            }
+
+            state
+        }
+
+        fn wake_thread(&self, msg: u32) {
+            unsafe {
+                if self.hwnd != 0 && PostMessageW(self.hwnd, msg, 0, 0) != 0 {
+                    return;
+                }
+                if self.thread_id != 0 {
+                    PostThreadMessageW(self.thread_id, msg, 0, 0);
+                }
             }
         }
 
-        pub fn set_shortcut(&self, shortcut: String) -> GlobalHotkeyStatus {
+        pub fn set_shortcut(&self, shortcut: String, persist: bool) -> GlobalHotkeyStatus {
             if self.thread_id == 0 {
                 return GlobalHotkeyStatus {
                     shortcut,
@@ -997,14 +1361,14 @@ mod win_global_hotkey {
             }
             let (tx, rx) = mpsc::channel();
             if let Ok(mut guard) = self.pending.lock() {
-                *guard = Some(HotkeyRequest {
+                guard.push_back(HotkeyCommand::Set {
                     shortcut: shortcut.clone(),
-                    reply: tx,
+                    persist,
+                    allow_retry: true,
+                    reply: Some(tx),
                 });
             }
-            unsafe {
-                PostThreadMessageW(self.thread_id, WM_APP_UPDATE_HOTKEY, 0, 0);
-            }
+            self.wake_thread(WM_APP_UPDATE_HOTKEY);
             rx.recv_timeout(std::time::Duration::from_secs(2))
                 .unwrap_or_else(|_| self.get_status())
         }
@@ -1020,31 +1384,69 @@ mod win_global_hotkey {
                     error: None,
                 })
         }
+
+        pub fn get_config(&self) -> PersistedHotkeyConfig {
+            self.config
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default()
+        }
+
+        pub fn shutdown(&self) {
+            if self.thread_id == 0 {
+                return;
+            }
+            let (tx, rx) = mpsc::channel();
+            if let Ok(mut guard) = self.pending.lock() {
+                guard.push_back(HotkeyCommand::Shutdown(tx));
+            }
+            self.wake_thread(WM_APP_SHUTDOWN);
+            let _ = rx.recv_timeout(std::time::Duration::from_millis(500));
+        }
     }
 }
 
 #[cfg(not(windows))]
 mod win_global_hotkey {
-    use super::GlobalHotkeyStatus;
+    use super::{
+        load_persisted_hotkey_config, save_persisted_hotkey_config, GlobalHotkeyStatus,
+        PersistedHotkeyConfig,
+    };
+    use std::path::PathBuf;
     use std::sync::Mutex;
 
     pub struct GlobalHotkeyState {
+        data_dir: PathBuf,
         status: Mutex<GlobalHotkeyStatus>,
+        config: Mutex<PersistedHotkeyConfig>,
     }
 
     impl GlobalHotkeyState {
-        pub fn new(_app: tauri::AppHandle) -> Self {
+        pub fn new(_app: tauri::AppHandle, data_dir: PathBuf) -> Self {
+            let initial_cfg = load_persisted_hotkey_config(&data_dir);
             Self {
+                data_dir,
                 status: Mutex::new(GlobalHotkeyStatus {
-                    shortcut: String::new(),
+                    shortcut: if initial_cfg.enabled {
+                        initial_cfg.shortcut.clone()
+                    } else {
+                        String::new()
+                    },
                     registered: false,
                     supported: false,
                     error: None,
                 }),
+                config: Mutex::new(initial_cfg),
             }
         }
 
-        pub fn set_shortcut(&self, shortcut: String) -> GlobalHotkeyStatus {
+        pub fn set_shortcut(&self, shortcut: String, persist: bool) -> GlobalHotkeyStatus {
+            if persist {
+                let saved = save_persisted_hotkey_config(&self.data_dir, &shortcut);
+                if let Ok(mut g) = self.config.lock() {
+                    *g = saved;
+                }
+            }
             let next = GlobalHotkeyStatus {
                 shortcut,
                 registered: false,
@@ -1068,6 +1470,15 @@ mod win_global_hotkey {
                     error: None,
                 })
         }
+
+        pub fn get_config(&self) -> PersistedHotkeyConfig {
+            self.config
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default()
+        }
+
+        pub fn shutdown(&self) {}
     }
 }
 
@@ -1076,9 +1487,10 @@ use win_global_hotkey::GlobalHotkeyState;
 #[tauri::command]
 fn set_quick_launcher_hotkey(
     shortcut: String,
+    persist: Option<bool>,
     state: tauri::State<'_, GlobalHotkeyState>,
 ) -> GlobalHotkeyStatus {
-    state.set_shortcut(shortcut)
+    state.set_shortcut(shortcut, persist.unwrap_or(true))
 }
 
 #[tauri::command]
@@ -1086,6 +1498,13 @@ fn get_quick_launcher_hotkey_status(
     state: tauri::State<'_, GlobalHotkeyState>,
 ) -> GlobalHotkeyStatus {
     state.get_status()
+}
+
+#[tauri::command]
+fn get_quick_launcher_hotkey_config(
+    state: tauri::State<'_, GlobalHotkeyState>,
+) -> PersistedHotkeyConfig {
+    state.get_config()
 }
 
 #[tauri::command]
@@ -6673,6 +7092,7 @@ Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
         let exit_app = app.clone();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(80));
+            exit_app.state::<GlobalHotkeyState>().shutdown();
             exit_app.exit(0);
         });
         Ok(())
@@ -7219,89 +7639,344 @@ const IMAGE_ASSOC_EXTS: [&str; 9] = [
 ];
 
 #[cfg(windows)]
-const DOC_ASSOC_EXTS: [&str; 13] = [
-    ".md", ".markdown", ".txt", ".docx", ".xlsx", ".csv", ".epub", ".pdf",
-    ".json", ".yaml", ".yml", ".toml", ".log",
+const DOC_ASSOC_EXTS: [&str; 21] = [
+    ".md", ".markdown", ".txt", ".docx", ".xlsx", ".csv", ".tsv", ".epub", ".pdf",
+    ".json", ".yaml", ".yml", ".toml", ".ini", ".log", ".todo", ".diary", ".dxf",
+    ".har", ".apk", ".ipa",
 ];
 
 #[cfg(windows)]
-fn register_windows_default_app_capabilities(exe: &str) {
-    let icon_val = format!("\"{exe}\",0");
+struct WindowsFileTypeSpec {
+    prog_id: &'static str,
+    friendly_name: &'static str,
+    legacy_prog_ids: &'static [&'static str],
+    icon_file: &'static str,
+    icon_bytes: &'static [u8],
+    extensions: &'static [&'static str],
+}
+
+#[cfg(windows)]
+const WINDOWS_FILE_TYPE_SPECS: &[WindowsFileTypeSpec] = &[
+    WindowsFileTypeSpec {
+        prog_id: "MarkLite.Markdown",
+        friendly_name: "MarkLite Markdown 文档",
+        legacy_prog_ids: &["Markdown Document", "MarkLite.Document"],
+        icon_file: "filetype-markdown.ico",
+        icon_bytes: include_bytes!("../icons/filetypes/filetype-markdown.ico"),
+        extensions: &[".md", ".markdown"],
+    },
+    WindowsFileTypeSpec {
+        prog_id: "MarkLite.Word",
+        friendly_name: "MarkLite Word 文档",
+        legacy_prog_ids: &["Word Document"],
+        icon_file: "filetype-docx.ico",
+        icon_bytes: include_bytes!("../icons/filetypes/filetype-docx.ico"),
+        extensions: &[".docx"],
+    },
+    WindowsFileTypeSpec {
+        prog_id: "MarkLite.Spreadsheet",
+        friendly_name: "MarkLite 表格文件",
+        legacy_prog_ids: &["Spreadsheet Document"],
+        icon_file: "filetype-sheet.ico",
+        icon_bytes: include_bytes!("../icons/filetypes/filetype-sheet.ico"),
+        extensions: &[".xlsx", ".csv", ".tsv"],
+    },
+    WindowsFileTypeSpec {
+        prog_id: "MarkLite.PDF",
+        friendly_name: "MarkLite PDF 文档",
+        legacy_prog_ids: &["PDF Document"],
+        icon_file: "filetype-pdf.ico",
+        icon_bytes: include_bytes!("../icons/filetypes/filetype-pdf.ico"),
+        extensions: &[".pdf"],
+    },
+    WindowsFileTypeSpec {
+        prog_id: "MarkLite.EPUB",
+        friendly_name: "MarkLite EPUB 电子书",
+        legacy_prog_ids: &["EPUB E-Book"],
+        icon_file: "filetype-epub.ico",
+        icon_bytes: include_bytes!("../icons/filetypes/filetype-epub.ico"),
+        extensions: &[".epub"],
+    },
+    WindowsFileTypeSpec {
+        prog_id: "MarkLite.Text",
+        friendly_name: "MarkLite 纯文本文档",
+        legacy_prog_ids: &["Plain Text Document", "Text & Config Document"],
+        icon_file: "filetype-text.ico",
+        icon_bytes: include_bytes!("../icons/filetypes/filetype-text.ico"),
+        extensions: &[".txt", ".log"],
+    },
+    WindowsFileTypeSpec {
+        prog_id: "MarkLite.Config",
+        friendly_name: "MarkLite 配置文件",
+        legacy_prog_ids: &["Structured Config File"],
+        icon_file: "filetype-config.ico",
+        icon_bytes: include_bytes!("../icons/filetypes/filetype-config.ico"),
+        extensions: &[".json", ".yaml", ".yml", ".toml", ".ini"],
+    },
+    WindowsFileTypeSpec {
+        prog_id: "MarkLite.Image",
+        friendly_name: "MarkLite 图片",
+        legacy_prog_ids: &["Image File"],
+        icon_file: "filetype-image.ico",
+        icon_bytes: include_bytes!("../icons/filetypes/filetype-image.ico"),
+        extensions: &[".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".avif"],
+    },
+    WindowsFileTypeSpec {
+        prog_id: "MarkLite.Todo",
+        friendly_name: "MarkLite 待办清单",
+        legacy_prog_ids: &["Todo Checklist"],
+        icon_file: "filetype-todo.ico",
+        icon_bytes: include_bytes!("../icons/filetypes/filetype-todo.ico"),
+        extensions: &[".todo"],
+    },
+    WindowsFileTypeSpec {
+        prog_id: "MarkLite.Diary",
+        friendly_name: "MarkLite 日记本",
+        legacy_prog_ids: &["Diary Journal"],
+        icon_file: "filetype-diary.ico",
+        icon_bytes: include_bytes!("../icons/filetypes/filetype-diary.ico"),
+        extensions: &[".diary"],
+    },
+    WindowsFileTypeSpec {
+        prog_id: "MarkLite.DXF",
+        friendly_name: "MarkLite DXF 图纸",
+        legacy_prog_ids: &["DXF CAD Drawing"],
+        icon_file: "filetype-dxf.ico",
+        icon_bytes: include_bytes!("../icons/filetypes/filetype-dxf.ico"),
+        extensions: &[".dxf"],
+    },
+    WindowsFileTypeSpec {
+        prog_id: "MarkLite.HAR",
+        friendly_name: "MarkLite HAR 网络归档",
+        legacy_prog_ids: &["HTTP Archive File"],
+        icon_file: "filetype-har.ico",
+        icon_bytes: include_bytes!("../icons/filetypes/filetype-har.ico"),
+        extensions: &[".har"],
+    },
+    WindowsFileTypeSpec {
+        prog_id: "MarkLite.APK",
+        friendly_name: "MarkLite Android 安装包",
+        legacy_prog_ids: &["Android Package"],
+        icon_file: "filetype-apk.ico",
+        icon_bytes: include_bytes!("../icons/filetypes/filetype-apk.ico"),
+        extensions: &[".apk"],
+    },
+    WindowsFileTypeSpec {
+        prog_id: "MarkLite.IPA",
+        friendly_name: "MarkLite iOS 应用包",
+        legacy_prog_ids: &["iOS App Package"],
+        icon_file: "filetype-ipa.ico",
+        icon_bytes: include_bytes!("../icons/filetypes/filetype-ipa.ico"),
+        extensions: &[".ipa"],
+    },
+];
+
+#[cfg(windows)]
+const FILE_ICONS_STAMP_FILE: &str = "file-icons-v1.stamp";
+
+#[cfg(windows)]
+fn escape_reg_str(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 8);
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str(r"\\"),
+            '"' => out.push_str(r#"\""#),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+fn resolve_windows_filetype_icons_dir(exe: &str, data_dir: &Path) -> Option<PathBuf> {
+    if let Some(installed_dir) = Path::new(exe)
+        .parent()
+        .map(|d| d.join("icons").join("filetypes"))
+    {
+        if WINDOWS_FILE_TYPE_SPECS
+            .iter()
+            .all(|spec| installed_dir.join(spec.icon_file).is_file())
+        {
+            return Some(installed_dir);
+        }
+    }
+
+    let extracted_dir = data_dir.join("file-icons");
+    if fs::create_dir_all(&extracted_dir).is_err() {
+        return None;
+    }
+    for spec in WINDOWS_FILE_TYPE_SPECS {
+        let dest = extracted_dir.join(spec.icon_file);
+        let needs_write = match fs::metadata(&dest) {
+            Ok(meta) => meta.len() != spec.icon_bytes.len() as u64,
+            Err(_) => true,
+        };
+        if needs_write {
+            let _ = fs::write(&dest, spec.icon_bytes);
+        }
+    }
+    Some(extracted_dir)
+}
+
+#[cfg(windows)]
+fn register_windows_default_app_capabilities(exe: &str, data_dir: &Path) -> usize {
+    let icons_dir = resolve_windows_filetype_icons_dir(exe, data_dir);
+    let exe_name = Path::new(exe)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("marklite.exe");
     let cmd_val = format!("\"{exe}\" \"%1\"");
-    let prog_key = r"HKCU\Software\Classes\MarkLite.Document";
-    let _ = run_reg_hidden(&["ADD", prog_key, "/ve", "/d", "MarkLite 文档", "/f"]);
-    let _ = run_reg_hidden(&["ADD", &format!(r"{prog_key}\DefaultIcon"), "/ve", "/d", &icon_val, "/f"]);
-    let _ = run_reg_hidden(&["ADD", &format!(r"{prog_key}\shell\open\command"), "/ve", "/d", &cmd_val, "/f"]);
+    let cmd_esc = escape_reg_str(&cmd_val);
+    let fallback_icon_esc = escape_reg_str(&format!("\"{exe}\",0"));
 
-    let img_prog_key = r"HKCU\Software\Classes\MarkLite.Image";
-    let _ = run_reg_hidden(&["ADD", img_prog_key, "/ve", "/d", "MarkLite 图片预览", "/f"]);
-    let _ = run_reg_hidden(&["ADD", &format!(r"{img_prog_key}\DefaultIcon"), "/ve", "/d", &icon_val, "/f"]);
-    let _ = run_reg_hidden(&["ADD", &format!(r"{img_prog_key}\shell\open\command"), "/ve", "/d", &cmd_val, "/f"]);
+    let mut reg = String::with_capacity(16 * 1024);
+    reg.push_str("Windows Registry Editor Version 5.00\r\n\r\n");
 
-    let cap_key = r"HKCU\Software\MarkLite\Capabilities";
-    let _ = run_reg_hidden(&["ADD", cap_key, "/v", "ApplicationName", "/d", "MarkLite", "/f"]);
-    let _ = run_reg_hidden(&[
-        "ADD",
-        cap_key,
-        "/v",
-        "ApplicationDescription",
-        "/d",
-        "极简轻量全能文档编辑器（支持 Markdown / Word / 表格 / EPUB / PDF / 配置与图片）",
-        "/f",
-    ]);
-    for ext in DOC_ASSOC_EXTS {
-        let _ = run_reg_hidden(&[
-            "ADD",
-            &format!(r"{cap_key}\FileAssociations"),
-            "/v",
-            ext,
-            "/d",
-            "MarkLite.Document",
-            "/f",
-        ]);
-        let _ = run_reg_hidden(&[
-            "ADD",
-            &format!(r"HKCU\Software\Classes\{ext}\OpenWithProgids"),
-            "/v",
-            "MarkLite.Document",
-            "/t",
-            "REG_NONE",
-            "/d",
-            "",
-            "/f",
-        ]);
+    let mut registered_ext_count: usize = 0;
+
+    for spec in WINDOWS_FILE_TYPE_SPECS {
+        let icon_esc = icons_dir
+            .as_ref()
+            .map(|dir| escape_reg_str(&format!("\"{}\",0", dir.join(spec.icon_file).to_string_lossy())))
+            .unwrap_or_else(|| fallback_icon_esc.clone());
+
+        reg.push_str(&format!(
+            "[HKEY_CURRENT_USER\\Software\\Classes\\{}]\r\n@=\"{}\"\r\n\r\n",
+            spec.prog_id,
+            escape_reg_str(spec.friendly_name)
+        ));
+        reg.push_str(&format!(
+            "[HKEY_CURRENT_USER\\Software\\Classes\\{}\\DefaultIcon]\r\n@=\"{}\"\r\n\r\n",
+            spec.prog_id, icon_esc
+        ));
+        reg.push_str(&format!(
+            "[HKEY_CURRENT_USER\\Software\\Classes\\{}\\shell\\open\\command]\r\n@=\"{}\"\r\n\r\n",
+            spec.prog_id, cmd_esc
+        ));
+
+        for legacy in spec.legacy_prog_ids {
+            let legacy_key = format!(r"HKCU\Software\Classes\{legacy}");
+            if run_reg_hidden(&["QUERY", &legacy_key]).unwrap_or(false) {
+                reg.push_str(&format!(
+                    "[HKEY_CURRENT_USER\\Software\\Classes\\{legacy}\\DefaultIcon]\r\n@=\"{icon_esc}\"\r\n\r\n"
+                ));
+            }
+        }
     }
-    for ext in IMAGE_ASSOC_EXTS {
-        let _ = run_reg_hidden(&[
-            "ADD",
-            &format!(r"{cap_key}\FileAssociations"),
-            "/v",
-            ext,
-            "/d",
-            "MarkLite.Image",
-            "/f",
-        ]);
-        let _ = run_reg_hidden(&[
-            "ADD",
-            &format!(r"HKCU\Software\Classes\{ext}\OpenWithProgids"),
-            "/v",
-            "MarkLite.Image",
-            "/t",
-            "REG_NONE",
-            "/d",
-            "",
-            "/f",
-        ]);
+
+    // Dedicated ProgID for .ico files so Windows preserves each icon file's own embedded graphic
+    reg.push_str("[HKEY_CURRENT_USER\\Software\\Classes\\MarkLite.Icon]\r\n@=\"MarkLite 图标文件\"\r\n\r\n");
+    reg.push_str("[HKEY_CURRENT_USER\\Software\\Classes\\MarkLite.Icon\\DefaultIcon]\r\n@=\"%1\"\r\n\r\n");
+    reg.push_str(&format!(
+        "[HKEY_CURRENT_USER\\Software\\Classes\\MarkLite.Icon\\shell\\open\\command]\r\n@=\"{cmd_esc}\"\r\n\r\n"
+    ));
+
+    // Capabilities & RegisteredApplications
+    reg.push_str("[HKEY_CURRENT_USER\\Software\\MarkLite\\Capabilities]\r\n");
+    reg.push_str("\"ApplicationName\"=\"MarkLite\"\r\n");
+    reg.push_str("\"ApplicationDescription\"=\"极简轻量全能文档编辑器（支持 Markdown / Word / 表格 / EPUB / PDF / 配置与图片）\"\r\n\r\n");
+
+    reg.push_str("[HKEY_CURRENT_USER\\Software\\MarkLite\\Capabilities\\FileAssociations]\r\n");
+    for spec in WINDOWS_FILE_TYPE_SPECS {
+        for ext in spec.extensions {
+            reg.push_str(&format!("\"{ext}\"=\"{}\"\r\n", spec.prog_id));
+            registered_ext_count += 1;
+        }
     }
-    let _ = run_reg_hidden(&[
-        "ADD",
-        r"HKCU\Software\RegisteredApplications",
-        "/v",
-        "MarkLite",
-        "/d",
-        r"Software\MarkLite\Capabilities",
-        "/f",
-    ]);
+    reg.push_str("\".ico\"=\"MarkLite.Icon\"\r\n\r\n");
+    registered_ext_count += 1;
+
+    reg.push_str("[HKEY_CURRENT_USER\\Software\\RegisteredApplications]\r\n");
+    reg.push_str("\"MarkLite\"=\"Software\\\\MarkLite\\\\Capabilities\"\r\n\r\n");
+
+    // OpenWithProgids per extension (clean stale MarkLite.Document on non-Markdown extensions)
+    for spec in WINDOWS_FILE_TYPE_SPECS {
+        let is_markdown = spec.prog_id == "MarkLite.Markdown";
+        for ext in spec.extensions {
+            reg.push_str(&format!(
+                "[HKEY_CURRENT_USER\\Software\\Classes\\{ext}\\OpenWithProgids]\r\n\"{}\"=hex(0):\r\n",
+                spec.prog_id
+            ));
+            if !is_markdown {
+                reg.push_str("\"MarkLite.Document\"=-\r\n");
+            }
+            reg.push_str("\r\n");
+        }
+    }
+    reg.push_str(
+        "[HKEY_CURRENT_USER\\Software\\Classes\\.ico\\OpenWithProgids]\r\n\"MarkLite.Icon\"=hex(0):\r\n\"MarkLite.Image\"=-\r\n\"MarkLite.Document\"=-\r\n\r\n",
+    );
+
+    // Applications\<exe_name>\SupportedTypes
+    let app_key_esc = escape_reg_str(exe_name);
+    reg.push_str(&format!(
+        "[HKEY_CURRENT_USER\\Software\\Classes\\Applications\\{app_key_esc}]\r\n\"FriendlyAppName\"=\"MarkLite\"\r\n\r\n"
+    ));
+    reg.push_str(&format!(
+        "[HKEY_CURRENT_USER\\Software\\Classes\\Applications\\{app_key_esc}\\shell\\open\\command]\r\n@=\"{cmd_esc}\"\r\n\r\n"
+    ));
+    reg.push_str(&format!(
+        "[HKEY_CURRENT_USER\\Software\\Classes\\Applications\\{app_key_esc}\\SupportedTypes]\r\n"
+    ));
+    for spec in WINDOWS_FILE_TYPE_SPECS {
+        for ext in spec.extensions {
+            reg.push_str(&format!("\"{ext}\"=\"\"\r\n"));
+        }
+    }
+    reg.push_str("\".ico\"=\"\"\r\n\r\n");
+
+    let _ = fs::create_dir_all(data_dir);
+    let reg_path = data_dir.join("marklite-file-types.reg");
+    let mut utf16_bytes: Vec<u8> = Vec::with_capacity(2 + reg.len() * 2);
+    utf16_bytes.extend_from_slice(&[0xFF, 0xFE]);
+    for unit in reg.encode_utf16() {
+        utf16_bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    if fs::write(&reg_path, &utf16_bytes).is_ok() {
+        let reg_path_str = reg_path.to_string_lossy().into_owned();
+        let _ = run_reg_hidden(&["IMPORT", &reg_path_str]);
+        let _ = fs::remove_file(&reg_path);
+    }
+
+    let _ = fs::write(data_dir.join(FILE_ICONS_STAMP_FILE), exe);
+    notify_windows_shell_assoc_changed();
+    registered_ext_count
+}
+
+#[cfg(windows)]
+fn sync_windows_file_type_icons_if_needed(data_dir: &Path) {
+    let Ok(exe_path) = std::env::current_exe() else {
+        return;
+    };
+    let exe = exe_path.to_string_lossy().into_owned();
+    let stamp_path = data_dir.join(FILE_ICONS_STAMP_FILE);
+    if let Ok(existing) = fs::read_to_string(&stamp_path) {
+        if existing.trim() == exe.trim() {
+            return;
+        }
+    }
+    let _ = register_windows_default_app_capabilities(&exe, data_dir);
+}
+
+#[tauri::command]
+fn refresh_windows_file_type_icons(app: tauri::AppHandle) -> Result<usize, String> {
+    #[cfg(windows)]
+    {
+        let exe = std::env::current_exe()
+            .map(|p| p.to_string_lossy().into_owned())
+            .map_err(|e| format!("无法获取程序路径: {e}"))?;
+        let data_dir = app
+            .path()
+            .app_local_data_dir()
+            .unwrap_or_else(|_| std::env::temp_dir().join("MarkLite"));
+        let count = register_windows_default_app_capabilities(&exe, &data_dir);
+        Ok(count)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Err("仅 Windows 客户端支持手动刷新文件类型图标。".to_string())
+    }
 }
 
 #[tauri::command]
@@ -7320,10 +7995,10 @@ fn is_image_context_menu_registered() -> bool {
 }
 
 #[tauri::command]
-fn set_image_context_menu(enabled: bool) -> Result<bool, String> {
+fn set_image_context_menu(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
     #[cfg(not(windows))]
     {
-        let _ = enabled;
+        let _ = (app, enabled);
         return Err("仅 Windows 客户端支持配置图片右键菜单。".to_string());
     }
 
@@ -7332,10 +8007,10 @@ fn set_image_context_menu(enabled: bool) -> Result<bool, String> {
         let exe = std::env::current_exe()
             .map(|p| p.to_string_lossy().into_owned())
             .map_err(|e| format!("无法获取程序路径: {e}"))?;
-        let exe_name = Path::new(&exe)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("marklite.exe");
+        let data_dir = app
+            .path()
+            .app_local_data_dir()
+            .unwrap_or_else(|_| std::env::temp_dir().join("MarkLite"));
 
         if enabled {
             let icon_val = format!("\"{exe}\",0");
@@ -7351,13 +8026,7 @@ fn set_image_context_menu(enabled: bool) -> Result<bool, String> {
                     return Err("写入图片右键菜单命令失败。".to_string());
                 }
             }
-            let app_key = format!(r"HKCU\Software\Classes\Applications\{exe_name}");
-            let _ = run_reg_hidden(&["ADD", &app_key, "/v", "FriendlyAppName", "/d", "MarkLite", "/f"]);
-            for ext in IMAGE_ASSOC_EXTS {
-                let _ = run_reg_hidden(&["ADD", &format!(r"{app_key}\SupportedTypes"), "/v", ext, "/d", "", "/f"]);
-            }
-            let _ = run_reg_hidden(&["ADD", &format!(r"{app_key}\shell\open\command"), "/ve", "/d", &cmd_val, "/f"]);
-            register_windows_default_app_capabilities(&exe);
+            let _ = register_windows_default_app_capabilities(&exe, &data_dir);
             Ok(true)
         } else {
             for ext in IMAGE_ASSOC_EXTS {
@@ -7370,10 +8039,10 @@ fn set_image_context_menu(enabled: bool) -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn set_markdown_context_menu(enabled: bool) -> Result<bool, String> {
+fn set_markdown_context_menu(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
     #[cfg(not(windows))]
     {
-        let _ = enabled;
+        let _ = (app, enabled);
         return Err("仅 Windows 客户端支持配置资源管理器右键菜单。".to_string());
     }
 
@@ -7382,10 +8051,10 @@ fn set_markdown_context_menu(enabled: bool) -> Result<bool, String> {
         let exe = std::env::current_exe()
             .map(|p| p.to_string_lossy().into_owned())
             .map_err(|e| format!("无法获取程序路径: {e}"))?;
-        let exe_name = Path::new(&exe)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("marklite.exe");
+        let data_dir = app
+            .path()
+            .app_local_data_dir()
+            .unwrap_or_else(|_| std::env::temp_dir().join("MarkLite"));
 
         let exts = DOC_ASSOC_EXTS;
         if enabled {
@@ -7403,14 +8072,7 @@ fn set_markdown_context_menu(enabled: bool) -> Result<bool, String> {
                 }
             }
 
-            let app_key = format!(r"HKCU\Software\Classes\Applications\{exe_name}");
-            let _ = run_reg_hidden(&["ADD", &app_key, "/v", "FriendlyAppName", "/d", "MarkLite", "/f"]);
-            for ext in exts {
-                let _ = run_reg_hidden(&["ADD", &format!(r"{app_key}\SupportedTypes"), "/v", ext, "/d", "", "/f"]);
-            }
-            let _ = run_reg_hidden(&["ADD", &format!(r"{app_key}\shell\open\command"), "/ve", "/d", &cmd_val, "/f"]);
-
-            register_windows_default_app_capabilities(&exe);
+            let _ = register_windows_default_app_capabilities(&exe, &data_dir);
             Ok(true)
         } else {
             for ext in exts {
@@ -7423,11 +8085,15 @@ fn set_markdown_context_menu(enabled: bool) -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn open_windows_default_apps() -> Result<(), String> {
+fn open_windows_default_apps(app: tauri::AppHandle) -> Result<(), String> {
     #[cfg(windows)]
     {
+        let data_dir = app
+            .path()
+            .app_local_data_dir()
+            .unwrap_or_else(|_| std::env::temp_dir().join("MarkLite"));
         if let Ok(exe_path) = std::env::current_exe() {
-            register_windows_default_app_capabilities(&exe_path.to_string_lossy());
+            let _ = register_windows_default_app_capabilities(&exe_path.to_string_lossy(), &data_dir);
         }
 
         Command::new("explorer.exe")
@@ -7438,6 +8104,7 @@ fn open_windows_default_apps() -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
+        let _ = app;
         Err("仅 Windows 支持跳转系统默认应用设置。".to_string())
     }
 }
@@ -8770,7 +9437,7 @@ fn main() {
                 .app_local_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("MarkLite"));
             app.manage(DesktopUpdaterState::new(data_dir.clone()));
-            let sys_clipboard = SystemClipboardState::new(data_dir);
+            let sys_clipboard = SystemClipboardState::new(data_dir.clone());
             sys_clipboard.start_background_watcher(app.handle().clone());
             app.manage(sys_clipboard);
             app.manage(AppLifecycleState::default());
@@ -8778,8 +9445,16 @@ fn main() {
             app.manage(Arc::new(DiskFileIndexState::new()));
             app.manage(Arc::new(AppIconCache::default()));
             app.manage(PendingOpenSettings(AtomicBool::new(false)));
-            let hotkey_state = GlobalHotkeyState::new(app.handle().clone());
+            let hotkey_state = GlobalHotkeyState::new(app.handle().clone(), data_dir.clone());
             app.manage(hotkey_state);
+
+            #[cfg(windows)]
+            {
+                let icon_sync_dir = data_dir.clone();
+                std::thread::spawn(move || {
+                    sync_windows_file_type_icons_if_needed(&icon_sync_dir);
+                });
+            }
 
             #[cfg(desktop)]
             {
@@ -8821,6 +9496,7 @@ fn main() {
                                         .state::<AppLifecycleState>()
                                         .is_quitting
                                         .store(true, Ordering::Relaxed);
+                                    app_handle.state::<GlobalHotkeyState>().shutdown();
                                     app_handle.exit(0);
                                 }
                                 _ => {}
@@ -8921,6 +9597,7 @@ fn main() {
             is_image_context_menu_registered,
             set_image_context_menu,
             open_windows_default_apps,
+            refresh_windows_file_type_icons,
             get_windows_preview_handler_status,
             set_windows_preview_handler_group,
             restore_windows_default_previews,
@@ -8944,6 +9621,7 @@ fn main() {
             hide_quick_launcher,
             set_quick_launcher_hotkey,
             get_quick_launcher_hotkey_status,
+            get_quick_launcher_hotkey_config,
             quick_launcher_open_file,
             quick_launcher_append_todo,
             list_installed_apps,
@@ -8965,6 +9643,9 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building MarkLite Lite Engine")
         .run(|app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                app_handle.state::<GlobalHotkeyState>().shutdown();
+            }
             #[cfg(target_os = "macos")]
             match event {
                 tauri::RunEvent::Reopen { .. } => {
@@ -9005,7 +9686,5 @@ fn main() {
                 }
                 _ => {}
             }
-            #[cfg(not(target_os = "macos"))]
-            let _ = (app_handle, event);
         });
 }

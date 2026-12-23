@@ -69,6 +69,15 @@
       },
       {
         "ext": [
+          "pdf"
+        ],
+        "name": "PDF Document",
+        "description": "PDF 文档 (只读)",
+        "mimeType": "application/pdf",
+        "role": "Viewer"
+      },
+      {
+        "ext": [
           "epub"
         ],
         "name": "EPUB E-Book",
@@ -79,26 +88,25 @@
       {
         "ext": [
           "txt",
-          "json",
-          "yaml",
-          "yml",
-          "toml",
-          "ini",
           "log"
         ],
-        "name": "Text & Config Document",
-        "description": "纯文本与结构化配置文件",
+        "name": "Plain Text Document",
+        "description": "纯文本与日志文件 (.txt / .log)",
         "mimeType": "text/plain",
         "role": "Editor"
       },
       {
         "ext": [
-          "pdf"
+          "json",
+          "yaml",
+          "yml",
+          "toml",
+          "ini"
         ],
-        "name": "PDF Document",
-        "description": "PDF 文档 (只读)",
-        "mimeType": "application/pdf",
-        "role": "Viewer"
+        "name": "Structured Config File",
+        "description": "结构化配置文件 (.json / .yaml / .toml / .ini)",
+        "mimeType": "application/json",
+        "role": "Editor"
       },
       {
         "ext": [
@@ -115,6 +123,60 @@
         "name": "Image File",
         "description": "图片文件预览",
         "mimeType": "image/*",
+        "role": "Viewer"
+      },
+      {
+        "ext": [
+          "todo"
+        ],
+        "name": "Todo Checklist",
+        "description": "待办清单文档 (.todo)",
+        "mimeType": "text/plain",
+        "role": "Editor"
+      },
+      {
+        "ext": [
+          "diary"
+        ],
+        "name": "Diary Journal",
+        "description": "日记文档 (.diary)",
+        "mimeType": "text/plain",
+        "role": "Editor"
+      },
+      {
+        "ext": [
+          "dxf"
+        ],
+        "name": "DXF CAD Drawing",
+        "description": "CAD 图纸预览 (.dxf)",
+        "mimeType": "image/vnd.dxf",
+        "role": "Viewer"
+      },
+      {
+        "ext": [
+          "har"
+        ],
+        "name": "HTTP Archive File",
+        "description": "网络抓包分析日志 (.har)",
+        "mimeType": "application/json",
+        "role": "Viewer"
+      },
+      {
+        "ext": [
+          "apk"
+        ],
+        "name": "Android Package",
+        "description": "Android 应用安装包 (.apk)",
+        "mimeType": "application/vnd.android.package-archive",
+        "role": "Viewer"
+      },
+      {
+        "ext": [
+          "ipa"
+        ],
+        "name": "iOS App Package",
+        "description": "iOS 应用安装包 (.ipa)",
+        "mimeType": "application/octet-stream",
         "role": "Viewer"
       }
     ],

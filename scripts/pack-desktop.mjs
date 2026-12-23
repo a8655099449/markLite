@@ -25,6 +25,7 @@ import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { zipSync } from 'fflate';
 import { ensureDesktopIcons } from './ensure-icons.mjs';
+import { FILE_TYPE_ICON_SPECS, FILETYPE_ICONS_DIR } from './file-type-icons.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -326,6 +327,58 @@ function getLiteBundlesForCurrentOs() {
   }
   // On Linux, deb & rpm use OS WebKitGTK (< 1.8 MB pure-Rust bundle); Compat Engine provides standalone AppImage
   return 'deb,rpm';
+}
+
+function injectMacFileTypeIcons(appBundle) {
+  if (process.platform !== 'darwin' || !fs.existsSync(appBundle)) return;
+  const resourcesDir = path.join(appBundle, 'Contents', 'Resources');
+  const plistPath = path.join(appBundle, 'Contents', 'Info.plist');
+  if (!fs.existsSync(resourcesDir) || !fs.existsSync(plistPath)) return;
+
+  const extToIcon = {};
+  let copied = 0;
+  for (const spec of FILE_TYPE_ICON_SPECS) {
+    const iconFile = `filetype-${spec.id}.icns`;
+    const src = path.join(FILETYPE_ICONS_DIR, iconFile);
+    if (!fs.existsSync(src)) continue;
+    fs.copyFileSync(src, path.join(resourcesDir, iconFile));
+    copied++;
+    for (const ext of spec.extensions) {
+      extToIcon[ext.toLowerCase()] = iconFile;
+    }
+  }
+
+  const pyScript = `
+import json, plistlib, sys
+plist_path = sys.argv[1]
+mapping = json.loads(sys.argv[2])
+with open(plist_path, 'rb') as f:
+    data = plistlib.load(f)
+doc_types = data.get('CFBundleDocumentTypes')
+if isinstance(doc_types, list):
+    for entry in doc_types:
+        exts = entry.get('CFBundleTypeExtensions') or []
+        icon_file = None
+        for ext in exts:
+            key = str(ext).lstrip('.').lower()
+            if key in mapping:
+                icon_file = mapping[key]
+                break
+        if icon_file:
+            entry['CFBundleTypeIconFile'] = icon_file
+with open(plist_path, 'wb') as f:
+    plistlib.dump(data, f, fmt=plistlib.FMT_XML)
+`;
+  const res = spawnSync('python3', ['-c', pyScript, plistPath, JSON.stringify(extToIcon)], {
+    cwd: ROOT_DIR,
+    stdio: 'pipe',
+    encoding: 'utf8',
+  });
+  if (res.status !== 0) {
+    logStep('WARN', `写入 macOS Info.plist 文档类型图标失败: ${res.stderr || res.stdout}`);
+  } else {
+    logStep('LITE', `已为 macOS .app 注入 ${copied} 类差异化文档图标 (CFBundleTypeIconFile)`);
+  }
 }
 
 function adHocSignMacApp(appBundle) {
@@ -640,6 +693,7 @@ function buildLiteEngine(version, targetTriple = '') {
     }
     runCommandOrThrow('npx', appBuildArgs);
     const macAppBundle = path.join(releaseRoot, 'bundle', 'macos', 'MarkLite.app');
+    injectMacFileTypeIcons(macAppBundle);
     adHocSignMacApp(macAppBundle);
     buildStyledMacDmg(version, macAppBundle, targetTriple);
     return collectLiteArtifacts(version, targetTriple);
@@ -655,10 +709,17 @@ function buildLiteEngine(version, targetTriple = '') {
     }
     tauriArgs.push('--bundles', bundles);
     runCommandOrThrow('npx', tauriArgs);
+    if (process.platform === 'darwin') {
+      const macAppBundle = path.join(releaseRoot, 'bundle', 'macos', 'MarkLite.app');
+      if (fs.existsSync(macAppBundle)) {
+        injectMacFileTypeIcons(macAppBundle);
+      }
+    }
   } catch (err) {
     const macAppBundle = path.join(releaseRoot, 'bundle', 'macos', 'MarkLite.app');
     const macAppBuilt = process.platform === 'darwin' && fs.existsSync(macAppBundle);
     if (macAppBuilt) {
+      injectMacFileTypeIcons(macAppBundle);
       if (!hasAppleSigning) {
         adHocSignMacApp(macAppBundle);
       }
