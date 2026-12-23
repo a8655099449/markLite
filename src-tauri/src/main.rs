@@ -615,6 +615,31 @@ async fn open_in_main_editor(app: tauri::AppHandle, file_path: String) -> Result
 // Super Launcher Warm Window + Installed Apps + Port Manager + LAN IP Info
 // ============================================================================
 
+#[cfg(windows)]
+fn allow_foreground_activation() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn AllowSetForegroundWindow(dw_process_id: u32) -> i32;
+    }
+    const ASFW_ANY: u32 = 0xFFFF_FFFF;
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+}
+
+#[cfg(not(windows))]
+fn allow_foreground_activation() {}
+
+fn focus_quick_launcher_webview(win: &tauri::WebviewWindow) {
+    QUICK_LAUNCHER_LAST_SHOW_MS.store(current_epoch_ms(), Ordering::SeqCst);
+    allow_foreground_activation();
+    let _ = win.show();
+    if let Ok(true) = win.is_minimized() {
+        let _ = win.unminimize();
+    }
+    let _ = win.set_focus();
+}
+
 fn ensure_or_toggle_quick_launcher_window(app: &tauri::AppHandle, force_show: bool) {
     if let Some(win) = app.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
         let currently_visible = win.is_visible().unwrap_or(false);
@@ -628,19 +653,15 @@ fn ensure_or_toggle_quick_launcher_window(app: &tauri::AppHandle, force_show: bo
             return;
         }
         QUICK_LAUNCHER_HIDE_GEN.fetch_add(1, Ordering::SeqCst);
-        QUICK_LAUNCHER_LAST_SHOW_MS.store(current_epoch_ms(), Ordering::SeqCst);
         let _ = win.center();
         let _ = win.emit(QUICK_LAUNCHER_SHOW_EVENT, ());
-        let _ = win.show();
-        if let Ok(true) = win.is_minimized() {
-            let _ = win.unminimize();
-        }
-        let _ = win.set_focus();
+        focus_quick_launcher_webview(&win);
         return;
     }
 
     QUICK_LAUNCHER_HIDE_GEN.fetch_add(1, Ordering::SeqCst);
     QUICK_LAUNCHER_LAST_SHOW_MS.store(current_epoch_ms(), Ordering::SeqCst);
+    allow_foreground_activation();
     if let Ok(win) = tauri::WebviewWindowBuilder::new(
         app,
         WARM_QUICK_LAUNCHER_LABEL,
@@ -654,9 +675,11 @@ fn ensure_or_toggle_quick_launcher_window(app: &tauri::AppHandle, force_show: bo
     .decorations(false)
     .always_on_top(true)
     .skip_taskbar(true)
+    .focused(true)
     .center()
     .build()
     {
+        focus_quick_launcher_webview(&win);
         let app_handle = app.clone();
         win.on_window_event(move |event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
@@ -676,7 +699,7 @@ fn ensure_or_toggle_quick_launcher_window(app: &tauri::AppHandle, force_show: bo
             tauri::WindowEvent::Focused(false) => {
                 let elapsed = current_epoch_ms()
                     .saturating_sub(QUICK_LAUNCHER_LAST_SHOW_MS.load(Ordering::SeqCst));
-                if elapsed < 220 {
+                if elapsed < 450 {
                     return;
                 }
                 if let Some(w) = app_handle.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
@@ -696,6 +719,13 @@ fn ensure_or_toggle_quick_launcher_window(app: &tauri::AppHandle, force_show: bo
 #[tauri::command]
 fn toggle_quick_launcher(app: tauri::AppHandle) {
     ensure_or_toggle_quick_launcher_window(&app, false);
+}
+
+#[tauri::command]
+fn focus_quick_launcher_window(app: tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
+        focus_quick_launcher_webview(&win);
+    }
 }
 
 #[tauri::command]
@@ -9618,6 +9648,7 @@ fn main() {
             webdav_put_binary,
             webdav_get_binary,
             toggle_quick_launcher,
+            focus_quick_launcher_window,
             hide_quick_launcher,
             set_quick_launcher_hotkey,
             get_quick_launcher_hotkey_status,

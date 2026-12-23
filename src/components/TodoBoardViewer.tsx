@@ -49,6 +49,7 @@ import {
   getTaskChildProgress,
   indentItemSubtree,
   isBlankPlaceholderBoard,
+  isOutlineEffectivelyEmpty,
   moveItemSubtree,
   moveKanbanCardSubtree,
   moveOutlineSubtreeAcrossSplits,
@@ -3457,7 +3458,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                   const isActivePane = resolvedActiveSplitId === splitId;
                   const isThisSplitCopied = copiedSplitId === splitId;
                   const isConfirmingClose = confirmCloseSplitId === splitId;
-                  const isSplitBlank = isBlankPlaceholderBoard(pane.items);
+                  const isSplitBlank = isOutlineEffectivelyEmpty(pane.items);
                   const isSplitCollapsed = isMultiSplit && Boolean(pane.collapsed);
                   const isTaskDropInsideThisSplit =
                     dropIndicator?.splitId === splitId &&

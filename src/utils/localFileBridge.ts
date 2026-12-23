@@ -3186,6 +3186,16 @@ export async function toggleQuickLauncherWindowNative(): Promise<void> {
   }
 }
 
+export async function focusQuickLauncherWindowNative(): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return;
+  try {
+    await invoke('focus_quick_launcher_window');
+  } catch {
+    // ignore
+  }
+}
+
 export async function hideQuickLauncherWindowNative(): Promise<void> {
   const invoke = getTauriInvoke();
   if (!invoke) return;

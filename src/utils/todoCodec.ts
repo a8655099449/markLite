@@ -178,6 +178,21 @@ export function createTodoOutlineItem(
 }
 
 /**
+ * Returns true when a task item has no text, no note, and no attached images —
+ * i.e. a completely empty placeholder/draft row that should not count as a real todo.
+ */
+export function isEmptyTodoTask(
+  item: Pick<TodoOutlineItem, 'kind' | 'text' | 'note' | 'images'>
+): boolean {
+  if (item.kind !== 'task') return false;
+  return (
+    item.text.trim().length === 0 &&
+    (!item.note || item.note.trim().length === 0) &&
+    (!item.images || item.images.length === 0)
+  );
+}
+
+/**
  * Returns true when the board contains only the initial blank placeholder row (no user data yet).
  */
 export function isBlankPlaceholderBoard(items: readonly TodoOutlineItem[]): boolean {
@@ -189,6 +204,13 @@ export function isBlankPlaceholderBoard(items: readonly TodoOutlineItem[]): bool
     (!items[0].note || items[0].note.trim().length === 0) &&
     items[0].images.length === 0
   );
+}
+
+/**
+ * Returns true when an outline contains no sections and no non-empty tasks (all rows are completely empty).
+ */
+export function isOutlineEffectivelyEmpty(items: readonly TodoOutlineItem[]): boolean {
+  return items.length === 0 || items.every((item) => isEmptyTodoTask(item));
 }
 
 /**
@@ -359,8 +381,8 @@ function normalizeSplitPane(raw: unknown, idx: number): TodoSplitPane | null {
       ? rawId
       : `split-${idx + 2}-${now.toString(36)}`;
   const title =
-    typeof obj.title === 'string' && obj.title.trim()
-      ? obj.title.trim()
+    typeof obj.title === 'string'
+      ? obj.title
       : `分栏 ${idx + 2}`;
   const updatedAt =
     typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt)
@@ -700,9 +722,7 @@ export function parseTodoJson(rawText: string, fallbackTitle = '待办清单'): 
           normalizedSplits.push(uniqueId === pane.id ? pane : { ...pane, id: uniqueId });
         }
         const mainSplitTitle =
-          typeof obj.mainSplitTitle === 'string' && obj.mainSplitTitle.trim()
-            ? obj.mainSplitTitle.trim()
-            : undefined;
+          typeof obj.mainSplitTitle === 'string' ? obj.mainSplitTitle : undefined;
 
         const boardOut: TodoBoardDocument = {
           format: 'marklite-todo',
@@ -714,7 +734,10 @@ export function parseTodoJson(rawText: string, fallbackTitle = '待办清单'): 
               : [createTodoOutlineItem({ text: '' })],
           updatedAt: resolvedUpdatedAt,
         };
-        if (mainSplitTitle && normalizedSplits.length > 0) {
+        if (
+          mainSplitTitle !== undefined &&
+          (normalizedSplits.length > 0 || mainSplitTitle.trim().length > 0)
+        ) {
           boardOut.mainSplitTitle = mainSplitTitle;
         }
         if (obj.mainSplitCollapsed) {
@@ -819,13 +842,13 @@ export function serializeTodoBoard(board: TodoBoardDocument): string {
   }
 
   if (hasExtraSplits && board.splits) {
-    if (board.mainSplitTitle && board.mainSplitTitle.trim()) {
-      clean.mainSplitTitle = board.mainSplitTitle.trim();
+    if (typeof board.mainSplitTitle === 'string') {
+      clean.mainSplitTitle = board.mainSplitTitle;
     }
     clean.splits = board.splits.map((pane, idx) => {
       const serializedPane: TodoSplitPane = {
         id: pane.id && pane.id !== PRIMARY_TODO_SPLIT_ID ? pane.id : createTodoId('split'),
-        title: pane.title?.trim() || `分栏 ${idx + 2}`,
+        title: typeof pane.title === 'string' ? pane.title : `分栏 ${idx + 2}`,
         items: cleanItemsForSerialization(pane.items),
         updatedAt: pane.updatedAt || clean.updatedAt,
       };
@@ -834,6 +857,8 @@ export function serializeTodoBoard(board: TodoBoardDocument): string {
       }
       return serializedPane;
     });
+  } else if (typeof board.mainSplitTitle === 'string' && board.mainSplitTitle.trim().length > 0) {
+    clean.mainSplitTitle = board.mainSplitTitle;
   }
 
   return `${JSON.stringify(clean, null, 2)}\n`;
@@ -850,7 +875,10 @@ export function getBoardSplitPanes(
 ): TodoSplitPane[] {
   const primary: TodoSplitPane = {
     id: PRIMARY_TODO_SPLIT_ID,
-    title: board.mainSplitTitle?.trim() || defaultMainTitle,
+    title:
+      typeof board.mainSplitTitle === 'string'
+        ? board.mainSplitTitle
+        : defaultMainTitle,
     items: board.items,
     updatedAt: board.updatedAt,
   };
@@ -894,7 +922,10 @@ export function addBoardSplitPane(
   return {
     board: {
       ...board,
-      mainSplitTitle: board.mainSplitTitle?.trim() || defaultMainTitle,
+      mainSplitTitle:
+        typeof board.mainSplitTitle === 'string'
+          ? board.mainSplitTitle
+          : defaultMainTitle,
       splits: [...existingSplits, createdSplit],
       updatedAt: now,
     },
@@ -989,9 +1020,9 @@ export function removeBoardSplitPane(
   const remaining = panes.filter((_, idx) => idx !== targetIdx);
   const receiverIdx = Math.max(0, targetIdx - 1);
 
-  if (mode === 'merge' && !isBlankPlaceholderBoard(removedPane.items)) {
+  if (mode === 'merge' && !isOutlineEffectivelyEmpty(removedPane.items)) {
     const receiver = remaining[receiverIdx];
-    const baseItems = isBlankPlaceholderBoard(receiver.items) ? [] : receiver.items;
+    const baseItems = isOutlineEffectivelyEmpty(receiver.items) ? [] : receiver.items;
     remaining[receiverIdx] = {
       ...receiver,
       items: normalizeOutlineHierarchy([...baseItems, ...removedPane.items]),
@@ -1018,6 +1049,8 @@ export function removeBoardSplitPane(
   if (newExtras.length > 0) {
     nextBoard.mainSplitTitle = newPrimary.title;
     nextBoard.splits = newExtras;
+  } else if (newPrimary.title.trim()) {
+    nextBoard.mainSplitTitle = newPrimary.title;
   }
 
   const nextActiveSplitId =
@@ -1819,32 +1852,23 @@ export function getTaskChildProgress(
   let total = 0;
   let done = 0;
   for (let i = start + 1; i <= end; i++) {
-    if (items[i].kind === 'task') {
+    if (items[i].kind === 'task' && !isEmptyTodoTask(items[i])) {
       total += 1;
-      if (items[i].done) done += 1;
+      if (getItemTaskStatus(items[i]) === 'done') done += 1;
     }
   }
   return { total, done };
 }
 
 /**
- * Computes overall task statistics (`kind === 'task'` only), returning accurate
- * `todo`, `doing`, `done`, `total`, `remaining`, and `completionPercent`.
+ * Computes overall task statistics (`kind === 'task'` only, excluding completely empty tasks),
+ * returning accurate `todo`, `done`, `total`, `remaining`, and `completionPercent`.
  */
 export function computeTodoStats(items: readonly TodoOutlineItem[]): TodoBoardStats {
-  if (isBlankPlaceholderBoard(items)) {
-    return {
-      total: 0,
-      done: 0,
-      todo: 0,
-      remaining: 0,
-      completionPercent: 0,
-    };
-  }
   let total = 0;
   let done = 0;
   for (const item of items) {
-    if (item.kind !== 'task') continue;
+    if (item.kind !== 'task' || isEmptyTodoTask(item)) continue;
     total += 1;
     if (getItemTaskStatus(item) === 'done') {
       done += 1;
@@ -2055,15 +2079,16 @@ export function extractKanbanCards(
 
     if (item.depth !== 0) continue;
 
-    // Skip completely empty untitled draft rows in Kanban view unless they carry notes/images/subtasks
+    // Skip completely empty untitled draft rows in Kanban view unless they carry notes/images/non-empty subtasks
     const { end } = getSubtreeRange(items, i);
-    const hasSubtasks = end > i;
-    if (
-      !item.text.trim() &&
-      !item.note?.trim() &&
-      item.images.length === 0 &&
-      !hasSubtasks
-    ) {
+    let hasNonEmptySubtasks = false;
+    for (let k = i + 1; k <= end; k++) {
+      if (items[k].kind === 'task' && !isEmptyTodoTask(items[k])) {
+        hasNonEmptySubtasks = true;
+        break;
+      }
+    }
+    if (isEmptyTodoTask(item) && !hasNonEmptySubtasks) {
       continue;
     }
 
@@ -2075,7 +2100,7 @@ export function extractKanbanCards(
 
     for (let k = i + 1; k <= end; k++) {
       const child = items[k];
-      if (child.kind !== 'task') continue;
+      if (child.kind !== 'task' || isEmptyTodoTask(child)) continue;
       const childTokens = parseInlineTokens(child.text);
       for (const ct of childTokens.tags) {
         if (!seenTags.has(ct.toLowerCase())) {
@@ -2200,9 +2225,12 @@ function appendFormattedOutlineItems(
   items: readonly TodoOutlineItem[],
   headingLevel: '##' | '###' = '##'
 ): void {
-  if (items.length === 0 || isBlankPlaceholderBoard(items)) return;
+  if (isOutlineEffectivelyEmpty(items)) return;
   const minDepth = items.reduce(
-    (min, it) => (it.kind === 'task' ? Math.min(min, Math.max(0, it.depth)) : min),
+    (min, it) =>
+      it.kind === 'task' && !isEmptyTodoTask(it)
+        ? Math.min(min, Math.max(0, it.depth))
+        : min,
     Infinity
   );
   const baseDepth = Number.isFinite(minDepth) ? minDepth : 0;
@@ -2212,6 +2240,7 @@ function appendFormattedOutlineItems(
       lines.push('', `${headingLevel} ${item.text.trim() || '分组'}`);
       continue;
     }
+    if (isEmptyTodoTask(item)) continue;
 
     const relDepth = Math.max(0, item.depth - baseDepth);
     const indent = '  '.repeat(relDepth);
@@ -2262,8 +2291,7 @@ export function todoSplitsToMarkdown(
     lines.push(`> 筛选条件：${options.filterSummary.trim()}`, '');
   }
   for (const entry of paneEntries) {
-    const hasTasks =
-      entry.items.length > 0 && !isBlankPlaceholderBoard(entry.items);
+    const hasTasks = !isOutlineEffectivelyEmpty(entry.items);
     if (!hasTasks) continue;
     lines.push('', `## ${entry.title.trim() || '分栏'}`, '');
     appendFormattedOutlineItems(lines, entry.items, '###');

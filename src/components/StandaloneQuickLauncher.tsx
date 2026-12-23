@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CommandPaletteModal, type PaletteCommandItem } from './CommandPaletteModal';
 import {
+  focusQuickLauncherWindowNative,
   getDiskIndexStatusNative,
   hideQuickLauncherWindowNative,
   isTauriNativeClient,
@@ -40,16 +41,23 @@ function resolveSavedThemeId(): ThemeId {
 export const StandaloneQuickLauncher: React.FC = () => {
   const { tr } = useI18n();
   const [openNonce, setOpenNonce] = useState(1);
+  const [focusTrigger, setFocusTrigger] = useState(0);
   const [diskStatus, setDiskStatus] = useState<DiskIndexStatus | null>(null);
 
   useEffect(() => {
     applyThemeToDocument(getThemeById(resolveSavedThemeId()));
     if (isTauriNativeClient()) {
+      void focusQuickLauncherWindowNative().then(() => {
+        setFocusTrigger((n) => n + 1);
+      });
       void getDiskIndexStatusNative().then(setDiskStatus);
       let unlisten: (() => void) | null = null;
       void listenTauriEvent('marklite-quick-launcher-show', () => {
         applyThemeToDocument(getThemeById(resolveSavedThemeId()));
         setOpenNonce((n) => n + 1);
+        void focusQuickLauncherWindowNative().then(() => {
+          setFocusTrigger((n) => n + 1);
+        });
         void getDiskIndexStatusNative().then(setDiskStatus);
       }).then((fn) => {
         unlisten = fn;
@@ -74,8 +82,9 @@ export const StandaloneQuickLauncher: React.FC = () => {
 
   return (
     <CommandPaletteModal
-      key={openNonce}
       open={true}
+      focusNonce={openNonce}
+      focusTrigger={focusTrigger}
       standaloneWindow={true}
       initialMode="apps"
       documents={EMPTY_DOCS}

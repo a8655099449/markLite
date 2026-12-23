@@ -20,6 +20,8 @@ import {
   getTaskChildProgress,
   indentItemSubtree,
   isBlankPlaceholderBoard,
+  isEmptyTodoTask,
+  isOutlineEffectivelyEmpty,
   moveItemSubtree,
   moveItemSubtreeToIndex,
   moveKanbanCardSubtree,
@@ -555,4 +557,114 @@ test('splits support per-split folding, cross-split task subtree dragging, and s
     ['p1', 'p1-sub']
   );
 });
+
+test('first split title can be cleared/edited without resetting to default 分栏 1, and deleting Split 1 preserves surviving Split 2 title', () => {
+  let board = createInitialTodoBoard('迭代2');
+  const added = addBoardSplitPane(board, '第二分栏', '分栏 1');
+  board = added.board;
+  const split2Id = added.createdSplit.id;
+
+  // Clearing Split 1 title to empty string must NOT snap back to '分栏 1'
+  board = renameBoardSplitPane(board, PRIMARY_TODO_SPLIT_ID, '');
+  assert.equal(getBoardSplitPanes(board, '分栏 1')[0].title, '');
+
+  // JSON round-trip preserves empty explicit Split 1 title instead of resetting
+  const reparsedEmpty = parseTodoJson(serializeTodoBoard(board)).board;
+  assert.equal(getBoardSplitPanes(reparsedEmpty, '分栏 1')[0].title, '');
+
+  // Trailing whitespace while typing must also be preserved (not trimmed away mid-edit)
+  board = renameBoardSplitPane(reparsedEmpty, PRIMARY_TODO_SPLIT_ID, '迭代 ');
+  assert.equal(getBoardSplitPanes(board, '分栏 1')[0].title, '迭代 ');
+
+  // Clearing Split 2 title also survives JSON round-trip
+  board = renameBoardSplitPane(board, split2Id, '');
+  const reparsedSplit2Empty = parseTodoJson(serializeTodoBoard(board)).board;
+  assert.equal(getBoardSplitPanes(reparsedSplit2Empty, '分栏 1')[1].title, '');
+
+  // Deleting Split 1 ('main') promotes Split 2 and preserves Split 2's custom title even when re-splitting later
+  board = renameBoardSplitPane(reparsedSplit2Empty, split2Id, '保留分栏');
+  board = updateBoardSplitItems(board, split2Id, () => [
+    createTodoOutlineItem({ id: 'keep-1', kind: 'task', text: '保留任务' }),
+  ]);
+  const closedMain = removeBoardSplitPane(board, PRIMARY_TODO_SPLIT_ID, 'discard');
+  assert.equal(closedMain.nextActiveSplitId, PRIMARY_TODO_SPLIT_ID);
+  assert.equal(closedMain.board.splits, undefined);
+  assert.equal(getBoardSplitPanes(closedMain.board, '分栏 1')[0].title, '保留分栏');
+  const reparsedSingle = parseTodoJson(serializeTodoBoard(closedMain.board)).board;
+  const resplit = addBoardSplitPane(reparsedSingle, '新分栏', '分栏 1');
+  assert.equal(getBoardSplitPanes(resplit.board, '分栏 1')[0].title, '保留分栏');
+});
+
+test('completely empty todo items are excluded from computeTodoStats, aggregate stats, child progress, Kanban, and Markdown export', () => {
+  const emptyTask = createTodoOutlineItem({ id: 'e1', kind: 'task', text: '' });
+  const whitespaceDoneTask = createTodoOutlineItem({ id: 'e2', kind: 'task', text: '   ', done: true });
+  const noteOnlyTask = createTodoOutlineItem({ id: 'n1', kind: 'task', text: '', note: '只有备注也算待办' });
+  const imageOnlyTask = createTodoOutlineItem({
+    id: 'img1',
+    kind: 'task',
+    text: '',
+    images: [{ id: 'i1', src: 'data:image/png;base64,AAA' }],
+  });
+  const realTodo = createTodoOutlineItem({ id: 't1', kind: 'task', text: '修复空待办统计', depth: 0, done: false });
+  const emptyChild = createTodoOutlineItem({ id: 'c-empty', kind: 'task', text: '', depth: 1, done: false });
+  const realDoneChild = createTodoOutlineItem({ id: 'c-done', kind: 'task', text: '补齐单测', depth: 1, done: true });
+
+  assert.equal(isEmptyTodoTask(emptyTask), true);
+  assert.equal(isEmptyTodoTask(whitespaceDoneTask), true);
+  assert.equal(isEmptyTodoTask(noteOnlyTask), false);
+  assert.equal(isEmptyTodoTask(imageOnlyTask), false);
+  assert.equal(isOutlineEffectivelyEmpty([emptyTask, whitespaceDoneTask]), true);
+  assert.equal(isOutlineEffectivelyEmpty([emptyTask, realTodo]), false);
+
+  // Multiple completely empty tasks -> 0/0
+  const allEmptyStats = computeTodoStats([emptyTask, whitespaceDoneTask]);
+  assert.deepEqual(allEmptyStats, {
+    total: 0,
+    done: 0,
+    todo: 0,
+    remaining: 0,
+    completionPercent: 0,
+  });
+
+  // Real tasks + trailing/nested completely empty rows -> empty rows NOT counted
+  const mixedItems = [realTodo, emptyChild, realDoneChild, emptyTask, whitespaceDoneTask];
+  const mixedStats = computeTodoStats(mixedItems);
+  assert.equal(mixedStats.total, 2);
+  assert.equal(mixedStats.done, 1);
+  assert.equal(mixedStats.todo, 1);
+  assert.equal(mixedStats.remaining, 1);
+  assert.equal(mixedStats.completionPercent, 50);
+
+  // Child progress ignores completely empty child row
+  const childProg = getTaskChildProgress(mixedItems, 0);
+  assert.deepEqual(childProg, { total: 1, done: 1 });
+
+  // Kanban subtasks ignore empty child row
+  const cards = extractKanbanCards(mixedItems);
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].subtasks.length, 1);
+  assert.equal(cards[0].subtasks[0].item.id, 'c-done');
+
+  // Markdown export skips completely empty trailing `- [ ] ` lines
+  const md = todoItemsToMarkdown('测试清单', mixedItems);
+  assert.ok(md.includes('- [ ] 修复空待办统计'));
+  assert.ok(md.includes('  - [x] 补齐单测'));
+  assert.equal(md.split('\n').some((line) => /^\s*- \[[ x]\]\s*$/.test(line)), false);
+
+  // Tasks with only a note or image are NOT completely empty and ARE counted
+  const richStats = computeTodoStats([noteOnlyTask, imageOnlyTask, emptyTask]);
+  assert.equal(richStats.total, 2);
+  assert.equal(richStats.remaining, 2);
+
+  // Multi-split aggregate stats also exclude completely empty rows across all splits
+  let multiBoard = createInitialTodoBoard('多栏统计');
+  multiBoard = updateBoardSplitItems(multiBoard, PRIMARY_TODO_SPLIT_ID, () => [realTodo, emptyTask]);
+  const s2 = addBoardSplitPane(multiBoard, '分栏 2');
+  multiBoard = updateBoardSplitItems(s2.board, s2.createdSplit.id, () => [emptyTask, whitespaceDoneTask]);
+  const agg = computeBoardAggregateStats(multiBoard);
+  assert.equal(agg.total, 1);
+  assert.equal(agg.remaining, 1);
+  assert.equal(agg.done, 0);
+});
+
 

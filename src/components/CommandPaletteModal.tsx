@@ -122,6 +122,8 @@ export interface CommandPaletteModalProps {
   diskIndexStatus?: DiskIndexStatus | null;
   commands: PaletteCommandItem[];
   standaloneWindow?: boolean;
+  focusNonce?: number;
+  focusTrigger?: number;
   onClose: () => void;
   onSelectDoc: (docId: string) => void;
   onSelectDocAtMatch?: (hit: UnifiedDocSearchHit) => void;
@@ -354,6 +356,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   diskIndexStatus = null,
   commands,
   standaloneWindow = false,
+  focusNonce = 0,
+  focusTrigger = 0,
   onClose,
   onSelectDoc,
   onSelectDocAtMatch,
@@ -394,6 +398,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const [previewImageLoading, setPreviewImageLoading] = useState(false);
   const [detectedClipboardText, setDetectedClipboardText] = useState('');
 
+  const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const activeTileRef = useRef<HTMLButtonElement | null>(null);
   const isNative = isTauriNativeClient();
@@ -514,15 +519,85 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     if (isNative) {
       void listInstalledAppsNative().then(setInstalledApps);
     }
+  }, [focusNonce, initialMode, isNative, open, refreshNativeClipboardHistory]);
 
-    requestAnimationFrame(() => {
+  // Focus the search input reliably whenever the modal opens, re-opens, or receives a native focus handoff
+  useEffect(() => {
+    if (!open) return;
+    const focusSearchInput = (allowStealFromDialog = false) => {
       const el = inputRef.current;
       if (!el) return;
-      el.focus();
+      const active = document.activeElement;
+      if (
+        !allowStealFromDialog &&
+        active &&
+        active !== el &&
+        active !== document.body &&
+        active !== document.documentElement &&
+        dialogRef.current?.contains(active) &&
+        active !== dialogRef.current
+      ) {
+        return;
+      }
+      if (active !== el) {
+        el.focus({ preventScroll: true });
+      }
       const len = el.value.length;
-      el.setSelectionRange(len, len);
-    });
-  }, [initialMode, isNative, open, refreshNativeClipboardHistory]);
+      try {
+        el.setSelectionRange(len, len);
+      } catch {
+        // Ignore selection range errors on detached inputs
+      }
+    };
+
+    focusSearchInput(true);
+    const rafId = requestAnimationFrame(() => focusSearchInput(true));
+    const timer1 = window.setTimeout(() => focusSearchInput(false), 50);
+    const timer2 = window.setTimeout(() => focusSearchInput(false), 160);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.clearTimeout(timer1);
+      window.clearTimeout(timer2);
+    };
+  }, [focusNonce, focusTrigger, open]);
+
+  // Re-focus the search input immediately whenever the Super Panel window gains OS focus
+  // (crucial on first cold WebView2 activation when triggered via global hotkey)
+  useEffect(() => {
+    if (!open) return;
+    const handleWindowFocus = () => {
+      const el = inputRef.current;
+      if (!el) return;
+      const active = document.activeElement;
+      if (
+        !active ||
+        active === document.body ||
+        active === document.documentElement ||
+        !dialogRef.current?.contains(active) ||
+        active === dialogRef.current
+      ) {
+        el.focus({ preventScroll: true });
+        const len = el.value.length;
+        try {
+          el.setSelectionRange(len, len);
+        } catch {
+          // Ignore
+        }
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        handleWindowFocus();
+      }
+    };
+    window.addEventListener('focus', handleWindowFocus);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('focus', handleWindowFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [open]);
 
   const isCommandPrefix = rawInput.trimStart().startsWith('>');
   const effectiveTab: SuperPanelTab = isCommandPrefix ? 'commands' : panelTab;
@@ -1421,6 +1496,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
   const panelBody = (
     <div
+      ref={dialogRef}
       onClick={(e) => e.stopPropagation()}
       className={
         standaloneWindow
@@ -1442,6 +1518,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
         <input
           ref={inputRef}
+          autoFocus
           type="text"
           value={rawInput}
           aria-label={tr('超级面板搜索与智能识别输入框', 'Super Panel search and smart input')}
