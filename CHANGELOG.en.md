@@ -2,6 +2,12 @@
 
 Key feature iterations, performance optimizations, and bug fixes across MarkLite Desktop and Web releases.
 
+## v0.7.0 (2026-12-23)
+
+### Added & Improved
+- feat(sync): add GitHub synchronization and Git integration features (3a5693d)
+- feat(clipboard): add global clipboard hotkey and auto-paste support (4f82afb)
+
 ## v0.6.9 (2026-12-23)
 
 ### Added & Improved

@@ -2,6 +2,12 @@
 
 记录 MarkLite 桌面端与网页版各版本的重点功能迭代与问题修复。
 
+## v0.7.0 (2026-12-23)
+
+### 新增与优化
+- feat(sync): add GitHub synchronization and Git integration features (3a5693d)
+- feat(clipboard): add global clipboard hotkey and auto-paste support (4f82afb)
+
 ## v0.6.9 (2026-12-23)
 
 ### 新增与优化
