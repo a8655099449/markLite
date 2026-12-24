@@ -288,22 +288,69 @@
   width: 100%;
   border-collapse: collapse;
   margin: 1.15rem 0;
-  font-size: 0.92rem;
+  font-size: 0.885rem;
+  line-height: 1.62;
   font-variant-numeric: tabular-nums;
+  word-break: normal;
+  overflow-wrap: break-word;
 }
 
 .md-prose th {
   text-align: left;
   font-weight: 600;
-  padding: 0.6rem 0.85rem;
+  padding: 0.6rem 0.9rem;
   background-color: var(--bg-subtle);
   border: 1px solid var(--border-hairline);
+  vertical-align: middle;
+  white-space: nowrap;
+  word-break: keep-all;
 }
 
 .md-prose td {
-  padding: 0.55rem 0.85rem;
+  padding: 0.6rem 0.9rem;
   border: 1px solid var(--border-hairline);
+  vertical-align: top;
+  word-break: normal;
+  overflow-wrap: break-word;
 }
+
+/* Keep field names, types, and short inline code identifiers intact on single lines inside tables */
+.md-prose th code:not(pre code),
+.md-prose td code:not(pre code) {
+  white-space: nowrap;
+  word-break: normal;
+  font-size: 0.84em;
+  padding: 0.1em 0.42em;
+}
+
+/* Seamless WYSIWYG contentEditable canvas & table cells (zero input-box chrome) */
+.wysiwyg-prose-canvas {
+  outline: none;
+  caret-color: var(--accent);
+}
+
+.wysiwyg-prose-canvas[data-empty="true"] > p:first-child:empty::before,
+.wysiwyg-prose-canvas[data-empty="true"] > p:first-child:has(> br:only-child)::before {
+  content: attr(data-placeholder);
+  color: var(--text-muted);
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.wysiwyg-table-cell {
+  outline: none;
+  min-height: 1.45em;
+  caret-color: var(--accent);
+}
+
+.wysiwyg-table-cell:empty::before {
+  content: attr(data-placeholder);
+  color: var(--text-muted);
+  opacity: 0.35;
+  font-weight: 400;
+  pointer-events: none;
+}
+
 
 /* ==========================================================================
    Structural Creative Visual Styles Engine (20 Distinct UI Archetypes)

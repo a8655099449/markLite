@@ -10,6 +10,7 @@ import type {
   ParsedBlock,
   TableAlign,
 } from '../types/editor';
+import { splitGfmTableLineCells } from './markdownTableModel';
 
 const DEFAULT_CALLOUT_TITLES: Record<CalloutVariant, string> = {
   note: '注释',
@@ -174,6 +175,16 @@ export function parseInlineTokens(input: string): InlineToken[] {
       plainBuffer += input[i + 1];
       i += 2;
       continue;
+    }
+
+    // Inline HTML line break `<br>`, `<br/>`, `<br />` (commonly used in GFM table cells)
+    if (input[i] === '<' && (input[i + 1] === 'b' || input[i + 1] === 'B')) {
+      const brMatch = input.slice(i).match(/^<br\s*\/?>/i);
+      if (brMatch) {
+        plainBuffer += '\n';
+        i += brMatch[0].length;
+        continue;
+      }
     }
 
     // Inline code `...`
@@ -601,10 +612,7 @@ function isTableSeparatorLine(line: string): boolean {
 }
 
 function stripTableOuterPipes(line: string): string[] {
-  let s = line.trim();
-  if (s.startsWith('|')) s = s.slice(1);
-  if (s.endsWith('|')) s = s.slice(0, -1);
-  return s.split('|');
+  return splitGfmTableLineCells(line);
 }
 
 function parseTableAlignments(sepLine: string): TableAlign[] {
@@ -1652,7 +1660,7 @@ function inlineTokensToSafeHtml(
     .map((tok) => {
       switch (tok.type) {
         case 'text':
-          return escapeHtml(tok.value);
+          return escapeHtml(tok.value).replace(/\n/g, '<br />');
         case 'code':
           return `<code>${escapeHtml(tok.value)}</code>`;
         case 'math':

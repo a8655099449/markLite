@@ -2596,7 +2596,10 @@ export default function App() {
         editable = !activeDoc.readOnly && !targetTextarea.readOnly;
         hasSelection = targetTextarea.selectionEnd > targetTextarea.selectionStart;
       } else {
-        editable = false;
+        const isEditableCanvas = Boolean(
+          targetEl?.isContentEditable || focusedEl?.isContentEditable
+        );
+        editable = isEditableCanvas && !activeDoc.readOnly;
         const sel = window.getSelection();
         hasSelection = Boolean(sel && sel.toString().length > 0);
       }
@@ -8124,7 +8127,7 @@ export default function App() {
                             onScrollLine={setActiveOutlineLine}
                             imageAssets={imageAssets}
                             docFilePath={activeDoc.filePath}
-                            interactive={true}
+                            interactive={!activeDoc.readOnly}
                             proseFontClass={effectiveProseFontClass}
                             canvasWidth={settings.canvasWidth}
                             enableRichDiagrams={settings.enableRichDiagrams !== false}
@@ -8259,7 +8262,13 @@ export default function App() {
                           <DirectPreview
                             ref={directPreviewRef}
                             markdown={splitPreviewDoc}
-                            onChange={updateActiveContent}
+                            onChange={(next) => {
+                              setSplitPreviewMarkdown(next);
+                              updateActiveContent(next);
+                            }}
+                            onEditorBlur={() => {
+                              scheduleEditorBlurAutoSave(activeDoc.id);
+                            }}
                             onContextMenu={
                               canShowMarkdownBodyMenu
                                 ? (e) => handleOpenMarkdownBodyContextMenu(e, 'preview')
@@ -8271,6 +8280,7 @@ export default function App() {
                             imageAssets={imageAssets}
                             docFilePath={activeDoc.filePath}
                             interactive={false}
+                            tableInteractive={!structuredLang && !activeDoc.readOnly}
                             proseFontClass={effectiveProseFontClass}
                             enableRichDiagrams={settings.enableRichDiagrams !== false}
                             isSplitPane={true}

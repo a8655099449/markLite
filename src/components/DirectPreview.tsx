@@ -2,6 +2,7 @@ import React, {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -9,71 +10,49 @@ import React, {
 import {
   AlertCircle,
   AlertTriangle,
-  Bold,
   Check,
   ChevronDown,
   ChevronRight,
-  Code2,
   Copy,
-  Highlighter,
   ImageOff,
   Info,
-  Italic,
   Lightbulb,
-  Link2,
   Maximize2,
   OctagonAlert,
-  Pencil,
-  Plus,
-  Strikethrough,
 } from './ThemedIcons';
+import { CurlCardBlock } from './CurlCardBlock';
 import { ImageLightbox, type LightboxImageTarget } from './ImageLightbox';
+import { InteractiveMarkdownTable } from './InteractiveMarkdownTable';
+import { MermaidDiagramCard } from './MermaidDiagramCard';
+import { WysiwygProseSegment } from './WysiwygProseSegment';
 import { useI18n } from '../i18n';
 import type {
   CalloutVariant,
   CanvasWidthMode,
   InlineToken,
   ParsedBlock,
-  TableAlign,
 } from '../types/editor';
-import { convertClipboardHtmlToMarkdown } from '../utils/richPasteToMarkdown';
-import {
-  isCurlCommandText,
-  parseCurlCommand,
-  wrapCurlAsMarkdownBlock,
-} from '../utils/curlParser';
-import { CurlCardBlock } from './CurlCardBlock';
+import { parseCurlCommand } from '../utils/curlParser';
 import {
   computeInterpolatedBlockScrollTop,
   shouldEmitUserScrollSync,
 } from '../utils/editorHistory';
 import {
-  appendTableColumn,
-  appendTableRow,
-  applyFormatAction,
   buildListTree,
-  handleSmartEnter,
-  indentLines,
-  insertImageMarkdown,
   isRelativeMarkdownHref,
-  navigateTableCell,
+  parseInlineTokens,
   parseMarkdownBlocks,
   replaceBlockLines,
   resolveImageSrc,
   toggleTaskAtLine,
   type ListTreeGroup,
-  type TextEditResult,
 } from '../utils/markdown';
-import {
-  detectSlashTrigger,
-  filterSlashCommands,
-  handlePairBackspace,
-  handlePairKey,
-  type SlashCommandItem,
-} from '../utils/multiCursor';
 import { parseLatexToMathAst, type MathAstNode } from '../utils/mathRender';
-import { parseMermaidLight } from '../utils/mermaidLight';
-import { SlashMenuPopup } from './SlashMenuPopup';
+import { placeCaretAtEnd } from '../utils/wysiwygDomActions';
+import {
+  groupBlocksForWysiwyg,
+  isProseEditableBlock,
+} from '../utils/wysiwygMarkdownCodec';
 
 export interface PastedImageMarkdownItem {
   altText: string;
@@ -97,6 +76,7 @@ interface DirectPreviewProps {
   imageAssets?: Record<string, string>;
   docFilePath?: string;
   interactive: boolean;
+  tableInteractive?: boolean;
   proseFontClass: string;
   canvasWidth?: CanvasWidthMode;
   enableRichDiagrams?: boolean;
@@ -108,13 +88,7 @@ interface DirectPreviewProps {
   activeSearchBlockId?: string | null;
 }
 
-function alignClass(align?: TableAlign): string {
-  if (align === 'center') return 'text-center';
-  if (align === 'right') return 'text-right';
-  return 'text-left';
-}
-
-const HighlightedText: React.FC<{
+const HighlightedLineSegment: React.FC<{
   text: string;
   query?: string;
   caseSensitive?: boolean;
@@ -165,6 +139,40 @@ const HighlightedText: React.FC<{
     );
   }
   return <>{parts}</>;
+};
+
+const HighlightedText: React.FC<{
+  text: string;
+  query?: string;
+  caseSensitive?: boolean;
+  isActiveBlock?: boolean;
+}> = ({ text, query, caseSensitive, isActiveBlock }) => {
+  if (!text.includes('\n')) {
+    return (
+      <HighlightedLineSegment
+        text={text}
+        query={query}
+        caseSensitive={caseSensitive}
+        isActiveBlock={isActiveBlock}
+      />
+    );
+  }
+  const lines = text.split('\n');
+  return (
+    <>
+      {lines.map((segment, idx) => (
+        <React.Fragment key={idx}>
+          {idx > 0 && <br />}
+          <HighlightedLineSegment
+            text={segment}
+            query={query}
+            caseSensitive={caseSensitive}
+            isActiveBlock={isActiveBlock}
+          />
+        </React.Fragment>
+      ))}
+    </>
+  );
 };
 
 const SafeMarkdownImage: React.FC<{
@@ -378,8 +386,14 @@ const InlineTokensView: React.FC<{
               <a
                 key={idx}
                 href={tok.href}
-                target={isWikiLink || isAnchor || isLocalMd ? undefined : '_blank'}
-                rel={isWikiLink || isAnchor || isLocalMd ? undefined : 'noopener noreferrer'}
+                target={
+                  isWikiLink || isAnchor || isLocalMd ? undefined : '_blank'
+                }
+                rel={
+                  isWikiLink || isAnchor || isLocalMd
+                    ? undefined
+                    : 'noopener noreferrer'
+                }
                 className={
                   isWikiLink
                     ? 'text-accent underline decoration-dashed underline-offset-4 hover:decoration-solid'
@@ -387,7 +401,9 @@ const InlineTokensView: React.FC<{
                 }
                 title={
                   isWikiLink
-                    ? `双链文档：${decodeURIComponent(tok.href.slice('#wikilink:'.length))}`
+                    ? `双链文档：${decodeURIComponent(
+                        tok.href.slice('#wikilink:'.length)
+                      )}`
                     : undefined
                 }
                 onClick={(e) => {
@@ -403,17 +419,24 @@ const InlineTokensView: React.FC<{
                     if (!rawId) return;
                     const exact = document.getElementById(rawId);
                     if (exact) {
-                      exact.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      exact.scrollIntoView({
+                        behavior: 'smooth',
+                        block: 'start',
+                      });
                       return;
                     }
                     const lower = rawId.toLowerCase();
-                    const headings = document.querySelectorAll('.md-prose [id^="h-"]');
+                    const headings =
+                      document.querySelectorAll('.md-prose [id^="h-"]');
                     for (const el of Array.from(headings)) {
                       if (
                         el.id.toLowerCase().includes(lower) ||
                         (el.textContent || '').trim().toLowerCase() === lower
                       ) {
-                        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        el.scrollIntoView({
+                          behavior: 'smooth',
+                          block: 'start',
+                        });
                         break;
                       }
                     }
@@ -509,11 +532,24 @@ const MathNodeView: React.FC<{ node: MathAstNode }> = ({ node }) => {
   }
 };
 
-const MathFormulaView: React.FC<{ formula: string; display: boolean }> = ({
-  formula,
-  display,
-}) => {
+const MathFormulaView: React.FC<{
+  formula: string;
+  display: boolean;
+  editable?: boolean;
+  onCommitFormula?: (nextFormula: string) => void;
+  onEditorBlur?: () => void;
+}> = ({ formula, display, editable = false, onCommitFormula, onEditorBlur }) => {
+  const [editing, setEditing] = useState(false);
+  const editRef = useRef<HTMLDivElement>(null);
   const ast = useMemo(() => parseLatexToMathAst(formula), [formula]);
+
+  useLayoutEffect(() => {
+    if (!editing || !editRef.current) return;
+    editRef.current.textContent = formula;
+    editRef.current.focus({ preventScroll: true });
+    placeCaretAtEnd(editRef.current);
+  }, [editing]);
+
   const mathEl = React.createElement(
     'math',
     {
@@ -522,6 +558,7 @@ const MathFormulaView: React.FC<{ formula: string; display: boolean }> = ({
     },
     React.createElement(MathNodeView, { node: ast })
   );
+
   if (!display) {
     return (
       <span className="inline-block align-middle mx-0.5 px-1 rounded bg-subtle/40 text-ink">
@@ -529,8 +566,44 @@ const MathFormulaView: React.FC<{ formula: string; display: boolean }> = ({
       </span>
     );
   }
+
+  if (editable && editing) {
+    return (
+      <div className="my-4 py-3 px-4 rounded-xl border border-hairline bg-subtle/30 text-ink">
+        <div
+          ref={editRef}
+          contentEditable
+          suppressContentEditableWarning
+          spellCheck={false}
+          role="textbox"
+          aria-label="编辑数学公式"
+          onInput={() => {
+            const next = (editRef.current?.textContent || '').trim();
+            onCommitFormula?.(next);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' || (e.key === 'Enter' && !e.shiftKey)) {
+              e.preventDefault();
+              editRef.current?.blur();
+            }
+          }}
+          onBlur={() => {
+            setEditing(false);
+            onEditorBlur?.();
+          }}
+          className="font-code text-sm text-center outline-none caret-accent whitespace-pre-wrap"
+        />
+      </div>
+    );
+  }
+
   return (
-    <div className="my-4 py-3 px-4 rounded-xl border border-hairline bg-subtle/30 overflow-x-auto flex justify-center text-ink">
+    <div
+      onClick={editable ? () => setEditing(true) : undefined}
+      className={`my-4 py-3 px-4 rounded-xl border border-hairline bg-subtle/30 overflow-x-auto flex justify-center text-ink ${
+        editable ? 'cursor-text hover:bg-subtle/45 transition-colors' : ''
+      }`}
+    >
       {mathEl}
     </div>
   );
@@ -570,10 +643,6 @@ const CALLOUT_STYLES: Record<
 const NestedListGroups: React.FC<{
   groups: ListTreeGroup[];
   onToggleTask: (lineIndex: number) => void;
-  interactive?: boolean;
-  editingLineIndex?: number | null;
-  onStartEditLine?: (lineIndex: number) => void;
-  renderInlineLineEditor?: (lineIndex: number) => React.ReactNode;
   imageAssets?: Record<string, string>;
   docFilePath?: string;
   enableRichDiagrams?: boolean;
@@ -586,10 +655,6 @@ const NestedListGroups: React.FC<{
 }> = ({
   groups,
   onToggleTask,
-  interactive = false,
-  editingLineIndex = null,
-  onStartEditLine,
-  renderInlineLineEditor,
   imageAssets,
   docFilePath,
   enableRichDiagrams = true,
@@ -605,23 +670,14 @@ const NestedListGroups: React.FC<{
       {groups.map((group, gIdx) => {
         const ListTag = group.ordered ? 'ol' : 'ul';
         return (
-          <ListTag
-            key={gIdx}
-            className={nested ? 'my-1' : undefined}
-          >
+          <ListTag key={gIdx} className={nested ? 'my-1' : undefined}>
             {group.nodes.map((node) => {
               const item = node.item;
-              const isEditingThisLine =
-                interactive && editingLineIndex === item.lineIndex && renderInlineLineEditor;
               const childView =
                 node.children.length > 0 ? (
                   <NestedListGroups
                     groups={node.children}
                     onToggleTask={onToggleTask}
-                    interactive={interactive}
-                    editingLineIndex={editingLineIndex}
-                    onStartEditLine={onStartEditLine}
-                    renderInlineLineEditor={renderInlineLineEditor}
                     imageAssets={imageAssets}
                     docFilePath={docFilePath}
                     enableRichDiagrams={enableRichDiagrams}
@@ -633,23 +689,6 @@ const NestedListGroups: React.FC<{
                     nested={true}
                   />
                 ) : null;
-
-              if (isEditingThisLine) {
-                return (
-                  <li key={item.lineIndex} className="list-none -mx-2 px-2 py-0.5">
-                    {renderInlineLineEditor(item.lineIndex)}
-                    {childView}
-                  </li>
-                );
-              }
-
-              const handleLineClick = (e: React.MouseEvent) => {
-                if (!interactive || !onStartEditLine) return;
-                const selection = window.getSelection();
-                if (selection && selection.toString().length > 0) return;
-                e.stopPropagation();
-                onStartEditLine(item.lineIndex);
-              };
 
               if (item.isTask) {
                 return (
@@ -664,10 +703,11 @@ const NestedListGroups: React.FC<{
                     />
                     <div className="min-w-0 flex-1">
                       <span
-                        onClick={handleLineClick}
-                        className={`${
-                          item.checked ? 'line-through text-ink-muted' : 'text-ink'
-                        } ${interactive ? 'cursor-text rounded hover:bg-subtle/60 px-0.5 -mx-0.5' : ''}`}
+                        className={
+                          item.checked
+                            ? 'line-through text-ink-muted'
+                            : 'text-ink'
+                        }
                       >
                         <InlineTokensView
                           tokens={item.tokens}
@@ -689,12 +729,7 @@ const NestedListGroups: React.FC<{
 
               return (
                 <li key={item.lineIndex}>
-                  <span
-                    onClick={handleLineClick}
-                    className={
-                      interactive ? 'cursor-text rounded hover:bg-subtle/60 px-0.5 -mx-0.5' : undefined
-                    }
-                  >
+                  <span>
                     <InlineTokensView
                       tokens={item.tokens}
                       imageAssets={imageAssets}
@@ -727,7 +762,10 @@ const FrontmatterCard: React.FC<{
   const [expanded, setExpanded] = useState(false);
 
   return (
-    <div className="my-2 mb-5 rounded-xl border border-hairline bg-subtle/50 text-xs overflow-hidden">
+    <div
+      contentEditable={false}
+      className="my-2 mb-5 rounded-xl border border-hairline bg-subtle/50 text-xs overflow-hidden"
+    >
       <button
         type="button"
         onClick={(e) => {
@@ -738,9 +776,15 @@ const FrontmatterCard: React.FC<{
       >
         <span className="inline-flex items-center gap-1.5 font-medium">
           {expanded ? (
-            <ChevronDown className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+            <ChevronDown
+              className="w-3.5 h-3.5 text-ink-muted"
+              aria-hidden="true"
+            />
           ) : (
-            <ChevronRight className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+            <ChevronRight
+              className="w-3.5 h-3.5 text-ink-muted"
+              aria-hidden="true"
+            />
           )}
           <span>文档属性（YAML Frontmatter）</span>
         </span>
@@ -776,18 +820,57 @@ const FrontmatterCard: React.FC<{
   );
 };
 
+/**
+ * CodeBlockCard with direct frameless in-place `<pre><code contentEditable>` editing when `editable` is true.
+ * Zero `<textarea>`, zero triple-backtick fences, zero height/box shift!
+ */
 const CodeBlockCard: React.FC<{
   block: Extract<ParsedBlock, { type: 'code' }>;
+  editable?: boolean;
+  onCommitCodeBlock?: (nextLang: string, nextCode: string) => void;
+  onEditorBlur?: () => void;
+  onExitRawCard?: () => void;
   searchQuery?: string;
   searchCaseSensitive?: boolean;
   isActiveSearchBlock?: boolean;
-}> = ({ block, searchQuery, searchCaseSensitive, isActiveSearchBlock }) => {
+}> = ({
+  block,
+  editable = false,
+  onCommitCodeBlock,
+  onEditorBlur,
+  onExitRawCard,
+  searchQuery,
+  searchCaseSensitive,
+  isActiveSearchBlock,
+}) => {
+  const { tr } = useI18n();
   const [copied, setCopied] = useState(false);
+  const [editingCode, setEditingCode] = useState(false);
+  const [langDraft, setLangDraft] = useState(block.language);
+  const codeEditRef = useRef<HTMLElement>(null);
+  const latestCodeRef = useRef(block.code);
+
+  useEffect(() => {
+    setLangDraft(block.language);
+  }, [block.language]);
+
+  useEffect(() => {
+    if (!editingCode) {
+      latestCodeRef.current = block.code;
+    }
+  }, [block.code, editingCode]);
+
+  useLayoutEffect(() => {
+    if (!editingCode || !codeEditRef.current) return;
+    codeEditRef.current.textContent = latestCodeRef.current;
+    codeEditRef.current.focus({ preventScroll: true });
+    placeCaretAtEnd(codeEditRef.current);
+  }, [editingCode]);
 
   const handleCopy = async (e: React.MouseEvent) => {
     e.stopPropagation();
     try {
-      await navigator.clipboard.writeText(block.code);
+      await navigator.clipboard.writeText(latestCodeRef.current);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
@@ -795,384 +878,215 @@ const CodeBlockCard: React.FC<{
     }
   };
 
+  const hasHeaderBar = Boolean(editable || block.language || onExitRawCard);
+
   return (
-    <div className="ml-code-card group/code relative my-4 rounded-xl border bg-code-bg border-code-border overflow-hidden">
-      {block.language && (
+    <div
+      contentEditable={false}
+      className="ml-code-card group/code relative my-4 rounded-xl border bg-code-bg border-code-border overflow-hidden"
+    >
+      {editable ? (
+        <input
+          type="text"
+          value={langDraft}
+          placeholder="text"
+          aria-label={tr('代码块语言', 'Code block language')}
+          onChange={(e) => {
+            const nextLang = e.target.value.replace(/\s+/g, '');
+            setLangDraft(nextLang);
+            onCommitCodeBlock?.(nextLang, latestCodeRef.current);
+          }}
+          className="ml-code-lang absolute left-3 top-2 w-28 bg-transparent text-[10px] font-code uppercase tracking-wider text-ink-muted/75 focus:text-ink focus:outline-none"
+        />
+      ) : block.language ? (
         <span className="ml-code-lang absolute left-3 top-2 text-[10px] font-code uppercase tracking-wider text-ink-muted/70 select-none pointer-events-none">
           {block.language}
         </span>
-      )}
-      <button
-        type="button"
-        onClick={handleCopy}
-        aria-label="复制代码"
-        className="ml-code-copy no-print opacity-0 group-hover/code:opacity-100 focus:opacity-100 absolute right-2.5 top-2 inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-ui bg-surface border border-hairline text-ink-secondary hover:text-ink transition-opacity cursor-pointer"
-      >
-        {copied ? (
-          <>
-            <Check className="w-3 h-3" aria-hidden="true" />
-            <span>已复制</span>
-          </>
-        ) : (
-          <>
-            <Copy className="w-3 h-3" aria-hidden="true" />
-            <span>复制</span>
-          </>
-        )}
-      </button>
-      <pre className={`!my-0 !border-0 !rounded-none !shadow-none ${block.language ? '!pt-8' : ''}`}>
-        <code>
-          {block.codeTokens.map((tok, i) => {
-            const cls =
-              tok.type === 'keyword'
-                ? 'tok-kw'
-                : tok.type === 'property'
-                  ? 'tok-prop'
-                  : tok.type === 'string'
-                    ? 'tok-str'
-                    : tok.type === 'comment'
-                      ? 'tok-cmt'
-                      : tok.type === 'number'
-                        ? 'tok-num'
-                        : tok.type === 'punctuation'
-                          ? 'tok-punc'
-                          : '';
-            const content = searchQuery ? (
-              <HighlightedText
-                text={tok.value}
-                query={searchQuery}
-                caseSensitive={searchCaseSensitive}
-                isActiveBlock={isActiveSearchBlock}
-              />
-            ) : (
-              tok.value
-            );
-            return cls ? (
-              <span key={i} className={cls}>
-                {content}
-              </span>
-            ) : (
-              <React.Fragment key={i}>{content}</React.Fragment>
-            );
-          })}
-        </code>
-      </pre>
-    </div>
-  );
-};
+      ) : null}
 
-const MermaidDiagramCard: React.FC<{
-  block: Extract<ParsedBlock, { type: 'code' }>;
-  searchQuery?: string;
-  searchCaseSensitive?: boolean;
-  isActiveSearchBlock?: boolean;
-}> = ({ block, searchQuery, searchCaseSensitive, isActiveSearchBlock }) => {
-  const [showSource, setShowSource] = useState(false);
-  const model = useMemo(() => parseMermaidLight(block.code), [block.code]);
-
-  if (!model || showSource) {
-    return (
-      <div className="relative">
-        {model && (
+      <div className="ml-code-copy no-print opacity-0 group-hover/code:opacity-100 focus-within:opacity-100 absolute right-2.5 top-2 inline-flex items-center gap-1.5 transition-opacity">
+        {onExitRawCard && (
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              setShowSource(false);
+              onExitRawCard();
             }}
-            className="no-print absolute right-16 top-2 z-10 inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] bg-surface border border-hairline text-ink-secondary hover:text-ink cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-ui bg-surface border border-hairline text-ink-secondary hover:text-ink cursor-pointer"
           >
-            图表预览
+            {tr('卡片视图', 'Card View')}
           </button>
         )}
-        <CodeBlockCard
-          block={block}
-          searchQuery={searchQuery}
-          searchCaseSensitive={searchCaseSensitive}
-          isActiveSearchBlock={isActiveSearchBlock}
-        />
-      </div>
-    );
-  }
-
-  return (
-    <div className="group/mermaid relative my-4 rounded-xl border border-hairline bg-surface/60 p-4 overflow-x-auto">
-      <div className="flex items-center justify-between mb-2">
-        <span className="text-[10px] font-code uppercase tracking-wider text-ink-muted">
-          mermaid · {model.kind === 'flowchart' ? '流程图' : '时序图'}
-        </span>
         <button
           type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            setShowSource(true);
-          }}
-          className="no-print opacity-70 group-hover/mermaid:opacity-100 inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-hairline bg-surface text-[11px] text-ink-secondary hover:text-ink cursor-pointer"
+          onClick={handleCopy}
+          aria-label={tr('复制代码', 'Copy code')}
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-ui bg-surface border border-hairline text-ink-secondary hover:text-ink cursor-pointer"
         >
-          <Code2 className="w-3 h-3" aria-hidden="true" />
-          <span>源码</span>
+          {copied ? (
+            <>
+              <Check className="w-3 h-3" aria-hidden="true" />
+              <span>{tr('已复制', 'Copied')}</span>
+            </>
+          ) : (
+            <>
+              <Copy className="w-3 h-3" aria-hidden="true" />
+              <span>{tr('复制', 'Copy')}</span>
+            </>
+          )}
         </button>
       </div>
-      <svg
-        viewBox={`0 0 ${model.width} ${model.height}`}
-        className="w-full max-w-full h-auto mx-auto block text-ink"
-        style={{ minWidth: Math.min(model.width, 320), maxHeight: 480 }}
+
+      <pre
+        onClick={() => {
+          if (editable && !searchQuery && !editingCode) {
+            setEditingCode(true);
+          }
+        }}
+        className={`!my-0 !border-0 !rounded-none !shadow-none ${
+          hasHeaderBar ? '!pt-8' : ''
+        } ${editable && !searchQuery ? 'cursor-text' : ''}`}
       >
-        <defs>
-          <marker
-            id={`arrow-${block.id}`}
-            viewBox="0 0 10 10"
-            refX="9"
-            refY="5"
-            markerWidth="6"
-            markerHeight="6"
-            orient="auto-start-reverse"
-          >
-            <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-secondary)" />
-          </marker>
-        </defs>
-
-        {model.kind === 'flowchart' && (
-          <>
-            {model.edges.map((edge, idx) => {
-              const fromNode = model.nodes.find((n) => n.id === edge.from);
-              const toNode = model.nodes.find((n) => n.id === edge.to);
-              if (!fromNode || !toNode) return null;
-              let x1 = fromNode.x + fromNode.width / 2;
-              let y1 = fromNode.y + fromNode.height / 2;
-              let x2 = toNode.x + toNode.width / 2;
-              let y2 = toNode.y + toNode.height / 2;
-              if (model.direction === 'LR') {
-                x1 = fromNode.x + fromNode.width;
-                x2 = toNode.x;
-              } else {
-                y1 = fromNode.y + fromNode.height;
-                y2 = toNode.y;
+        {editable && !searchQuery && editingCode ? (
+          <code
+            ref={codeEditRef}
+            contentEditable
+            suppressContentEditableWarning
+            spellCheck={false}
+            role="textbox"
+            aria-multiline="true"
+            aria-label={tr('直接编辑代码块', 'Edit code block directly')}
+            onInput={() => {
+              const nextCode = (codeEditRef.current?.textContent || '').replace(
+                /\r\n/g,
+                '\n'
+              );
+              latestCodeRef.current = nextCode;
+              onCommitCodeBlock?.(langDraft, nextCode);
+            }}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === 'Tab') {
+                e.preventDefault();
+                document.execCommand('insertText', false, '  ');
+                return;
               }
-              const mx = (x1 + x2) / 2;
-              const my = (y1 + y2) / 2;
-              return (
-                <g key={`e-${idx}`}>
-                  <line
-                    x1={x1}
-                    y1={y1}
-                    x2={x2}
-                    y2={y2}
-                    stroke="var(--text-secondary)"
-                    strokeWidth={1.4}
-                    strokeDasharray={edge.dashed ? '4 4' : undefined}
-                    markerEnd={`url(#arrow-${block.id})`}
-                  />
-                  {edge.label && (
-                    <g>
-                      <rect
-                        x={mx - Math.min(60, edge.label.length * 6 + 8)}
-                        y={my - 10}
-                        width={Math.min(120, edge.label.length * 12 + 16)}
-                        height={18}
-                        rx={4}
-                        fill="var(--bg-canvas)"
-                      />
-                      <text
-                        x={mx}
-                        y={my + 3}
-                        textAnchor="middle"
-                        fontSize={11}
-                        fill="var(--text-secondary)"
-                      >
-                        {edge.label}
-                      </text>
-                    </g>
-                  )}
-                </g>
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                document.execCommand('insertText', false, '\n');
+                return;
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                codeEditRef.current?.blur();
+              }
+            }}
+            onPaste={(e) => {
+              e.preventDefault();
+              const plain = e.clipboardData?.getData('text/plain') || '';
+              if (plain) {
+                document.execCommand('insertText', false, plain);
+              }
+            }}
+            onBlur={() => {
+              setEditingCode(false);
+              onEditorBlur?.();
+            }}
+            className="block min-h-[1.5em] outline-none caret-accent whitespace-pre"
+          />
+        ) : (
+          <code>
+            {block.codeTokens.map((tok, i) => {
+              const cls =
+                tok.type === 'keyword'
+                  ? 'tok-kw'
+                  : tok.type === 'property'
+                    ? 'tok-prop'
+                    : tok.type === 'string'
+                      ? 'tok-str'
+                      : tok.type === 'comment'
+                        ? 'tok-cmt'
+                        : tok.type === 'number'
+                          ? 'tok-num'
+                          : tok.type === 'punctuation'
+                            ? 'tok-punc'
+                            : '';
+              const content = searchQuery ? (
+                <HighlightedText
+                  text={tok.value}
+                  query={searchQuery}
+                  caseSensitive={searchCaseSensitive}
+                  isActiveBlock={isActiveSearchBlock}
+                />
+              ) : (
+                tok.value
+              );
+              return cls ? (
+                <span key={i} className={cls}>
+                  {content}
+                </span>
+              ) : (
+                <React.Fragment key={i}>{content}</React.Fragment>
               );
             })}
-
-            {model.nodes.map((node) => {
-              const cx = node.x + node.width / 2;
-              const cy = node.y + node.height / 2;
-              return (
-                <g key={node.id}>
-                  {node.shape === 'diamond' ? (
-                    <polygon
-                      points={`${cx},${node.y} ${node.x + node.width},${cy} ${cx},${node.y + node.height} ${node.x},${cy}`}
-                      fill="var(--bg-surface)"
-                      stroke="var(--text-secondary)"
-                      strokeWidth={1.4}
-                    />
-                  ) : node.shape === 'circle' ? (
-                    <ellipse
-                      cx={cx}
-                      cy={cy}
-                      rx={node.width / 2}
-                      ry={node.height / 2}
-                      fill="var(--bg-surface)"
-                      stroke="var(--text-secondary)"
-                      strokeWidth={1.4}
-                    />
-                  ) : (
-                    <rect
-                      x={node.x}
-                      y={node.y}
-                      width={node.width}
-                      height={node.height}
-                      rx={node.shape === 'round' ? 18 : 8}
-                      fill="var(--bg-surface)"
-                      stroke="var(--text-secondary)"
-                      strokeWidth={1.4}
-                    />
-                  )}
-                  <text
-                    x={cx}
-                    y={cy + 4}
-                    textAnchor="middle"
-                    fontSize={12.5}
-                    fontWeight={500}
-                    fill="var(--text-primary)"
-                  >
-                    {node.label}
-                  </text>
-                </g>
-              );
-            })}
-          </>
+          </code>
         )}
-
-        {model.kind === 'sequence' && (
-          <>
-            {model.actors.map((actor) => (
-              <g key={actor.id}>
-                <line
-                  x1={actor.x}
-                  y1={50}
-                  x2={actor.x}
-                  y2={model.height - 46}
-                  stroke="var(--border-hairline)"
-                  strokeWidth={1.5}
-                  strokeDasharray="4 4"
-                />
-                <rect
-                  x={actor.x - 52}
-                  y={16}
-                  width={104}
-                  height={32}
-                  rx={6}
-                  fill="var(--bg-surface)"
-                  stroke="var(--text-secondary)"
-                  strokeWidth={1.3}
-                />
-                <text
-                  x={actor.x}
-                  y={36}
-                  textAnchor="middle"
-                  fontSize={12}
-                  fontWeight={500}
-                  fill="var(--text-primary)"
-                >
-                  {actor.label}
-                </text>
-                <rect
-                  x={actor.x - 52}
-                  y={model.height - 44}
-                  width={104}
-                  height={28}
-                  rx={6}
-                  fill="var(--bg-surface)"
-                  stroke="var(--border-hairline)"
-                  strokeWidth={1.2}
-                />
-                <text
-                  x={actor.x}
-                  y={model.height - 26}
-                  textAnchor="middle"
-                  fontSize={11.5}
-                  fill="var(--text-secondary)"
-                >
-                  {actor.label}
-                </text>
-              </g>
-            ))}
-
-            {model.messages.map((msg, idx) => {
-              const fromActor = model.actors.find((a) => a.id === msg.from);
-              const toActor = model.actors.find((a) => a.id === msg.to);
-              if (!fromActor || !toActor) return null;
-              const mx = (fromActor.x + toActor.x) / 2;
-              return (
-                <g key={`m-${idx}`}>
-                  <line
-                    x1={fromActor.x}
-                    y1={msg.y}
-                    x2={toActor.x}
-                    y2={msg.y}
-                    stroke="var(--text-secondary)"
-                    strokeWidth={1.4}
-                    strokeDasharray={msg.dashed ? '4 4' : undefined}
-                    markerEnd={`url(#arrow-${block.id})`}
-                  />
-                  {msg.text && (
-                    <text
-                      x={mx}
-                      y={msg.y - 7}
-                      textAnchor="middle"
-                      fontSize={11.5}
-                      fill="var(--text-primary)"
-                    >
-                      {msg.text}
-                    </text>
-                  )}
-                </g>
-              );
-            })}
-          </>
-        )}
-      </svg>
+      </pre>
     </div>
   );
 };
 
 interface MemoPreviewBlockProps {
   block: ParsedBlock;
-  interactive: boolean;
+  editableWidgets: boolean;
+  tableInteractive: boolean;
   enableRichDiagrams: boolean;
+  rawCurlCardOpen?: boolean;
+  onToggleCurlRaw?: (blockId: string) => void;
   imageAssets?: Record<string, string>;
   docFilePath?: string;
   searchQuery?: string;
   searchCaseSensitive?: boolean;
   isActiveSearchBlock: boolean;
-  dimmedByFocus?: boolean;
-  editingLineIndex: number | null;
   onToggleTask: (lineIndex: number) => void;
-  onStartEditLine: (lineIndex: number) => void;
-  renderInlineLineEditor?: (lineIndex: number) => React.ReactNode;
   onZoomImage: (resolvedSrc: string, alt: string) => void;
   onOpenRelativeDoc?: (href: string) => void;
-  onStartEditBlock: (block: ParsedBlock) => void;
-  onAppendTableRow: (startLine: number, endLine: number) => void;
-  onAppendTableCol: (startLine: number, endLine: number) => void;
+  onReplaceBlockLines: (
+    startLine: number,
+    endLine: number,
+    nextBlockRaw: string
+  ) => void;
+  onEditorBlur?: () => void;
 }
 
 const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
   ({
     block,
-    interactive,
+    editableWidgets,
+    tableInteractive,
     enableRichDiagrams,
+    rawCurlCardOpen = false,
+    onToggleCurlRaw,
     imageAssets,
     docFilePath,
     searchQuery,
     searchCaseSensitive,
     isActiveSearchBlock,
-    dimmedByFocus = false,
-    editingLineIndex,
     onToggleTask,
-    onStartEditLine,
-    renderInlineLineEditor,
     onZoomImage,
     onOpenRelativeDoc,
-    onStartEditBlock,
-    onAppendTableRow,
-    onAppendTableCol,
+    onReplaceBlockLines,
+    onEditorBlur,
   }) => {
+    const commitCodeBlock = useCallback(
+      (nextLang: string, nextCode: string) => {
+        const fence = nextCode.includes('```') ? '~~~~' : '```';
+        const nextRaw = `${fence}${nextLang}\n${nextCode}\n${fence}`;
+        onReplaceBlockLines(block.startLine, block.endLine, nextRaw);
+      },
+      [block.endLine, block.startLine, onReplaceBlockLines]
+    );
+
     const renderBody = () => {
       switch (block.type) {
         case 'frontmatter':
@@ -1241,13 +1155,23 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
             return (
               <MermaidDiagramCard
                 block={block}
-                searchQuery={searchQuery}
-                searchCaseSensitive={searchCaseSensitive}
-                isActiveSearchBlock={isActiveSearchBlock}
+                interactive={editableWidgets}
+                renderCodeFallback={() => (
+                  <CodeBlockCard
+                    block={block}
+                    editable={editableWidgets}
+                    onCommitCodeBlock={commitCodeBlock}
+                    onEditorBlur={onEditorBlur}
+                    searchQuery={searchQuery}
+                    searchCaseSensitive={searchCaseSensitive}
+                    isActiveSearchBlock={isActiveSearchBlock}
+                  />
+                )}
               />
             );
           }
           if (
+            !rawCurlCardOpen &&
             (langLower === 'curl' ||
               langLower === 'http' ||
               langLower === 'bash' ||
@@ -1261,7 +1185,9 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
               <CurlCardBlock
                 code={block.code}
                 onEditRaw={
-                  interactive ? () => onStartEditBlock(block) : undefined
+                  editableWidgets && onToggleCurlRaw
+                    ? () => onToggleCurlRaw(block.id)
+                    : undefined
                 }
               />
             );
@@ -1269,6 +1195,14 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
           return (
             <CodeBlockCard
               block={block}
+              editable={editableWidgets}
+              onCommitCodeBlock={commitCodeBlock}
+              onEditorBlur={onEditorBlur}
+              onExitRawCard={
+                rawCurlCardOpen && onToggleCurlRaw
+                  ? () => onToggleCurlRaw(block.id)
+                  : undefined
+              }
               searchQuery={searchQuery}
               searchCaseSensitive={searchCaseSensitive}
               isActiveSearchBlock={isActiveSearchBlock}
@@ -1277,7 +1211,19 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
         }
         case 'math':
           return enableRichDiagrams ? (
-            <MathFormulaView formula={block.formula} display={true} />
+            <MathFormulaView
+              formula={block.formula}
+              display={true}
+              editable={editableWidgets}
+              onEditorBlur={onEditorBlur}
+              onCommitFormula={(nextFormula) => {
+                onReplaceBlockLines(
+                  block.startLine,
+                  block.endLine,
+                  `$$\n${nextFormula}\n$$`
+                );
+              }}
+            />
           ) : (
             <pre>
               <code>{block.formula}</code>
@@ -1307,8 +1253,12 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
           const cfg = CALLOUT_STYLES[block.variant];
           const CalloutIcon = cfg.Icon;
           return (
-            <div className={`ml-callout my-4 rounded-xl border px-4 py-3 ${cfg.borderBg}`}>
-              <div className={`flex items-center gap-1.5 text-xs font-semibold mb-1.5 ${cfg.titleCls}`}>
+            <div
+              className={`ml-callout my-4 rounded-xl border px-4 py-3 ${cfg.borderBg}`}
+            >
+              <div
+                className={`flex items-center gap-1.5 text-xs font-semibold mb-1.5 ${cfg.titleCls}`}
+              >
                 <CalloutIcon className="w-3.5 h-3.5 shrink-0" />
                 <span>
                   <HighlightedText
@@ -1354,20 +1304,6 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
                     isActiveBlock={isActiveSearchBlock}
                   />
                 </span>
-                {interactive && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      e.preventDefault();
-                      onStartEditBlock(block);
-                    }}
-                    title="编辑折叠块源码"
-                    className="no-print opacity-0 group-hover/det:opacity-100 p-1 rounded text-ink-muted hover:text-ink cursor-pointer"
-                  >
-                    <Pencil className="w-3 h-3" aria-hidden="true" />
-                  </button>
-                )}
               </summary>
               <div className="mt-2 pt-2 border-t border-hairline/60 space-y-1.5 text-sm text-ink-secondary">
                 {block.paragraphs.map((p, idx) => (
@@ -1432,10 +1368,6 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
             <NestedListGroups
               groups={buildListTree(block.items)}
               onToggleTask={onToggleTask}
-              interactive={interactive}
-              editingLineIndex={editingLineIndex}
-              onStartEditLine={onStartEditLine}
-              renderInlineLineEditor={renderInlineLineEditor}
               imageAssets={imageAssets}
               docFilePath={docFilePath}
               enableRichDiagrams={enableRichDiagrams}
@@ -1448,148 +1380,67 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
           );
         case 'table':
           return (
-            <div className="group/tbl relative my-4">
-              <div className="ml-table-wrap overflow-x-auto">
-                <table>
-                  <thead>
-                    <tr>
-                      {block.headers.map((headerTokens, idx) => (
-                        <th key={idx} className={alignClass(block.alignments[idx])}>
-                          <InlineTokensView
-                            tokens={headerTokens}
-                            imageAssets={imageAssets}
-                            docFilePath={docFilePath}
-                            enableRichDiagrams={enableRichDiagrams}
-                            searchQuery={searchQuery}
-                            searchCaseSensitive={searchCaseSensitive}
-                            isActiveSearchBlock={isActiveSearchBlock}
-                            onZoomImage={onZoomImage}
-                            onOpenRelativeDoc={onOpenRelativeDoc}
-                          />
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {block.rows.map((row, rIdx) => (
-                      <tr key={rIdx}>
-                        {row.map((cellTokens, cIdx) => (
-                          <td
-                            key={cIdx}
-                            className={alignClass(block.alignments[cIdx])}
-                          >
-                            <InlineTokensView
-                              tokens={cellTokens}
-                              imageAssets={imageAssets}
-                              docFilePath={docFilePath}
-                              enableRichDiagrams={enableRichDiagrams}
-                              searchQuery={searchQuery}
-                              searchCaseSensitive={searchCaseSensitive}
-                              isActiveSearchBlock={isActiveSearchBlock}
-                              onZoomImage={onZoomImage}
-                              onOpenRelativeDoc={onOpenRelativeDoc}
-                            />
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              {interactive && (
-                <div className="no-print opacity-0 group-hover/tbl:opacity-100 focus-within:opacity-100 mt-1.5 flex items-center justify-end gap-1.5 transition-opacity">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onAppendTableRow(block.startLine, block.endLine);
-                    }}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-hairline bg-surface text-[11px] text-ink-secondary hover:text-ink hover:bg-subtle cursor-pointer"
-                  >
-                    <Plus className="w-3 h-3" aria-hidden="true" />
-                    <span>行</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onAppendTableCol(block.startLine, block.endLine);
-                    }}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-hairline bg-surface text-[11px] text-ink-secondary hover:text-ink hover:bg-subtle cursor-pointer"
-                  >
-                    <Plus className="w-3 h-3" aria-hidden="true" />
-                    <span>列</span>
-                  </button>
-                </div>
+            <InteractiveMarkdownTable
+              raw={block.raw}
+              editable={Boolean(editableWidgets || tableInteractive)}
+              imageAssets={imageAssets}
+              docFilePath={docFilePath}
+              onEditorBlur={onEditorBlur}
+              onCommitTableRaw={(nextTableRaw) =>
+                onReplaceBlockLines(
+                  block.startLine,
+                  block.endLine,
+                  nextTableRaw
+                )
+              }
+              renderCellTokens={(cellMarkdown) => (
+                <InlineTokensView
+                  tokens={parseInlineTokens(cellMarkdown)}
+                  imageAssets={imageAssets}
+                  docFilePath={docFilePath}
+                  enableRichDiagrams={enableRichDiagrams}
+                  searchQuery={searchQuery}
+                  searchCaseSensitive={searchCaseSensitive}
+                  isActiveSearchBlock={isActiveSearchBlock}
+                  onZoomImage={onZoomImage}
+                  onOpenRelativeDoc={onOpenRelativeDoc}
+                />
               )}
-            </div>
+            />
           );
       }
     };
-
-    if (!interactive) {
-      return (
-        <div
-          data-block-id={block.id}
-          data-start-line={block.startLine + 1}
-          data-end-line={block.endLine + 1}
-        >
-          {renderBody()}
-        </div>
-      );
-    }
 
     return (
       <div
         data-block-id={block.id}
         data-start-line={block.startLine + 1}
         data-end-line={block.endLine + 1}
-        role="button"
-        tabIndex={0}
-        aria-label={`点击编辑第 ${block.startLine + 1} 行内容`}
-        onClick={() => onStartEditBlock(block)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && e.target === e.currentTarget) {
-            e.preventDefault();
-            onStartEditBlock(block);
-          }
-        }}
-        className={`rounded-md -mx-2 px-2 transition-all hover:bg-subtle/40 cursor-text focus-visible:outline-1 focus-visible:outline-hairline ${
-          dimmedByFocus ? 'opacity-35 hover:opacity-80' : ''
-        }`}
       >
         {renderBody()}
       </div>
     );
   },
-  (prev, next) => {
-    const prevContainsEditingLine =
-      prev.editingLineIndex !== null &&
-      prev.editingLineIndex >= prev.block.startLine &&
-      prev.editingLineIndex <= prev.block.endLine;
-    const nextContainsEditingLine =
-      next.editingLineIndex !== null &&
-      next.editingLineIndex >= next.block.startLine &&
-      next.editingLineIndex <= next.block.endLine;
-    if (prevContainsEditingLine || nextContainsEditingLine) return false;
-    return (
-      prev.block.id === next.block.id &&
-      prev.block.raw === next.block.raw &&
-      prev.interactive === next.interactive &&
-      prev.enableRichDiagrams === next.enableRichDiagrams &&
-      prev.docFilePath === next.docFilePath &&
-      prev.imageAssets === next.imageAssets &&
-      prev.searchQuery === next.searchQuery &&
-      prev.searchCaseSensitive === next.searchCaseSensitive &&
-      prev.isActiveSearchBlock === next.isActiveSearchBlock &&
-      prev.dimmedByFocus === next.dimmedByFocus
-    );
-  }
+  (prev, next) =>
+    prev.block.id === next.block.id &&
+    prev.block.raw === next.block.raw &&
+    prev.editableWidgets === next.editableWidgets &&
+    prev.tableInteractive === next.tableInteractive &&
+    prev.enableRichDiagrams === next.enableRichDiagrams &&
+    prev.rawCurlCardOpen === next.rawCurlCardOpen &&
+    prev.docFilePath === next.docFilePath &&
+    prev.imageAssets === next.imageAssets &&
+    prev.searchQuery === next.searchQuery &&
+    prev.searchCaseSensitive === next.searchCaseSensitive &&
+    prev.isActiveSearchBlock === next.isActiveSearchBlock
 );
 
 MemoPreviewBlock.displayName = 'MemoPreviewBlock';
 
-export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreviewProps>(
+export const DirectPreview = React.forwardRef<
+  DirectPreviewHandle,
+  DirectPreviewProps
+>(
   (
     {
       markdown,
@@ -1602,10 +1453,10 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
       imageAssets,
       docFilePath,
       interactive,
+      tableInteractive = false,
       proseFontClass,
       canvasWidth = 'standard',
       enableRichDiagrams = true,
-      focusMode = false,
       isSplitPane = false,
       scrollRatio,
       searchQuery,
@@ -1616,20 +1467,23 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
   ) => {
     const { tr } = useI18n();
     const blocks = useMemo(() => parseMarkdownBlocks(markdown), [markdown]);
-    const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
-    const [editingLineIndex, setEditingLineIndex] = useState<number | null>(null);
-    const [draftRaw, setDraftRaw] = useState('');
-    const [appendingNew, setAppendingNew] = useState(false);
-    const [newParagraphDraft, setNewParagraphDraft] = useState('');
-    const [slashCursor, setSlashCursor] = useState<number>(0);
-    const [slashActiveIdx, setSlashActiveIdx] = useState<number>(0);
-    const [slashDismissed, setSlashDismissed] = useState<boolean>(false);
-    const [lightboxImage, setLightboxImage] = useState<LightboxImageTarget | null>(null);
-    const [blockHasSelection, setBlockHasSelection] = useState(false);
+    const [lightboxImage, setLightboxImage] =
+      useState<LightboxImageTarget | null>(null);
+    const [rawCurlIds, setRawCurlIds] = useState<Record<string, boolean>>({});
     const [visibleBlockLimit, setVisibleBlockLimit] = useState<number>(120);
-    const lazySentinelRef = useRef<HTMLDivElement>(null);
 
-    // Progressive lazy reveal for very long documents (> 120 blocks)
+    const scrollContainerRef = useRef<HTMLDivElement>(null);
+    const articleRef = useRef<HTMLElement>(null);
+    const lazySentinelRef = useRef<HTMLDivElement>(null);
+    const markdownRef = useRef(markdown);
+    markdownRef.current = markdown;
+    const onChangeRef = useRef(onChange);
+    onChangeRef.current = onChange;
+
+    const programmaticScrollUntilRef = useRef<number>(0);
+    const lastUserScrollAtRef = useRef<number>(0);
+
+    // Progressive lazy reveal for very long read-only documents (> 120 blocks)
     useEffect(() => {
       if (blocks.length <= 120) {
         setVisibleBlockLimit(120);
@@ -1641,7 +1495,7 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
     }, [activeSearchBlockId, blocks.length, searchQuery]);
 
     useEffect(() => {
-      if (blocks.length <= visibleBlockLimit) return;
+      if (interactive || blocks.length <= visibleBlockLimit) return;
       const sentinel = lazySentinelRef.current;
       if (!sentinel || typeof IntersectionObserver === 'undefined') return;
       const observer = new IntersectionObserver(
@@ -1654,95 +1508,7 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
       );
       observer.observe(sentinel);
       return () => observer.disconnect();
-    }, [blocks.length, visibleBlockLimit]);
-
-    const applyBlockInlineFormat = (
-      action: 'bold' | 'italic' | 'code' | 'highlight' | 'strike' | 'link'
-    ) => {
-      const ta = blockTextareaRef.current;
-      if (!ta) return;
-      if (action === 'highlight') {
-        const s = ta.selectionStart;
-        const e = ta.selectionEnd;
-        const selected = draftRaw.slice(s, e) || '高亮文本';
-        const wrapped = `==${selected}==`;
-        const nextVal = draftRaw.slice(0, s) + wrapped + draftRaw.slice(e);
-        setDraftRaw(nextVal);
-        requestAnimationFrame(() => {
-          ta.focus();
-          ta.setSelectionRange(s + 2, s + 2 + selected.length);
-          setBlockHasSelection(true);
-        });
-        return;
-      }
-      const res = applyFormatAction(draftRaw, ta.selectionStart, ta.selectionEnd, action);
-      setDraftRaw(res.value);
-      requestAnimationFrame(() => {
-        ta.focus();
-        ta.setSelectionRange(res.selectionStart, res.selectionEnd);
-        setBlockHasSelection(res.selectionStart !== res.selectionEnd);
-      });
-    };
-
-    const scrollContainerRef = useRef<HTMLDivElement>(null);
-    const articleRef = useRef<HTMLElement>(null);
-    const blockTextareaRef = useRef<HTMLTextAreaElement>(null);
-    const appendTextareaRef = useRef<HTMLTextAreaElement>(null);
-    const skipNextBlurRef = useRef(false);
-    const pendingCursorRef = useRef<'start' | 'end' | null>(null);
-    const markdownRef = useRef(markdown);
-    markdownRef.current = markdown;
-    const onChangeRef = useRef(onChange);
-    onChangeRef.current = onChange;
-    const blocksRef = useRef(blocks);
-    blocksRef.current = blocks;
-    const activeEditStateRef = useRef({
-      editingBlockId,
-      editingLineIndex,
-      draftRaw,
-      appendingNew,
-      newParagraphDraft,
-    });
-    activeEditStateRef.current = {
-      editingBlockId,
-      editingLineIndex,
-      draftRaw,
-      appendingNew,
-      newParagraphDraft,
-    };
-
-    useEffect(() => {
-      return () => {
-        if (skipNextBlurRef.current) return;
-        const st = activeEditStateRef.current;
-        const baseMd = markdownRef.current;
-        if (st.editingBlockId) {
-          const blk = blocksRef.current.find((b) => b.id === st.editingBlockId);
-          if (blk) {
-            const next = replaceBlockLines(baseMd, blk.startLine, blk.endLine, st.draftRaw);
-            if (next !== baseMd) {
-              onChangeRef.current(next);
-            }
-          }
-        } else if (st.editingLineIndex !== null) {
-          const next = replaceBlockLines(
-            baseMd,
-            st.editingLineIndex,
-            st.editingLineIndex,
-            st.draftRaw
-          );
-          if (next !== baseMd) {
-            onChangeRef.current(next);
-          }
-        } else if (st.appendingNew && st.newParagraphDraft.trim()) {
-          const sep =
-            baseMd.trim() === '' ? '' : baseMd.endsWith('\n\n') ? '' : '\n\n';
-          onChangeRef.current(`${baseMd}${sep}${st.newParagraphDraft}`);
-        }
-      };
-    }, []);
-    const programmaticScrollUntilRef = useRef<number>(0);
-    const lastUserScrollAtRef = useRef<number>(0);
+    }, [blocks.length, interactive, visibleBlockLimit]);
 
     useImperativeHandle(ref, () => ({
       scrollToLineSilent: (lineOneBased: number) => {
@@ -1768,12 +1534,16 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
           }
           const containerRect = container.getBoundingClientRect();
           const elRect = targetEl.getBoundingClientRect();
-          const blockOffsetTop = elRect.top - containerRect.top + container.scrollTop;
+          const blockOffsetTop =
+            elRect.top - containerRect.top + container.scrollTop;
           const blockStartLine = Number(targetEl.dataset.startLine || '1');
           const blockEndLine = Number(
             targetEl.dataset.endLine || String(blockStartLine)
           );
-          const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+          const maxScroll = Math.max(
+            0,
+            container.scrollHeight - container.clientHeight
+          );
           const targetTop = Math.min(
             maxScroll,
             computeInterpolatedBlockScrollTop({
@@ -1791,9 +1561,10 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
         };
 
         const targetIdx = blocks.findIndex(
-          (b) => lineOneBased >= b.startLine + 1 && lineOneBased <= b.endLine + 1
+          (b) =>
+            lineOneBased >= b.startLine + 1 && lineOneBased <= b.endLine + 1
         );
-        if (targetIdx >= visibleBlockLimit) {
+        if (!interactive && targetIdx >= visibleBlockLimit) {
           setVisibleBlockLimit(Math.min(blocks.length, targetIdx + 40));
           requestAnimationFrame(() => requestAnimationFrame(doScroll));
         } else {
@@ -1804,7 +1575,8 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
         const container = scrollContainerRef.current;
         if (!container) return 1;
         const containerRect = container.getBoundingClientRect();
-        const blockEls = container.querySelectorAll<HTMLElement>('[data-start-line]');
+        const blockEls =
+          container.querySelectorAll<HTMLElement>('[data-start-line]');
         for (const el of Array.from(blockEls)) {
           const rect = el.getBoundingClientRect();
           if (rect.bottom > containerRect.top + 16) {
@@ -1816,10 +1588,20 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
       selectAll: () => {
         const activeEl = document.activeElement;
         if (
-          activeEl instanceof HTMLTextAreaElement ||
-          activeEl instanceof HTMLInputElement
+          activeEl instanceof HTMLInputElement ||
+          activeEl instanceof HTMLTextAreaElement
         ) {
           activeEl.select();
+          return;
+        }
+        if (activeEl instanceof HTMLElement && activeEl.isContentEditable) {
+          const sel = window.getSelection();
+          if (sel) {
+            const range = document.createRange();
+            range.selectNodeContents(activeEl);
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
           return;
         }
         const article = articleRef.current;
@@ -1852,478 +1634,74 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
       }
     }, [activeSearchBlockId]);
 
-    useEffect(() => {
-      if (editingBlockId || editingLineIndex !== null) {
-        if (!pendingCursorRef.current) return;
-        const mode = pendingCursorRef.current;
-        pendingCursorRef.current = null;
-        requestAnimationFrame(() => {
-          const ta = blockTextareaRef.current;
-          if (!ta) return;
-          ta.focus({ preventScroll: true });
-          const pos = mode === 'end' ? ta.value.length : 0;
-          ta.setSelectionRange(pos, pos);
-        });
-      }
-    }, [editingBlockId, editingLineIndex]);
-
-    const startEditBlock = useCallback(
-      (block: ParsedBlock, cursorTarget?: 'start' | 'end') => {
-        if (!interactive) return;
-        if (!cursorTarget) {
-          const selection = window.getSelection();
-          if (selection && selection.toString().length > 0) {
-            return;
-          }
-        }
-        skipNextBlurRef.current = false;
-        pendingCursorRef.current = cursorTarget || null;
-        setAppendingNew(false);
-        setEditingLineIndex(null);
-        setEditingBlockId(block.id);
-        setDraftRaw(block.raw);
-        setSlashDismissed(false);
-      },
-      [interactive]
-    );
-
-    const startEditLine = useCallback(
-      (lineIndex: number) => {
-        if (!interactive) return;
-        const lines = markdownRef.current.replace(/\r\n/g, '\n').split('\n');
-        if (lineIndex < 0 || lineIndex >= lines.length) return;
-        skipNextBlurRef.current = false;
-        pendingCursorRef.current = 'end';
-        setAppendingNew(false);
-        setEditingBlockId(null);
-        setEditingLineIndex(lineIndex);
-        setDraftRaw(lines[lineIndex]);
-        setSlashDismissed(false);
-      },
-      [interactive]
-    );
-
-    const commitBlockEdit = (block: ParsedBlock, nextText: string = draftRaw) => {
-      if (skipNextBlurRef.current) {
-        skipNextBlurRef.current = false;
-        return;
-      }
-      const next = replaceBlockLines(
-        markdown,
-        block.startLine,
-        block.endLine,
-        nextText
-      );
-      if (next !== markdown) {
-        onChange(next);
-      }
-      setEditingBlockId(null);
-      setSlashDismissed(false);
-      onEditorBlur?.();
-    };
-
-    const commitLineEdit = (lineIndex: number, nextText: string = draftRaw) => {
-      if (skipNextBlurRef.current) {
-        skipNextBlurRef.current = false;
-        return;
-      }
-      const next = replaceBlockLines(markdown, lineIndex, lineIndex, nextText);
-      if (next !== markdown) {
-        onChange(next);
-      }
-      setEditingLineIndex(null);
-      setSlashDismissed(false);
-      onEditorBlur?.();
-    };
-
-    const cancelBlockEdit = () => {
-      skipNextBlurRef.current = true;
-      setEditingBlockId(null);
-      setEditingLineIndex(null);
-      setDraftRaw('');
-      setSlashDismissed(false);
-    };
-
-    const commitNewParagraph = () => {
-      if (skipNextBlurRef.current) {
-        skipNextBlurRef.current = false;
-        return;
-      }
-      const trimmed = newParagraphDraft.trim();
-      if (trimmed) {
-        const separator =
-          markdown.trim() === '' ? '' : markdown.endsWith('\n\n') ? '' : '\n\n';
-        onChange(`${markdown}${separator}${newParagraphDraft}`);
-      }
-      setNewParagraphDraft('');
-      setAppendingNew(false);
-      setSlashDismissed(false);
-      onEditorBlur?.();
-    };
-
-    const cancelNewParagraph = () => {
-      skipNextBlurRef.current = true;
-      setNewParagraphDraft('');
-      setAppendingNew(false);
-      setSlashDismissed(false);
-    };
-
-    const activeDraftText = editingBlockId
-      ? draftRaw
-      : appendingNew
-        ? newParagraphDraft
-        : '';
-    const activeSlashTrigger = useMemo(() => {
-      if ((!editingBlockId && !appendingNew) || slashDismissed) return null;
-      return detectSlashTrigger(activeDraftText, slashCursor);
-    }, [activeDraftText, appendingNew, editingBlockId, slashCursor, slashDismissed]);
-
-    const activeSlashItems = useMemo(() => {
-      if (!activeSlashTrigger) return [];
-      return filterSlashCommands(activeSlashTrigger.query);
-    }, [activeSlashTrigger]);
-
-    const applyPreviewSlashCommand = (item: SlashCommandItem) => {
-      if (!activeSlashTrigger) return;
-      const cleaned =
-        activeDraftText.slice(0, activeSlashTrigger.triggerStart) +
-        activeDraftText.slice(activeSlashTrigger.triggerEnd);
-      const res = applyFormatAction(
-        cleaned,
-        activeSlashTrigger.triggerStart,
-        activeSlashTrigger.triggerStart,
-        item.action
-      );
-      setSlashDismissed(false);
-      if (editingBlockId) {
-        setDraftRaw(res.value);
-        setSlashCursor(res.selectionEnd);
-        requestAnimationFrame(() => {
-          blockTextareaRef.current?.focus();
-          blockTextareaRef.current?.setSelectionRange(
-            res.selectionStart,
-            res.selectionEnd
-          );
-        });
-      } else if (appendingNew) {
-        setNewParagraphDraft(res.value);
-        setSlashCursor(res.selectionEnd);
-        requestAnimationFrame(() => {
-          appendTextareaRef.current?.focus();
-          appendTextareaRef.current?.setSelectionRange(
-            res.selectionStart,
-            res.selectionEnd
-          );
-        });
-      }
-    };
-
-    const handleTextareaImagePaste = async (
-      e: React.ClipboardEvent<HTMLTextAreaElement>,
-      target: 'block' | 'append'
-    ) => {
-      const el = e.currentTarget;
-      const selStart = el.selectionStart;
-      const selEnd = el.selectionEnd;
-
-      const items = Array.from(e.clipboardData?.files || []).filter((f) =>
-        f.type.startsWith('image/')
-      );
-      if (items.length > 0 && onPasteImages) {
-        e.preventDefault();
-        e.stopPropagation();
-
-        const uploaded = await onPasteImages(items);
-        if (uploaded.length === 0) return;
-
-        const applyTo = (prev: string) => {
-          let current = prev;
-          let cursorStart = selStart;
-          let cursorEnd = selEnd;
-          for (const item of uploaded) {
-            const res = insertImageMarkdown(
-              current,
-              cursorStart,
-              cursorEnd,
-              item.altText,
-              item.markdownSrc
-            );
-            current = res.value;
-            cursorStart = res.selectionStart;
-            cursorEnd = res.selectionEnd;
-          }
-          return { value: current, cursor: cursorEnd };
-        };
-
-        if (target === 'block') {
-          let nextCursor = selStart;
-          setDraftRaw((prev) => {
-            const res = applyTo(prev);
-            nextCursor = res.cursor;
-            return res.value;
-          });
-          requestAnimationFrame(() => {
-            if (blockTextareaRef.current) {
-              blockTextareaRef.current.focus();
-              blockTextareaRef.current.setSelectionRange(nextCursor, nextCursor);
-            }
-          });
-        } else {
-          let nextCursor = selStart;
-          setNewParagraphDraft((prev) => {
-            const res = applyTo(prev);
-            nextCursor = res.cursor;
-            return res.value;
-          });
-          requestAnimationFrame(() => {
-            if (appendTextareaRef.current) {
-              appendTextareaRef.current.focus();
-              appendTextareaRef.current.setSelectionRange(nextCursor, nextCursor);
-            }
-          });
-        }
-        return;
-      }
-
-      // Auto-detect pasted cURL commands and wrap as ```curl card block
-      const html = e.clipboardData?.getData('text/html') || '';
-      const plain = e.clipboardData?.getData('text/plain') || '';
-      if (isCurlCommandText(plain)) {
-        const currentVal = target === 'block' ? draftRaw : newParagraphDraft;
-        const alreadyFenced = currentVal.trimStart().startsWith('```');
-        if (!alreadyFenced) {
-          e.preventDefault();
-          e.stopPropagation();
-          const wrapped = wrapCurlAsMarkdownBlock(plain);
-          if (target === 'append' && !currentVal.trim()) {
-            const trimmedBase = markdownRef.current.replace(/\s+$/, '');
-            const nextMd = trimmedBase
-              ? `${trimmedBase}\n\n${wrapped}\n`
-              : `${wrapped}\n`;
-            onChangeRef.current(nextMd);
-            setNewParagraphDraft('');
-            setAppendingNew(false);
-            return;
-          }
-          if (target === 'block') {
-            const nextVal =
-              currentVal.slice(0, selStart) +
-              wrapped +
-              currentVal.slice(selEnd);
-            setDraftRaw(nextVal);
-            const nextCursor = selStart + wrapped.length;
-            requestAnimationFrame(() => {
-              if (blockTextareaRef.current) {
-                blockTextareaRef.current.focus();
-                blockTextareaRef.current.setSelectionRange(nextCursor, nextCursor);
-              }
-            });
-          } else {
-            const nextVal =
-              currentVal.slice(0, selStart) +
-              wrapped +
-              currentVal.slice(selEnd);
-            setNewParagraphDraft(nextVal);
-            const nextCursor = selStart + wrapped.length;
-            requestAnimationFrame(() => {
-              if (appendTextareaRef.current) {
-                appendTextareaRef.current.focus();
-                appendTextareaRef.current.setSelectionRange(nextCursor, nextCursor);
-              }
-            });
-          }
-          return;
-        }
-      }
-
-      // Feishu Docs / DingTalk Docs / rich HTML clipboard conversion
-      const converted = html ? convertClipboardHtmlToMarkdown(html, plain) : null;
-      if (!converted) return;
-
-      e.preventDefault();
-      e.stopPropagation();
-
-      const insertConverted = (prev: string) => {
-        const nextVal = prev.slice(0, selStart) + converted + prev.slice(selEnd);
-        return { value: nextVal, cursor: selStart + converted.length };
-      };
-
-      if (target === 'block') {
-        let nextCursor = selStart + converted.length;
-        setDraftRaw((prev) => {
-          const res = insertConverted(prev);
-          nextCursor = res.cursor;
-          return res.value;
-        });
-        requestAnimationFrame(() => {
-          if (blockTextareaRef.current) {
-            blockTextareaRef.current.focus();
-            blockTextareaRef.current.setSelectionRange(nextCursor, nextCursor);
-          }
-        });
-      } else {
-        let nextCursor = selStart + converted.length;
-        setNewParagraphDraft((prev) => {
-          const res = insertConverted(prev);
-          nextCursor = res.cursor;
-          return res.value;
-        });
-        requestAnimationFrame(() => {
-          if (appendTextareaRef.current) {
-            appendTextareaRef.current.focus();
-            appendTextareaRef.current.setSelectionRange(nextCursor, nextCursor);
-          }
-        });
-      }
-    };
-
     const handleTaskToggle = useCallback((lineIndex: number) => {
-      onChangeRef.current(toggleTaskAtLine(markdownRef.current, lineIndex));
-    }, []);
-
-    const handleAppendTableRow = useCallback((startLine: number, endLine: number) => {
-      onChangeRef.current(appendTableRow(markdownRef.current, startLine, endLine));
-    }, []);
-
-    const handleAppendTableCol = useCallback((startLine: number, endLine: number) => {
-      onChangeRef.current(appendTableColumn(markdownRef.current, startLine, endLine));
-    }, []);
-
-    const handleSharedTextareaKeyDown = (
-      e: React.KeyboardEvent<HTMLTextAreaElement>,
-      currentText: string,
-      setText: (next: string) => void
-    ): boolean => {
-      const ta = e.currentTarget;
-      const isMod = e.metaKey || e.ctrlKey;
-
-      const applyEditRes = (res: TextEditResult) => {
-        setText(res.value);
-        setSlashCursor(res.selectionEnd);
-        requestAnimationFrame(() => {
-          ta.focus();
-          ta.setSelectionRange(res.selectionStart, res.selectionEnd);
-        });
-      };
-
-      if (isMod && !e.altKey && !e.shiftKey) {
-        const key = e.key.toLowerCase();
-        const formatMap: Record<string, 'bold' | 'italic' | 'code' | 'link'> = {
-          b: 'bold',
-          i: 'italic',
-          e: 'code',
-          k: 'link',
-        };
-        const action = formatMap[key];
-        if (action) {
-          e.preventDefault();
-          applyEditRes(
-            applyFormatAction(currentText, ta.selectionStart, ta.selectionEnd, action)
-          );
-          return true;
-        }
+      const next = toggleTaskAtLine(markdownRef.current, lineIndex);
+      if (next !== markdownRef.current) {
+        markdownRef.current = next;
+        onChangeRef.current(next);
       }
+    }, []);
 
-      if (e.key === 'Tab') {
-        e.preventDefault();
-        const sStart = Math.min(ta.selectionStart, ta.selectionEnd);
-        const sEnd = Math.max(ta.selectionStart, ta.selectionEnd);
-        if (sStart === sEnd || !currentText.slice(sStart, sEnd).includes('\n')) {
-          const cellJump = navigateTableCell(currentText, ta.selectionStart, e.shiftKey);
-          if (cellJump) {
-            ta.setSelectionRange(cellJump.selectionStart, cellJump.selectionEnd);
-            return true;
-          }
-        }
-        applyEditRes(indentLines(currentText, ta.selectionStart, ta.selectionEnd, e.shiftKey));
-        return true;
-      }
-
-      if (e.key === 'Backspace' && !isMod && !e.altKey) {
-        const pairBs = handlePairBackspace(
-          currentText,
-          [{ anchor: ta.selectionStart, focus: ta.selectionEnd }],
-          0
+    const handleReplaceBlockLines = useCallback(
+      (startLine: number, endLine: number, nextBlockRaw: string) => {
+        const next = replaceBlockLines(
+          markdownRef.current,
+          startLine,
+          endLine,
+          nextBlockRaw
         );
-        if (pairBs) {
-          e.preventDefault();
-          const sel = pairBs.selections[0];
-          applyEditRes({
-            value: pairBs.value,
-            selectionStart: sel.anchor,
-            selectionEnd: sel.focus,
-          });
-          return true;
+        if (next !== markdownRef.current) {
+          markdownRef.current = next;
+          onChangeRef.current(next);
         }
-      }
-
-      if (!isMod && !e.altKey && e.key.length === 1) {
-        const pairRes = handlePairKey(
-          currentText,
-          [{ anchor: ta.selectionStart, focus: ta.selectionEnd }],
-          e.key,
-          0
-        );
-        if (pairRes) {
-          e.preventDefault();
-          const sel = pairRes.selections[0];
-          applyEditRes({
-            value: pairRes.value,
-            selectionStart: sel.anchor,
-            selectionEnd: sel.focus,
-          });
-          return true;
-        }
-      }
-
-      if (e.key === 'Enter' && !isMod && !e.shiftKey && ta.selectionStart === ta.selectionEnd) {
-        const smart = handleSmartEnter(currentText, ta.selectionStart);
-        if (smart) {
-          e.preventDefault();
-          applyEditRes(smart);
-          return true;
-        }
-      }
-
-      return false;
-    };
-
-    const renderInlineLineEditor = useCallback(
-      (lineIndex: number) => (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="rounded-lg bg-subtle/70 border border-hairline px-2.5 py-1.5"
-        >
-          <textarea
-            ref={blockTextareaRef}
-            data-md-image-paste="true"
-            aria-label={`编辑第 ${lineIndex + 1} 行列表项`}
-            autoFocus
-            rows={Math.max(1, draftRaw.split('\n').length)}
-            value={draftRaw}
-            onChange={(e) => setDraftRaw(e.target.value)}
-            onPaste={(e) => void handleTextareaImagePaste(e, 'block')}
-            onBlur={() => commitLineEdit(lineIndex)}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return;
-              if (handleSharedTextareaKeyDown(e, draftRaw, setDraftRaw)) return;
-              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                e.preventDefault();
-                commitLineEdit(lineIndex);
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                cancelBlockEdit();
-              }
-            }}
-            className="w-full resize-none bg-transparent text-ink caret-accent font-code text-[14.5px] leading-[1.65] focus:outline-none"
-          />
-          <div className="mt-0.5 text-[10px] text-ink-muted/70 text-right select-none">
-            Tab 缩进 · Enter 续写 · Esc 取消
-          </div>
-        </div>
-      ),
-      [draftRaw, markdown]
+      },
+      []
     );
+
+    const handleCommitProseSegment = useCallback(
+      (
+        startLine: number,
+        endLine: number,
+        nextSegmentMarkdown: string,
+        isTrailingEmpty: boolean
+      ) => {
+        const currentMd = markdownRef.current.replace(/\r\n/g, '\n');
+        let nextDoc: string;
+
+        if (isTrailingEmpty) {
+          if (!nextSegmentMarkdown.trim()) return;
+          if (!currentMd.trim()) {
+            nextDoc = nextSegmentMarkdown;
+          } else {
+            const baseLines = currentMd.split('\n');
+            const trimmedEndIdx = Math.min(endLine, baseLines.length - 1);
+            const prefix = baseLines.slice(0, trimmedEndIdx + 1).join('\n');
+            nextDoc = `${prefix}\n\n${nextSegmentMarkdown}`;
+          }
+        } else {
+          nextDoc = replaceBlockLines(
+            currentMd,
+            startLine,
+            endLine,
+            nextSegmentMarkdown
+          );
+        }
+
+        if (nextDoc !== markdownRef.current) {
+          markdownRef.current = nextDoc;
+          onChangeRef.current(nextDoc);
+        }
+      },
+      []
+    );
+
+    const handleToggleCurlRaw = useCallback((blockId: string) => {
+      setRawCurlIds((prev) => ({ ...prev, [blockId]: !prev[blockId] }));
+    }, []);
+
+    const handleZoomImage = useCallback((src: string, alt: string) => {
+      setLightboxImage({ src, alt });
+    }, []);
 
     const maxWidthClass = isSplitPane
       ? 'max-w-none'
@@ -2333,9 +1711,27 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
           ? 'max-w-[920px]'
           : 'max-w-[740px]';
 
-    const handleZoomImage = useCallback((src: string, alt: string) => {
-      setLightboxImage({ src, alt });
-    }, []);
+    // True frameless WYSIWYG canvas active when `interactive` is true and no search highlight overlay is active
+    const useWysiwygCanvas = Boolean(interactive && !searchQuery);
+
+    const wysiwygSegments = useMemo(
+      () =>
+        useWysiwygCanvas ? groupBlocksForWysiwyg(markdown, blocks) : [],
+      [blocks, markdown, useWysiwygCanvas]
+    );
+
+    const needsTrailingProseCanvas = useMemo(() => {
+      if (!useWysiwygCanvas) return false;
+      if (blocks.length === 0) return true;
+      return !isProseEditableBlock(blocks[blocks.length - 1]);
+    }, [blocks, useWysiwygCanvas]);
+
+    const trailingAnchorEndLine =
+      blocks.length > 0 ? blocks[blocks.length - 1].endLine : 0;
+    const trailingSegmentKey =
+      blocks.length === 0
+        ? 'seg-prose-0'
+        : `seg-prose-${trailingAnchorEndLine + 2}`;
 
     return (
       <>
@@ -2366,7 +1762,8 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
             lastUserScrollAtRef.current = now;
             const container = scrollContainerRef.current;
             const containerRect = container.getBoundingClientRect();
-            const blockEls = container.querySelectorAll<HTMLElement>('[data-start-line]');
+            const blockEls =
+              container.querySelectorAll<HTMLElement>('[data-start-line]');
             for (const el of Array.from(blockEls)) {
               const rect = el.getBoundingClientRect();
               if (rect.bottom > containerRect.top + 16) {
@@ -2381,432 +1778,133 @@ export const DirectPreview = React.forwardRef<DirectPreviewHandle, DirectPreview
             ref={articleRef}
             className={`w-full ${maxWidthClass} px-6 sm:px-10 md:px-12 pt-10 md:pt-12 pb-[38vh] md-prose ${proseFontClass}`}
           >
-            {blocks.slice(0, visibleBlockLimit).map((block, blockIdx) => {
-              const isEditing = interactive && editingBlockId === block.id;
-              const isEditingAnything = Boolean(
-                editingBlockId !== null || editingLineIndex !== null || appendingNew
-              );
-
-              if (isEditing) {
-                const rowCount = Math.max(1, draftRaw.split('\n').length);
-                return (
-                  <div
-                    key={block.id}
-                    data-block-id={block.id}
-                    data-start-line={block.startLine + 1}
-                    data-end-line={block.endLine + 1}
-                    className="relative my-2 -mx-3 px-3 py-2 rounded-lg bg-subtle/70 border border-hairline"
-                  >
-                    {blockHasSelection && (
-                      <div
-                        role="toolbar"
-                        aria-label="选中文字快捷格式"
-                        onMouseDown={(e) => e.preventDefault()}
-                        className="no-print absolute -top-9 left-3 z-20 inline-flex items-center gap-0.5 rounded-lg border border-hairline bg-surface px-1 py-0.5 shadow-md text-ink-secondary"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => applyBlockInlineFormat('bold')}
-                          title="加粗 (Ctrl+B)"
-                          className="w-6 h-6 rounded flex items-center justify-center hover:bg-subtle hover:text-ink cursor-pointer"
-                        >
-                          <Bold className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => applyBlockInlineFormat('italic')}
-                          title="斜体 (Ctrl+I)"
-                          className="w-6 h-6 rounded flex items-center justify-center hover:bg-subtle hover:text-ink cursor-pointer"
-                        >
-                          <Italic className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => applyBlockInlineFormat('strike')}
-                          title="删除线"
-                          className="w-6 h-6 rounded flex items-center justify-center hover:bg-subtle hover:text-ink cursor-pointer"
-                        >
-                          <Strikethrough className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => applyBlockInlineFormat('code')}
-                          title="行内代码 (Ctrl+E)"
-                          className="w-6 h-6 rounded flex items-center justify-center hover:bg-subtle hover:text-ink cursor-pointer"
-                        >
-                          <Code2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => applyBlockInlineFormat('highlight')}
-                          title="高亮标注"
-                          className="w-6 h-6 rounded flex items-center justify-center hover:bg-subtle hover:text-ink cursor-pointer"
-                        >
-                          <Highlighter className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => applyBlockInlineFormat('link')}
-                          title="插入链接 (Ctrl+K)"
-                          className="w-6 h-6 rounded flex items-center justify-center hover:bg-subtle hover:text-ink cursor-pointer"
-                        >
-                          <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                      </div>
-                    )}
-                    <textarea
-                      ref={blockTextareaRef}
-                      data-md-image-paste="true"
-                      aria-label={`编辑第 ${block.startLine + 1} 行 Markdown`}
-                      autoFocus
-                      rows={rowCount}
-                      value={draftRaw}
-                      onChange={(e) => {
-                        setSlashDismissed(false);
-                        setSlashActiveIdx(0);
-                        setSlashCursor(e.currentTarget.selectionStart);
-                        setBlockHasSelection(
-                          e.currentTarget.selectionStart !== e.currentTarget.selectionEnd
-                        );
-                        setDraftRaw(e.target.value);
-                      }}
-                      onSelect={(e) => {
-                        setSlashCursor(e.currentTarget.selectionStart);
-                        setBlockHasSelection(
-                          e.currentTarget.selectionStart !== e.currentTarget.selectionEnd
-                        );
-                      }}
-                      onPaste={(e) => void handleTextareaImagePaste(e, 'block')}
-                      onBlur={() => {
-                        setBlockHasSelection(false);
-                        commitBlockEdit(block);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.nativeEvent.isComposing) return;
-                        if (activeSlashTrigger && activeSlashItems.length > 0) {
-                          if (e.key === 'ArrowDown') {
-                            e.preventDefault();
-                            setSlashActiveIdx(
-                              (idx) => (idx + 1) % activeSlashItems.length
-                            );
-                            return;
-                          }
-                          if (e.key === 'ArrowUp') {
-                            e.preventDefault();
-                            setSlashActiveIdx(
-                              (idx) =>
-                                (idx - 1 + activeSlashItems.length) %
-                                activeSlashItems.length
-                            );
-                            return;
-                          }
-                          if (e.key === 'Enter' || e.key === 'Tab') {
-                            e.preventDefault();
-                            applyPreviewSlashCommand(
-                              activeSlashItems[slashActiveIdx] || activeSlashItems[0]
-                            );
-                            return;
-                          }
-                          if (e.key === 'Escape') {
-                            e.preventDefault();
-                            setSlashDismissed(true);
-                            return;
-                          }
-                        }
-
-                        const ta = e.currentTarget;
-                        if (
-                          e.key === 'ArrowUp' &&
-                          ta.selectionStart === ta.selectionEnd &&
-                          !draftRaw.slice(0, ta.selectionStart).includes('\n') &&
-                          blockIdx > 0
-                        ) {
-                          e.preventDefault();
-                          const prevBlock = blocks[blockIdx - 1];
-                          skipNextBlurRef.current = true;
-                          const nextDoc = replaceBlockLines(
-                            markdown,
-                            block.startLine,
-                            block.endLine,
-                            draftRaw
-                          );
-                          onChange(nextDoc);
-                          startEditBlock(prevBlock, 'end');
-                          return;
-                        }
-
-                        if (
-                          e.key === 'ArrowDown' &&
-                          ta.selectionStart === ta.selectionEnd &&
-                          !draftRaw.slice(ta.selectionEnd).includes('\n') &&
-                          blockIdx < blocks.length - 1
-                        ) {
-                          e.preventDefault();
-                          const nextBlock = blocks[blockIdx + 1];
-                          skipNextBlurRef.current = true;
-                          const nextDoc = replaceBlockLines(
-                            markdown,
-                            block.startLine,
-                            block.endLine,
-                            draftRaw
-                          );
-                          onChange(nextDoc);
-                          startEditBlock(nextBlock, 'start');
-                          return;
-                        }
-
-                        if (
-                          e.key === 'Backspace' &&
-                          ta.selectionStart === 0 &&
-                          ta.selectionEnd === 0 &&
-                          blockIdx > 0
-                        ) {
-                          const prevBlock = blocks[blockIdx - 1];
-                          const canMergeText =
-                            draftRaw.trim() !== '' &&
-                            (prevBlock.type === 'paragraph' ||
-                              prevBlock.type === 'heading' ||
-                              prevBlock.type === 'blockquote') &&
-                            (block.type === 'paragraph' || block.type === 'heading');
-                          if (draftRaw === '' || canMergeText) {
-                            e.preventDefault();
-                            skipNextBlurRef.current = true;
-                            const mergedRaw = canMergeText
-                              ? `${prevBlock.raw}${draftRaw.replace(/^#{1,6}\s+/, '')}`
-                              : prevBlock.raw;
-                            const nextDoc = replaceBlockLines(
-                              markdown,
-                              prevBlock.startLine,
-                              block.endLine,
-                              mergedRaw
-                            );
-                            onChange(nextDoc);
-                            startEditBlock(
-                              {
-                                ...prevBlock,
-                                raw: mergedRaw,
-                                endLine:
-                                  prevBlock.startLine + mergedRaw.split('\n').length - 1,
-                              },
-                              'end'
-                            );
-                            return;
-                          }
-                        }
-
-                        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                          e.preventDefault();
-                          commitBlockEdit(block);
-                          return;
-                        }
-                        if (e.key === 'Escape') {
-                          e.preventDefault();
-                          cancelBlockEdit();
-                          return;
-                        }
-                        handleSharedTextareaKeyDown(e, draftRaw, setDraftRaw);
-                      }}
-                      className="w-full resize-none bg-transparent text-ink caret-accent font-code text-[14.5px] leading-[1.75] focus:outline-none"
-                    />
-                    <div className="mt-1 flex items-center justify-end text-[10px] text-ink-muted/70 select-none">
-                      / 插入 · Ctrl+B/I/E/K · Tab 缩进/切格 · Ctrl+Enter 保存
-                    </div>
-                    {activeSlashTrigger && activeSlashItems.length > 0 && (
-                      <SlashMenuPopup
-                        items={activeSlashItems}
-                        activeIndex={slashActiveIdx}
-                        position={{ left: 12, top: Math.max(48, rowCount * 25 + 16) }}
-                        onSelect={applyPreviewSlashCommand}
-                        onHover={setSlashActiveIdx}
+            {useWysiwygCanvas ? (
+              <>
+                {wysiwygSegments.map((seg) => {
+                  if (seg.kind === 'prose') {
+                    return (
+                      <WysiwygProseSegment
+                        key={seg.id}
+                        segmentId={seg.id}
+                        startLine={seg.startLine}
+                        endLine={seg.endLine}
+                        blocks={seg.blocks}
+                        raw={seg.raw}
+                        hasOtherSegments={wysiwygSegments.length > 1}
+                        ariaLabel={tr(
+                          'Markdown 所见即所得正文编辑区',
+                          'Markdown WYSIWYG document editor'
+                        )}
+                        imageAssets={imageAssets}
+                        docFilePath={docFilePath}
+                        onPasteImages={onPasteImages}
+                        onOpenRelativeDoc={onOpenRelativeDoc}
+                        onZoomImage={handleZoomImage}
+                        onCommitSegment={handleCommitProseSegment}
+                        onEditorBlur={onEditorBlur}
                       />
-                    )}
-                  </div>
-                );
-              }
+                    );
+                  }
 
-              return (
-                <MemoPreviewBlock
-                  key={block.id}
-                  block={block}
-                  interactive={interactive}
-                  enableRichDiagrams={enableRichDiagrams}
-                  imageAssets={imageAssets}
-                  docFilePath={docFilePath}
-                  searchQuery={searchQuery}
-                  searchCaseSensitive={searchCaseSensitive}
-                  isActiveSearchBlock={Boolean(
-                    activeSearchBlockId && activeSearchBlockId === block.id
-                  )}
-                  dimmedByFocus={Boolean(
-                    focusMode &&
-                      interactive &&
-                      isEditingAnything &&
-                      !(
-                        editingLineIndex !== null &&
-                        editingLineIndex >= block.startLine &&
-                        editingLineIndex <= block.endLine
-                      )
-                  )}
-                  editingLineIndex={editingLineIndex}
-                  onToggleTask={handleTaskToggle}
-                  onStartEditLine={startEditLine}
-                  renderInlineLineEditor={renderInlineLineEditor}
-                  onZoomImage={handleZoomImage}
-                  onOpenRelativeDoc={onOpenRelativeDoc}
-                  onStartEditBlock={startEditBlock}
-                  onAppendTableRow={handleAppendTableRow}
-                  onAppendTableCol={handleAppendTableCol}
-                />
-              );
-            })}
-
-            {blocks.length > visibleBlockLimit && (
-              <div
-                ref={lazySentinelRef}
-                className="no-print py-4 text-center text-xs text-ink-muted"
-              >
-                正在按屏加载后续内容（已渲染 {visibleBlockLimit} / {blocks.length} 块）...
-              </div>
-            )}
-
-            {/* Quiet Click-to-Append Area at Bottom of Direct Preview */}
-            {interactive && (
-              <div className="mt-2">
-                {appendingNew ? (
-                  <div className="relative my-2 -mx-3 px-3 py-2 rounded-lg bg-subtle/70 border border-hairline">
-                    <textarea
-                      ref={appendTextareaRef}
-                      data-md-image-paste="true"
-                      aria-label={tr('继续输入新段落', 'Append new paragraph')}
-                      autoFocus
-                      rows={Math.max(2, newParagraphDraft.split('\n').length)}
-                      value={newParagraphDraft}
-                      onChange={(e) => {
-                        setSlashDismissed(false);
-                        setSlashActiveIdx(0);
-                        setSlashCursor(e.currentTarget.selectionStart);
-                        setNewParagraphDraft(e.target.value);
-                      }}
-                      onSelect={(e) => setSlashCursor(e.currentTarget.selectionStart)}
-                      onPaste={(e) => void handleTextareaImagePaste(e, 'append')}
-                      onBlur={commitNewParagraph}
-                      placeholder={tr(
-                        '输入 Markdown 或 / 插入语法块...',
-                        'Type Markdown or / to insert block...'
-                      )}
-                      onKeyDown={(e) => {
-                        if (e.nativeEvent.isComposing) return;
-                        if (activeSlashTrigger && activeSlashItems.length > 0) {
-                          if (e.key === 'ArrowDown') {
-                            e.preventDefault();
-                            setSlashActiveIdx(
-                              (idx) => (idx + 1) % activeSlashItems.length
-                            );
-                            return;
-                          }
-                          if (e.key === 'ArrowUp') {
-                            e.preventDefault();
-                            setSlashActiveIdx(
-                              (idx) =>
-                                (idx - 1 + activeSlashItems.length) %
-                                activeSlashItems.length
-                            );
-                            return;
-                          }
-                          if (e.key === 'Enter' || e.key === 'Tab') {
-                            e.preventDefault();
-                            applyPreviewSlashCommand(
-                              activeSlashItems[slashActiveIdx] || activeSlashItems[0]
-                            );
-                            return;
-                          }
-                          if (e.key === 'Escape') {
-                            e.preventDefault();
-                            setSlashDismissed(true);
-                            return;
-                          }
-                        }
-
-                        const ta = e.currentTarget;
-                        if (
-                          e.key === 'ArrowUp' &&
-                          ta.selectionStart === ta.selectionEnd &&
-                          !newParagraphDraft.slice(0, ta.selectionStart).includes('\n') &&
-                          blocks.length > 0
-                        ) {
-                          e.preventDefault();
-                          const lastBlock = blocks[blocks.length - 1];
-                          skipNextBlurRef.current = true;
-                          if (newParagraphDraft.trim()) {
-                            const sep =
-                              markdown.trim() === ''
-                                ? ''
-                                : markdown.endsWith('\n\n')
-                                  ? ''
-                                  : '\n\n';
-                            onChange(`${markdown}${sep}${newParagraphDraft}`);
-                          }
-                          setNewParagraphDraft('');
-                          startEditBlock(lastBlock, 'end');
-                          return;
-                        }
-
-                        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                          e.preventDefault();
-                          commitNewParagraph();
-                          return;
-                        }
-                        if (e.key === 'Escape') {
-                          e.preventDefault();
-                          cancelNewParagraph();
-                          return;
-                        }
-                        handleSharedTextareaKeyDown(
-                          e,
-                          newParagraphDraft,
-                          setNewParagraphDraft
-                        );
-                      }}
-                      className="w-full resize-none bg-transparent text-ink caret-accent font-code text-[14.5px] leading-[1.75] focus:outline-none"
+                  return (
+                    <MemoPreviewBlock
+                      key={seg.block.id}
+                      block={seg.block}
+                      editableWidgets={true}
+                      tableInteractive={true}
+                      enableRichDiagrams={enableRichDiagrams}
+                      rawCurlCardOpen={Boolean(rawCurlIds[seg.block.id])}
+                      onToggleCurlRaw={handleToggleCurlRaw}
+                      imageAssets={imageAssets}
+                      docFilePath={docFilePath}
+                      searchQuery={undefined}
+                      searchCaseSensitive={searchCaseSensitive}
+                      isActiveSearchBlock={false}
+                      onToggleTask={handleTaskToggle}
+                      onZoomImage={handleZoomImage}
+                      onOpenRelativeDoc={onOpenRelativeDoc}
+                      onReplaceBlockLines={handleReplaceBlockLines}
+                      onEditorBlur={onEditorBlur}
                     />
-                    <div className="mt-1 flex items-center justify-end text-[10px] text-ink-muted/70 select-none">
-                      {tr(
-                        '/ 插入 · ↑ 返回上块 · Ctrl+Enter 保存 · Esc 取消',
-                        '/ Insert · ↑ Prev block · Ctrl+Enter Save · Esc Cancel'
-                      )}
-                    </div>
-                    {activeSlashTrigger && activeSlashItems.length > 0 && (
-                      <SlashMenuPopup
-                        items={activeSlashItems}
-                        activeIndex={slashActiveIdx}
-                        position={{
-                          left: 12,
-                          top: Math.max(
-                            60,
-                            newParagraphDraft.split('\n').length * 25 + 16
-                          ),
-                        }}
-                        onSelect={applyPreviewSlashCommand}
-                        onHover={setSlashActiveIdx}
-                      />
-                    )}
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    aria-label={tr('继续输入新段落', 'Append new paragraph')}
-                    onClick={() => {
-                      skipNextBlurRef.current = false;
-                      setAppendingNew(true);
-                    }}
-                    className="w-full min-h-[120px] text-left text-sm text-ink-muted/40 hover:text-ink-muted/70 transition-colors cursor-text focus:outline-none pt-2"
-                  >
-                    {blocks.length === 0
-                      ? tr('点击此处开始输入 Markdown...', 'Click here to start typing Markdown...')
-                      : ''}
-                  </button>
+                  );
+                })}
+
+                {needsTrailingProseCanvas && (
+                  <WysiwygProseSegment
+                    key={trailingSegmentKey}
+                    segmentId={trailingSegmentKey}
+                    startLine={
+                      blocks.length === 0 ? 0 : trailingAnchorEndLine + 2
+                    }
+                    endLine={trailingAnchorEndLine}
+                    blocks={[]}
+                    raw=""
+                    isTrailingEmpty={true}
+                    isEmptyDocument={blocks.length === 0}
+                    placeholder={
+                      blocks.length === 0
+                        ? tr(
+                            '直接在此输入正文，或输入 / 插入标题、表格、代码块…',
+                            'Start typing directly, or type / to insert headings, tables, code...'
+                          )
+                        : ''
+                    }
+                    ariaLabel={
+                      blocks.length === 0
+                        ? tr(
+                            'Markdown 所见即所得正文编辑区',
+                            'Markdown WYSIWYG document editor'
+                          )
+                        : tr('继续输入正文', 'Continue typing document')
+                    }
+                    imageAssets={imageAssets}
+                    docFilePath={docFilePath}
+                    onPasteImages={onPasteImages}
+                    onOpenRelativeDoc={onOpenRelativeDoc}
+                    onZoomImage={handleZoomImage}
+                    onCommitSegment={handleCommitProseSegment}
+                    onEditorBlur={onEditorBlur}
+                  />
                 )}
-              </div>
+              </>
+            ) : (
+              <>
+                {blocks.slice(0, visibleBlockLimit).map((block) => (
+                  <MemoPreviewBlock
+                    key={block.id}
+                    block={block}
+                    editableWidgets={false}
+                    tableInteractive={tableInteractive}
+                    enableRichDiagrams={enableRichDiagrams}
+                    rawCurlCardOpen={Boolean(rawCurlIds[block.id])}
+                    onToggleCurlRaw={handleToggleCurlRaw}
+                    imageAssets={imageAssets}
+                    docFilePath={docFilePath}
+                    searchQuery={searchQuery}
+                    searchCaseSensitive={searchCaseSensitive}
+                    isActiveSearchBlock={Boolean(
+                      activeSearchBlockId && activeSearchBlockId === block.id
+                    )}
+                    onToggleTask={handleTaskToggle}
+                    onZoomImage={handleZoomImage}
+                    onOpenRelativeDoc={onOpenRelativeDoc}
+                    onReplaceBlockLines={handleReplaceBlockLines}
+                    onEditorBlur={onEditorBlur}
+                  />
+                ))}
+
+                {blocks.length > visibleBlockLimit && (
+                  <div
+                    ref={lazySentinelRef}
+                    className="no-print py-4 text-center text-xs text-ink-muted"
+                  >
+                    {tr(
+                      `正在按屏加载后续内容（已渲染 ${visibleBlockLimit} / ${blocks.length} 块）...`,
+                      `Loading remaining sections (${visibleBlockLimit} / ${blocks.length} blocks)...`
+                    )}
+                  </div>
+                )}
+              </>
             )}
           </article>
         </div>
