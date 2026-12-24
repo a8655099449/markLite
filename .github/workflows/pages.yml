@@ -1,0 +1,76 @@
+name: Deploy GitHub Pages Website & Web Demo
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'website/**'
+      - 'src/**'
+      - 'public/**'
+      - 'index.html'
+      - 'vite.config.ts'
+      - 'docs/screenshots/**'
+      - '.github/workflows/pages.yml'
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: marklite-pages
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build online Web Demo (/app/)
+        env:
+          VITE_BASE_PATH: /markLite/app/
+          VITE_GITHUB_REPO: ${{ github.repository }}
+        run: npm run build
+
+      - name: Assemble GitHub Pages static site
+        run: |
+          rm -rf _site
+          mkdir -p _site/app _site/screenshots
+          cp -r website/* _site/
+          cp public/favicon.svg _site/favicon.svg
+          cp src-tauri/icons/128x128.png _site/logo.png
+          cp -r dist/* _site/app/
+          if compgen -G "docs/screenshots/*.png" > /dev/null || compgen -G "docs/screenshots/*.jpg" > /dev/null || compgen -G "docs/screenshots/*.webp" > /dev/null || compgen -G "docs/screenshots/*.gif" > /dev/null; then
+            cp docs/screenshots/*.{png,jpg,jpeg,webp,gif} _site/screenshots/ 2>/dev/null || true
+          fi
+          touch _site/.nojekyll
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: '_site'
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

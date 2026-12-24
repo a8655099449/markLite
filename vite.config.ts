@@ -8,7 +8,7 @@ export default defineConfig(() => {
   const pdfJsRoot = path.resolve(import.meta.dirname, 'node_modules/pdfjs-dist');
 
   return {
-    base: process.env.DESKTOP_BUILD === 'true' ? './' : '/',
+    base: process.env.DESKTOP_BUILD === 'true' ? './' : (process.env.VITE_BASE_PATH || '/'),
     plugins: [
       react(),
       tailwindcss(),

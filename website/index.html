@@ -1,0 +1,1699 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <title>MarkLite — 开源免费的 Typora 级所见即所得 Markdown 编辑器 · 轻量本地工作台</title>
+    <meta
+      name="description"
+      content="MarkLite 是一款基于 Tauri v2 + Rust 打造的开源免费 Markdown 编辑器（Windows 安装包仅 ~2 MB，macOS ~3 MB）。支持真·所见即所得编辑、104 款主题、Mermaid 图表，一站秒开 Word/Excel/PDF/EPUB/DXF/图片，内置待办看板、日记本与全局启动器，100% 本地离线零追踪。"
+    />
+    <meta
+      name="keywords"
+      content="MarkLite,Markdown编辑器,Typora免费替代,开源Markdown,Tauri,所见即所得,WYSIWYG,轻量级编辑器,本地笔记,Mermaid,DXF看图,待办看板"
+    />
+    <meta property="og:title" content="MarkLite — 开源免费的 Typora 级 Markdown 编辑器 (~2 MB)" />
+    <meta
+      property="og:description"
+      content="基于 Tauri v2 + Rust 构建，Windows 仅 ~2 MB。真·所见即所得写作、104 款视觉主题、全格式本地秒开、待办看板、日记本与全局启动器，MIT 免费开源。"
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://a8655099449.github.io/markLite/" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "MarkLite",
+        "applicationCategory": "ProductivityApplication",
+        "operatingSystem": "Windows, macOS",
+        "softwareVersion": "0.7.0",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "license": "https://opensource.org/licenses/MIT",
+        "url": "https://a8655099449.github.io/markLite/",
+        "downloadUrl": "https://github.com/a8655099449/markLite/releases/latest",
+        "description": "Open-source, local-first WYSIWYG Markdown editor & ultra-light all-in-one desktop workspace built with Tauri v2 and Rust."
+      }
+    </script>
+    <style>
+      :root {
+        --bg: #faf9f6;
+        --bg-soft: #f2efe9;
+        --surface: #ffffff;
+        --surface-hover: #fcfbf9;
+        --ink: #18181b;
+        --ink-secondary: #52525b;
+        --ink-muted: #71717a;
+        --border: rgba(24, 24, 27, 0.1);
+        --border-strong: rgba(24, 24, 27, 0.18);
+        --accent: #2563eb;
+        --accent-hover: #1d4ed8;
+        --accent-soft: rgba(37, 99, 235, 0.09);
+        --green: #15803d;
+        --green-soft: rgba(21, 128, 61, 0.1);
+        --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
+        --shadow-md: 0 12px 32px rgba(24, 24, 27, 0.07);
+        --shadow-lg: 0 24px 64px rgba(24, 24, 27, 0.12);
+        --radius: 16px;
+        --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+        --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      }
+
+      [data-theme="dark"] {
+        --bg: #0f1115;
+        --bg-soft: #161920;
+        --surface: #181b22;
+        --surface-hover: #1f232c;
+        --ink: #f4f4f5;
+        --ink-secondary: #a1a1aa;
+        --ink-muted: #71717a;
+        --border: rgba(255, 255, 255, 0.1);
+        --border-strong: rgba(255, 255, 255, 0.18);
+        --accent: #3b82f6;
+        --accent-hover: #60a5fa;
+        --accent-soft: rgba(59, 130, 246, 0.16);
+        --green: #4ade80;
+        --green-soft: rgba(74, 222, 128, 0.14);
+        --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+        --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.32);
+        --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.48);
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html {
+        scroll-behavior: smooth;
+      }
+
+      body {
+        margin: 0;
+        font-family: var(--font-sans);
+        background: var(--bg);
+        color: var(--ink);
+        line-height: 1.65;
+        -webkit-font-smoothing: antialiased;
+        transition: background 0.2s ease, color 0.2s ease;
+      }
+
+      a {
+        color: inherit;
+        text-decoration: none;
+      }
+
+      .container {
+        max-width: 1120px;
+        margin: 0 auto;
+        padding: 0 24px;
+      }
+
+      /* Navbar */
+      .navbar {
+        position: sticky;
+        top: 0;
+        z-index: 50;
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+        background: color-mix(in srgb, var(--bg) 82%, transparent);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .navbar-inner {
+        height: 64px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 700;
+        font-size: 18px;
+        letter-spacing: -0.02em;
+      }
+
+      .brand img {
+        width: 30px;
+        height: 30px;
+        border-radius: 7px;
+      }
+
+      .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 24px;
+        font-size: 14px;
+        color: var(--ink-secondary);
+      }
+
+      .nav-links a:hover {
+        color: var(--ink);
+      }
+
+      .nav-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .icon-btn {
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--ink-secondary);
+        height: 34px;
+        padding: 0 11px;
+        border-radius: 9px;
+        font-size: 13px;
+        font-weight: 500;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        transition: all 0.15s ease;
+      }
+
+      .icon-btn:hover {
+        color: var(--ink);
+        border-color: var(--border-strong);
+        background: var(--surface-hover);
+      }
+
+      /* Hero */
+      .hero {
+        padding: 72px 0 56px;
+        text-align: center;
+        position: relative;
+        overflow: hidden;
+      }
+
+      .hero-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 14px;
+        border-radius: 999px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        box-shadow: var(--shadow-sm);
+        font-size: 13px;
+        color: var(--ink-secondary);
+        margin-bottom: 22px;
+      }
+
+      .hero-badge .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--green);
+      }
+
+      .hero h1 {
+        margin: 0 auto 18px;
+        max-width: 860px;
+        font-size: clamp(34px, 5vw, 56px);
+        line-height: 1.15;
+        letter-spacing: -0.03em;
+        font-weight: 800;
+      }
+
+      .hero h1 .accent {
+        background: linear-gradient(120deg, #2563eb, #7c3aed);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+
+      .hero-sub {
+        margin: 0 auto 30px;
+        max-width: 680px;
+        font-size: 17px;
+        color: var(--ink-secondary);
+      }
+
+      .hero-cta {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 12px;
+        margin-bottom: 16px;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        height: 46px;
+        padding: 0 22px;
+        border-radius: 12px;
+        font-size: 15px;
+        font-weight: 600;
+        cursor: pointer;
+        border: 1px solid transparent;
+        transition: all 0.16s ease;
+      }
+
+      .btn-primary {
+        background: var(--accent);
+        color: #ffffff;
+        box-shadow: 0 8px 20px rgba(37, 99, 235, 0.25);
+      }
+
+      .btn-primary:hover {
+        background: var(--accent-hover);
+        transform: translateY(-1px);
+      }
+
+      .btn-secondary {
+        background: var(--surface);
+        color: var(--ink);
+        border-color: var(--border-strong);
+        box-shadow: var(--shadow-sm);
+      }
+
+      .btn-secondary:hover {
+        background: var(--surface-hover);
+        transform: translateY(-1px);
+      }
+
+      .hero-meta {
+        font-size: 13px;
+        color: var(--ink-muted);
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 8px 16px;
+        margin-bottom: 44px;
+      }
+
+      .hero-meta a {
+        color: var(--ink-secondary);
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+
+      .hero-meta a:hover {
+        color: var(--accent);
+      }
+
+      /* Interactive Window Preview */
+      .preview-shell {
+        max-width: 980px;
+        margin: 0 auto;
+        border-radius: 18px;
+        border: 1px solid var(--border-strong);
+        background: var(--surface);
+        box-shadow: var(--shadow-lg);
+        overflow: hidden;
+        text-align: left;
+      }
+
+      .preview-topbar {
+        height: 42px;
+        padding: 0 14px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        border-bottom: 1px solid var(--border);
+        background: var(--bg-soft);
+        font-size: 12px;
+        color: var(--ink-secondary);
+      }
+
+      .window-dots {
+        display: flex;
+        gap: 6px;
+      }
+
+      .window-dots span {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: var(--border-strong);
+      }
+
+      .preview-tabs {
+        display: flex;
+        gap: 6px;
+        overflow-x: auto;
+      }
+
+      .preview-tab {
+        padding: 4px 10px;
+        border-radius: 7px;
+        font-size: 12px;
+        cursor: pointer;
+        border: 1px solid transparent;
+        background: transparent;
+        color: var(--ink-secondary);
+      }
+
+      .preview-tab.active {
+        background: var(--surface);
+        color: var(--ink);
+        border-color: var(--border);
+        font-weight: 600;
+      }
+
+      .theme-pills {
+        display: flex;
+        gap: 6px;
+      }
+
+      .theme-pill {
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        border: 2px solid transparent;
+        cursor: pointer;
+        padding: 0;
+      }
+
+      .theme-pill.active {
+        border-color: var(--accent);
+        transform: scale(1.1);
+      }
+
+      .preview-body {
+        display: grid;
+        grid-template-columns: 220px 1fr;
+        min-height: 410px;
+        transition: background 0.2s ease, color 0.2s ease;
+      }
+
+      .preview-sidebar {
+        border-right: 1px solid rgba(128, 128, 128, 0.16);
+        padding: 14px 10px;
+        font-size: 12.5px;
+      }
+
+      .preview-sidebar-title {
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        opacity: 0.55;
+        padding: 0 8px 8px;
+      }
+
+      .file-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 6px 8px;
+        border-radius: 7px;
+        margin-bottom: 2px;
+        opacity: 0.85;
+      }
+
+      .file-item.active {
+        background: rgba(37, 99, 235, 0.12);
+        color: #2563eb;
+        font-weight: 600;
+        opacity: 1;
+      }
+
+      .file-tag {
+        font-size: 10px;
+        font-family: var(--font-mono);
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: rgba(128, 128, 128, 0.14);
+        opacity: 0.85;
+      }
+
+      .preview-editor {
+        padding: 28px 36px;
+      }
+
+      .preview-editor h2 {
+        margin: 0 0 12px;
+        font-size: 24px;
+        letter-spacing: -0.02em;
+      }
+
+      .preview-editor p {
+        margin: 0 0 14px;
+        font-size: 14.5px;
+        opacity: 0.88;
+      }
+
+      .mock-callout {
+        padding: 12px 14px;
+        border-left: 3px solid #2563eb;
+        background: rgba(37, 99, 235, 0.08);
+        border-radius: 0 8px 8px 0;
+        font-size: 13.5px;
+        margin-bottom: 16px;
+      }
+
+      .mock-mermaid {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        flex-wrap: wrap;
+        padding: 16px;
+        border-radius: 10px;
+        border: 1px dashed rgba(128, 128, 128, 0.35);
+        margin-bottom: 16px;
+        font-size: 12.5px;
+      }
+
+      .mock-node {
+        padding: 7px 12px;
+        border-radius: 8px;
+        border: 1px solid rgba(37, 99, 235, 0.4);
+        background: rgba(37, 99, 235, 0.08);
+        font-weight: 600;
+      }
+
+      .mock-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13px;
+      }
+
+      .mock-table th,
+      .mock-table td {
+        padding: 8px 10px;
+        border: 1px solid rgba(128, 128, 128, 0.22);
+        text-align: left;
+      }
+
+      .mock-table th {
+        background: rgba(128, 128, 128, 0.08);
+      }
+
+      /* Stats Strip */
+      .stats {
+        padding: 28px 0 48px;
+      }
+
+      .stats-grid {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 16px;
+      }
+
+      .stat-card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 22px 20px;
+        text-align: center;
+        box-shadow: var(--shadow-sm);
+      }
+
+      .stat-value {
+        font-size: 30px;
+        font-weight: 800;
+        letter-spacing: -0.03em;
+        margin-bottom: 4px;
+      }
+
+      .stat-label {
+        font-size: 13.5px;
+        color: var(--ink-secondary);
+      }
+
+      /* Sections */
+      section {
+        padding: 64px 0;
+      }
+
+      .section-head {
+        text-align: center;
+        max-width: 680px;
+        margin: 0 auto 42px;
+      }
+
+      .section-eyebrow {
+        font-size: 12.5px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--accent);
+        margin-bottom: 8px;
+      }
+
+      .section-head h2 {
+        margin: 0 0 10px;
+        font-size: clamp(26px, 3.5vw, 36px);
+        letter-spacing: -0.025em;
+        line-height: 1.22;
+      }
+
+      .section-head p {
+        margin: 0;
+        color: var(--ink-secondary);
+        font-size: 15.5px;
+      }
+
+      /* Bento Features */
+      .bento-grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 18px;
+      }
+
+      .feature-card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 24px;
+        box-shadow: var(--shadow-sm);
+        transition: transform 0.16s ease, border-color 0.16s ease;
+      }
+
+      .feature-card:hover {
+        transform: translateY(-2px);
+        border-color: var(--border-strong);
+      }
+
+      .feature-icon {
+        width: 40px;
+        height: 40px;
+        border-radius: 11px;
+        background: var(--accent-soft);
+        color: var(--accent);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 18px;
+        margin-bottom: 14px;
+      }
+
+      .feature-card h3 {
+        margin: 0 0 8px;
+        font-size: 17px;
+        letter-spacing: -0.015em;
+      }
+
+      .feature-card p {
+        margin: 0;
+        font-size: 14px;
+        color: var(--ink-secondary);
+        line-height: 1.65;
+      }
+
+      .chip-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 14px;
+      }
+
+      .chip {
+        font-size: 11.5px;
+        font-family: var(--font-mono);
+        padding: 2px 8px;
+        border-radius: 6px;
+        background: var(--bg-soft);
+        color: var(--ink-secondary);
+        border: 1px solid var(--border);
+      }
+
+      /* Comparison */
+      .table-wrap {
+        overflow-x: auto;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        box-shadow: var(--shadow-sm);
+      }
+
+      .compare-table {
+        width: 100%;
+        border-collapse: collapse;
+        min-width: 640px;
+      }
+
+      .compare-table th,
+      .compare-table td {
+        padding: 15px 18px;
+        border-bottom: 1px solid var(--border);
+        text-align: left;
+        font-size: 14px;
+      }
+
+      .compare-table tr:last-child td {
+        border-bottom: none;
+      }
+
+      .compare-table th {
+        background: var(--bg-soft);
+        font-weight: 700;
+        font-size: 13.5px;
+      }
+
+      .compare-table .highlight-col {
+        background: var(--accent-soft);
+        font-weight: 600;
+        color: var(--ink);
+      }
+
+      /* Download Section */
+      .download-panel {
+        background: var(--surface);
+        border: 1px solid var(--border-strong);
+        border-radius: 20px;
+        padding: 32px;
+        box-shadow: var(--shadow-md);
+      }
+
+      .release-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding-bottom: 20px;
+        margin-bottom: 24px;
+        border-bottom: 1px solid var(--border);
+      }
+
+      .release-version {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 700;
+        font-size: 18px;
+      }
+
+      .pill-green {
+        font-size: 12px;
+        font-weight: 600;
+        padding: 3px 10px;
+        border-radius: 999px;
+        background: var(--green-soft);
+        color: var(--green);
+      }
+
+      .download-grid {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 18px;
+      }
+
+      .dl-card {
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 22px;
+        background: var(--bg);
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        gap: 14px;
+      }
+
+      .dl-card.recommended {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 1px var(--accent-soft);
+      }
+
+      .dl-card h3 {
+        margin: 0 0 6px;
+        font-size: 17px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .dl-card p {
+        margin: 0;
+        font-size: 13.5px;
+        color: var(--ink-secondary);
+      }
+
+      .dl-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+
+      .cmd-box {
+        margin-top: 18px;
+        padding: 14px 16px;
+        border-radius: 12px;
+        background: var(--bg);
+        border: 1px solid var(--border);
+      }
+
+      .cmd-box-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 8px;
+        font-size: 13px;
+        color: var(--ink-secondary);
+      }
+
+      .cmd-code {
+        font-family: var(--font-mono);
+        font-size: 12.5px;
+        word-break: break-all;
+        color: var(--ink);
+        display: block;
+      }
+
+      /* FAQ */
+      .faq-grid {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 16px;
+      }
+
+      .faq-item {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 20px 22px;
+      }
+
+      .faq-item h3 {
+        margin: 0 0 8px;
+        font-size: 15.5px;
+      }
+
+      .faq-item p {
+        margin: 0;
+        font-size: 13.8px;
+        color: var(--ink-secondary);
+      }
+
+      /* Footer */
+      footer {
+        border-top: 1px solid var(--border);
+        padding: 36px 0 48px;
+        color: var(--ink-muted);
+        font-size: 13.5px;
+      }
+
+      .footer-inner {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+
+      .footer-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 18px;
+      }
+
+      .footer-links a:hover {
+        color: var(--ink);
+      }
+
+      @media (max-width: 900px) {
+        .bento-grid {
+          grid-template-columns: repeat(2, 1fr);
+        }
+        .stats-grid {
+          grid-template-columns: repeat(2, 1fr);
+        }
+        .download-grid,
+        .faq-grid {
+          grid-template-columns: 1fr;
+        }
+        .preview-body {
+          grid-template-columns: 1fr;
+        }
+        .preview-sidebar {
+          display: none;
+        }
+        .nav-links {
+          display: none;
+        }
+      }
+
+      @media (max-width: 560px) {
+        .bento-grid {
+          grid-template-columns: 1fr;
+        }
+        .preview-editor {
+          padding: 20px;
+        }
+        .download-panel {
+          padding: 20px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="navbar">
+      <div class="container navbar-inner">
+        <a class="brand" href="#">
+          <img src="./logo.png" alt="MarkLite" onerror="this.style.display='none'" />
+          <span>MarkLite</span>
+        </a>
+        <nav class="nav-links">
+          <a href="#features" data-i18n="navFeatures">核心特性</a>
+          <a href="#compare" data-i18n="navCompare">对比优势</a>
+          <a href="#download" data-i18n="navDownload">下载客户端</a>
+          <a href="#faq" data-i18n="navFaq">常见问题</a>
+          <a href="./app/" data-i18n="navDemo">在线试用</a>
+        </nav>
+        <div class="nav-actions">
+          <button class="icon-btn" id="langToggle" type="button">EN</button>
+          <button class="icon-btn" id="themeToggle" type="button" aria-label="Toggle theme">🌙</button>
+          <a
+            class="icon-btn"
+            href="https://github.com/a8655099449/markLite"
+            target="_blank"
+            rel="noopener"
+          >
+            ★ GitHub
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="container">
+          <div class="hero-badge">
+            <span class="dot"></span>
+            <span id="heroBadgeText">v0.7.0 · MIT 永久免费开源 · 100% 本地离线零追踪</span>
+          </div>
+
+          <h1 data-i18n-html="heroTitle">
+            开源免费的 <span class="accent">Typora 级</span> Markdown 编辑器<br />
+            与 ~2 MB 本地全能工作台
+          </h1>
+
+          <p class="hero-sub" data-i18n="heroSub">
+            基于 Tauri v2 + Rust 打造。把注意力交还给文字：无边框真·所见即所得写作、104 款视觉风格、Word/Excel/PDF/CAD/图片全格式秒开，内置待办看板、日记本与全局启动器。
+          </p>
+
+          <div class="hero-cta">
+            <a id="primaryDownloadBtn" class="btn btn-primary" href="#download">
+              ⬇ 下载桌面客户端 (~2 MB)
+            </a>
+            <a class="btn btn-secondary" href="./app/" data-i18n="tryOnlineBtn">
+              ⚡ 免安装在线试用
+            </a>
+          </div>
+
+          <div class="hero-meta">
+            <span id="osHint">已优先为你匹配国内高速镜像源（releases.kkjss.top）</span>
+            <a href="#download" data-i18n="allPlatformsLink">全部平台与便携版</a>
+            <a
+              href="https://github.com/a8655099449/markLite/releases/latest"
+              target="_blank"
+              rel="noopener"
+            >
+              GitHub Releases
+            </a>
+          </div>
+
+          <!-- Interactive Editor Preview -->
+          <div class="preview-shell" aria-label="MarkLite Interactive Preview">
+            <div class="preview-topbar">
+              <div class="window-dots" aria-hidden="true">
+                <span></span><span></span><span></span>
+              </div>
+              <div class="preview-tabs">
+                <button class="preview-tab active" type="button" data-tab="md">README.md</button>
+                <button class="preview-tab" type="button" data-tab="todo">Sprint.todo</button>
+                <button class="preview-tab" type="button" data-tab="multi">Arch.dxf</button>
+              </div>
+              <div class="theme-pills" title="切换预览主题">
+                <button class="theme-pill active" type="button" data-preview-theme="paper" style="background:#f6f4ef" aria-label="Paper"></button>
+                <button class="theme-pill" type="button" data-preview-theme="pure" style="background:#ffffff" aria-label="Pure"></button>
+                <button class="theme-pill" type="button" data-preview-theme="obsidian" style="background:#15181e" aria-label="Obsidian"></button>
+                <button class="theme-pill" type="button" data-preview-theme="blueprint" style="background:#0f294a" aria-label="Blueprint"></button>
+              </div>
+            </div>
+            <div class="preview-body" id="previewBody" style="background:#f6f4ef;color:#1f2328">
+              <aside class="preview-sidebar">
+                <div class="preview-sidebar-title">WORKSPACE</div>
+                <div class="file-item active"><span>架构设计.md</span><span class="file-tag">MD</span></div>
+                <div class="file-item"><span>本周迭代.todo</span><span class="file-tag">TODO</span></div>
+                <div class="file-item"><span>2026日记.diary</span><span class="file-tag">DIARY</span></div>
+                <div class="file-item"><span>需求规格.docx</span><span class="file-tag">DOCX</span></div>
+                <div class="file-item"><span>报价清单.xlsx</span><span class="file-tag">XLSX</span></div>
+                <div class="file-item"><span>平面图纸.dxf</span><span class="file-tag">CAD</span></div>
+                <div class="file-item"><span>接口抓包.har</span><span class="file-tag">HAR</span></div>
+                <div class="file-item"><span>发布包.apk</span><span class="file-tag">APK</span></div>
+              </aside>
+              <div class="preview-editor" id="previewContent">
+                <!-- Filled by JS -->
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div class="stats">
+        <div class="container">
+          <div class="stats-grid">
+            <div class="stat-card">
+              <div class="stat-value">~2 MB</div>
+              <div class="stat-label" data-i18n="statSize">Windows 轻量安装包体量</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-value">104</div>
+              <div class="stat-label" data-i18n="statThemes">WCAG AA 校验视觉主题</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-value">10+</div>
+              <div class="stat-label" data-i18n="statFormats">本地办公/工程格式秒开</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-value">0</div>
+              <div class="stat-label" data-i18n="statPrivacy">账号绑定 · 云端遥测 · 广告</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <section id="features">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-eyebrow" data-i18n="featEyebrow">ALL-IN-ONE LOCAL WORKSPACE</div>
+            <h2 data-i18n="featTitle">不止轻量，更覆盖你的高频本地工作流</h2>
+            <p data-i18n="featSub">无需同时打开 5 个臃肿的 Electron 软件，一个原生托盘常驻窗口搞定写作、看文档、理待办与快搜。</p>
+          </div>
+
+          <div class="bento-grid">
+            <article class="feature-card">
+              <div class="feature-icon">✍️</div>
+              <h3 data-i18n="f1Title">无边框「真·所见即所得」写作</h3>
+              <p data-i18n="f1Desc">
+                像 Typora 一样直接在渲染后的标题、正文、列表、代码块与表格中原位落光标编辑；支持划词浮动栏、<code>/</code> 斜杠指令、多光标与三种模式一键切换。
+              </p>
+              <div class="chip-list">
+                <span class="chip">WYSIWYG</span>
+                <span class="chip">Slash /</span>
+                <span class="chip">WikiLink</span>
+                <span class="chip">微信排版复制</span>
+              </div>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon">📊</div>
+              <h3 data-i18n="f2Title">零依赖 Mermaid、公式与智能表格</h3>
+              <p data-i18n="f2Desc">
+                自研轻量 Mermaid 图表引擎支持子图分组、拖拽平移缩放与全屏预览；支持离线 LaTeX 数学公式、表格列宽拖拽与一键中文表格对齐。
+              </p>
+              <div class="chip-list">
+                <span class="chip">Mermaid</span>
+                <span class="chip">LaTeX</span>
+                <span class="chip">拖拽列宽</span>
+                <span class="chip">Shift+Alt+F</span>
+              </div>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon">🗂️</div>
+              <h3 data-i18n="f3Title">全格式本地文件秒开阅读器</h3>
+              <p data-i18n="f3Desc">
+                不止 Markdown：内置 Word 双向读写、Excel 多表编辑、按需离线 PDF/EPUB 阅读、2D CAD (DXF) 矢量测距、HAR 抓包、APK/IPA 解析与独立轻量看图压缩。
+              </p>
+              <div class="chip-list">
+                <span class="chip">.docx</span>
+                <span class="chip">.xlsx</span>
+                <span class="chip">.pdf</span>
+                <span class="chip">.dxf</span>
+                <span class="chip">.har</span>
+                <span class="chip">.apk/.ipa</span>
+              </div>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon">✅</div>
+              <h3 data-i18n="f4Title">待办看板 (.todo) 与个人日记本 (.diary)</h3>
+              <p data-i18n="f4Desc">
+                所有数据以干净的本地文件保存：待办支持大纲分栏折叠拖拽与双栏看板；日记本内置交互式月历、时间轴、心情天气标签与一键整本导出。
+              </p>
+              <div class="chip-list">
+                <span class="chip">双栏看板</span>
+                <span class="chip">拖拽排序</span>
+                <span class="chip">月历时间轴</span>
+              </div>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon">⚡</div>
+              <h3 data-i18n="f5Title">全局超级启动器与剪贴板历史</h3>
+              <p data-i18n="f5Desc">
+                自定义系统级全局热键随时呼出，支持拼音模糊搜索本机应用、全盘文件索引与全文内容检索，并自带系统级文字/图片剪贴板历史。
+              </p>
+              <div class="chip-list">
+                <span class="chip">全局热键</span>
+                <span class="chip">全盘检索</span>
+                <span class="chip">图片剪贴板</span>
+              </div>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon">🔐</div>
+              <h3 data-i18n="f6Title">104 款主题 + 自由同步与历史 Diff</h3>
+              <p data-i18n="f6Desc">
+                从极简宣纸、曜石到像素电玩、工程蓝图随心切换；数据 100% 留在本机，按需开启 GitHub / Git 同步、WebDAV 备份与 LCS 行级历史快照回滚。
+              </p>
+              <div class="chip-list">
+                <span class="chip">104 Themes</span>
+                <span class="chip">GitHub Sync</span>
+                <span class="chip">LCS Diff</span>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="compare">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-eyebrow" data-i18n="cmpEyebrow">TRANSPARENT COMPARISON</div>
+            <h2 data-i18n="cmpTitle">为什么越来越多开发者切换到 MarkLite？</h2>
+            <p data-i18n="cmpSub">同样是桌面端写 Markdown，体量、自由度与隐私边界可以完全不同。</p>
+          </div>
+
+          <div class="table-wrap">
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th data-i18n="cmpColDim">对比维度</th>
+                  <th class="highlight-col">MarkLite</th>
+                  <th data-i18n="cmpColPaid">主流付费 WYSIWYG 编辑器</th>
+                  <th data-i18n="cmpColElectron">传统 Electron 笔记软件</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td data-i18n="cmpR1">授权与价格</td>
+                  <td class="highlight-col" data-i18n="cmpR1M">MIT 开源 · 永久免费</td>
+                  <td data-i18n="cmpR1P">闭源付费（约 ¥89+）</td>
+                  <td data-i18n="cmpR1E">免费 / 同步与商业订阅收费</td>
+                </tr>
+                <tr>
+                  <td data-i18n="cmpR2">桌面端安装包大小</td>
+                  <td class="highlight-col" data-i18n="cmpR2M">Windows ~2 MB / macOS ~3 MB</td>
+                  <td data-i18n="cmpR2P">~80 MB – 120 MB</td>
+                  <td data-i18n="cmpR2E">~100 MB – 260 MB</td>
+                </tr>
+                <tr>
+                  <td data-i18n="cmpR3">无边框所见即所得</td>
+                  <td class="highlight-col" data-i18n="cmpR3M">原生支持（含三模式瞬切）</td>
+                  <td data-i18n="cmpR3P">支持</td>
+                  <td data-i18n="cmpR3E">多数仅分屏或需装插件</td>
+                </tr>
+                <tr>
+                  <td data-i18n="cmpR4">多格式本地文件预览</td>
+                  <td class="highlight-col" data-i18n="cmpR4M">Word / Excel / PDF / EPUB / CAD / HAR / APK / 图片</td>
+                  <td data-i18n="cmpR4P">仅 Markdown</td>
+                  <td data-i18n="cmpR4E">需重度配置第三方插件</td>
+                </tr>
+                <tr>
+                  <td data-i18n="cmpR5">隐私与网络要求</td>
+                  <td class="highlight-col" data-i18n="cmpR5M">100% 本地离线 · 零遥测零登录</td>
+                  <td data-i18n="cmpR5P">需在线激活许可证</td>
+                  <td data-i18n="cmpR5E">部分强依赖云端账号</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="download">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-eyebrow">DOWNLOAD</div>
+            <h2 data-i18n="dlTitle">立即下载 MarkLite 桌面端</h2>
+            <p data-i18n="dlSub">所有二进制均由 GitHub Actions 从公开源码自动编译构建，支持国内高速直连与 GitHub 双通道。</p>
+          </div>
+
+          <div class="download-panel">
+            <div class="release-bar">
+              <div class="release-version">
+                <span id="releaseVerLabel">最新版本：v0.7.0</span>
+                <span class="pill-green" id="mirrorStatus">国内高速镜像就绪</span>
+              </div>
+              <div style="font-size:13px;color:var(--ink-secondary)">
+                <a
+                  href="https://github.com/a8655099449/markLite/blob/main/CHANGELOG.md"
+                  target="_blank"
+                  rel="noopener"
+                  style="text-decoration:underline;text-underline-offset:3px"
+                  data-i18n="viewChangelog"
+                >
+                  查看更新日志
+                </a>
+                &nbsp;·&nbsp;
+                <a
+                  href="https://github.com/a8655099449/markLite/releases/latest"
+                  target="_blank"
+                  rel="noopener"
+                  style="text-decoration:underline;text-underline-offset:3px"
+                >
+                  GitHub Releases
+                </a>
+              </div>
+            </div>
+
+            <div class="download-grid">
+              <div class="dl-card" id="winCard">
+                <div>
+                  <h3>🪟 Windows (x64)</h3>
+                  <p data-i18n="winDesc">支持 Windows 10 / 11，内置资源管理器预览窗格与右键打开，无损覆盖升级。</p>
+                </div>
+                <div class="dl-links">
+                  <a id="winSetupLink" class="btn btn-primary" href="https://releases.kkjss.top/marklite/MarkLite_0.7.0_x64-setup.exe">
+                    ⬇ 安装版 (.exe · ~2 MB)
+                  </a>
+                  <a id="winPortableLink" class="btn btn-secondary" href="https://releases.kkjss.top/marklite/MarkLite_0.7.0_x64_portable.exe">
+                    绿色便携版
+                  </a>
+                </div>
+              </div>
+
+              <div class="dl-card" id="macCard">
+                <div>
+                  <h3>🍎 macOS (Apple Silicon)</h3>
+                  <p data-i18n="macDesc">专为 M1 / M2 / M3 / M4 打造，轻量原生 WKWebView 引擎，支持 Finder 双击打开。</p>
+                </div>
+                <div class="dl-links">
+                  <a id="macDmgLink" class="btn btn-primary" href="https://releases.kkjss.top/marklite/MarkLite_0.7.0_aarch64_lite.dmg">
+                    ⬇ 下载 DMG (~3.1 MB)
+                  </a>
+                  <a class="btn btn-secondary" href="./app/" data-i18n="webTryShort">
+                    先在线试用
+                  </a>
+                </div>
+              </div>
+            </div>
+
+            <div class="cmd-box">
+              <div class="cmd-box-head">
+                <span data-i18n="macCmdHint">🍎 macOS 推荐：终端一行命令全自动安装并放行（免 Gatekeeper 拦截弹窗）</span>
+                <button class="icon-btn" id="copyMacCmd" type="button" data-i18n="copyBtn">复制命令</button>
+              </div>
+              <code class="cmd-code" id="macCmdText">curl -fsSL https://raw.githubusercontent.com/a8655099449/markLite/main/scripts/install-mac.sh | bash</code>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="faq">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-eyebrow">FAQ</div>
+            <h2 data-i18n="faqTitle">常见问题</h2>
+          </div>
+
+          <div class="faq-grid">
+            <div class="faq-item">
+              <h3 data-i18n="q1">为什么安装包只有 ~2 MB，却有这么多功能？</h3>
+              <p data-i18n="a1">
+                MarkLite 采用 Tauri v2 (Rust) 复用操作系统自带的现代原生 WebView（无需打包 100 MB+ 的 Chromium 内核），同时自研零依赖 Markdown AST、Mermaid、DXF 与表格引擎，大型 PDF 运行时则按需缓存到本地。
+              </p>
+            </div>
+            <div class="faq-item">
+              <h3 data-i18n="q2">Windows 或 macOS 首次打开提示安全警告怎么办？</h3>
+              <p data-i18n="a2">
+                本项目为免费 MIT 开源软件，所有安装包均由 GitHub Actions 公开源码自动构建并附带 SHA-256 校验，同时已接入 SignPath.io 免费开源代码签名计划。macOS 推荐直接用上方一行终端命令安装；Windows 如遇 SmartScreen 点击「更多信息 → 仍要运行」即可。
+              </p>
+            </div>
+            <div class="faq-item">
+              <h3 data-i18n="q3">我的文档会被上传到任何服务器吗？</h3>
+              <p data-i18n="a3">
+                绝对不会。MarkLite 遵循 100% 本地优先原则，零遥测、零统计、零强制账号。仅当你主动触发检查更新、或手动配置 GitHub / WebDAV 同步时才会发生网络请求。
+              </p>
+            </div>
+            <div class="faq-item">
+              <h3 data-i18n="q4">不想下载安装包，可以先体验吗？</h3>
+              <p data-i18n="a4">
+                可以！直接点击页面顶部的「免安装在线试用」，即可在浏览器里零成本体验真·所见即所得 Markdown 写作、Mermaid 图表与 104 款视觉风格；需要读写本地目录、全局启动器或系统剪贴板历史时再下载桌面端。
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="container footer-inner">
+        <div>
+          <strong>MarkLite</strong> · MIT License · Free code signing provided by SignPath.io
+        </div>
+        <div class="footer-links">
+          <a href="https://github.com/a8655099449/markLite" target="_blank" rel="noopener">GitHub</a>
+          <a href="https://github.com/a8655099449/markLite/releases" target="_blank" rel="noopener">Releases</a>
+          <a href="https://github.com/a8655099449/markLite/issues" target="_blank" rel="noopener">Issues</a>
+          <a href="./app/">Web Demo</a>
+        </div>
+      </div>
+    </footer>
+
+    <script>
+      (function () {
+        const SELF_HOST_MANIFEST = 'https://releases.kkjss.top/marklite/latest.json';
+        const GITHUB_API = 'https://api.github.com/repos/a8655099449/markLite/releases/latest';
+
+        const state = {
+          lang: (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en',
+          tab: 'md',
+          version: '0.7.0',
+          assets: {
+            winSetup: { url: 'https://releases.kkjss.top/marklite/MarkLite_0.7.0_x64-setup.exe', size: 2041665 },
+            winPortable: { url: 'https://releases.kkjss.top/marklite/MarkLite_0.7.0_x64_portable.exe', size: 4612096 },
+            macDmg: { url: 'https://releases.kkjss.top/marklite/MarkLite_0.7.0_aarch64_lite.dmg', size: 3255296 }
+          },
+          isMirror: true
+        };
+
+        const ua = (navigator.userAgent || '').toLowerCase();
+        const isMac = ua.includes('mac os') || ua.includes('macintosh');
+
+        const I18N = {
+          zh: {
+            navFeatures: '核心特性',
+            navCompare: '对比优势',
+            navDownload: '下载客户端',
+            navFaq: '常见问题',
+            navDemo: '在线试用',
+            heroTitle: '开源免费的 <span class="accent">Typora 级</span> Markdown 编辑器<br />与 ~2 MB 本地全能工作台',
+            heroSub: '基于 Tauri v2 + Rust 打造。把注意力交还给文字：无边框真·所见即所得写作、104 款视觉风格、Word/Excel/PDF/CAD/图片全格式秒开，内置待办看板、日记本与全局启动器。',
+            tryOnlineBtn: '⚡ 免安装在线试用',
+            allPlatformsLink: '全部平台与便携版',
+            statSize: 'Windows 轻量安装包体量',
+            statThemes: 'WCAG AA 校验视觉主题',
+            statFormats: '本地办公/工程格式秒开',
+            statPrivacy: '账号绑定 · 云端遥测 · 广告',
+            featEyebrow: 'ALL-IN-ONE LOCAL WORKSPACE',
+            featTitle: '不止轻量，更覆盖你的高频本地工作流',
+            featSub: '无需同时打开 5 个臃肿的 Electron 软件，一个原生托盘常驻窗口搞定写作、看文档、理待办与快搜。',
+            f1Title: '无边框「真·所见即所得」写作',
+            f1Desc: '像 Typora 一样直接在渲染后的标题、正文、列表、代码块与表格中原位落光标编辑；支持划词浮动栏、/ 斜杠指令、多光标与三种模式一键切换。',
+            f2Title: '零依赖 Mermaid、公式与智能表格',
+            f2Desc: '自研轻量 Mermaid 图表引擎支持子图分组、拖拽平移缩放与全屏预览；支持离线 LaTeX 数学公式、表格列宽拖拽与一键中文表格对齐。',
+            f3Title: '全格式本地文件秒开阅读器',
+            f3Desc: '不止 Markdown：内置 Word 双向读写、Excel 多表编辑、按需离线 PDF/EPUB 阅读、2D CAD (DXF) 矢量测距、HAR 抓包、APK/IPA 解析与独立轻量看图压缩。',
+            f4Title: '待办看板 (.todo) 与个人日记本 (.diary)',
+            f4Desc: '所有数据以干净的本地文件保存：待办支持大纲分栏折叠拖拽与双栏看板；日记本内置交互式月历、时间轴、心情天气标签与一键整本导出。',
+            f5Title: '全局超级启动器与剪贴板历史',
+            f5Desc: '自定义系统级全局热键随时呼出，支持拼音模糊搜索本机应用、全盘文件索引与全文内容检索，并自带系统级文字/图片剪贴板历史。',
+            f6Title: '104 款主题 + 自由同步与历史 Diff',
+            f6Desc: '从极简宣纸、曜石到像素电玩、工程蓝图随心切换；数据 100% 留在本机，按需开启 GitHub / Git 同步、WebDAV 备份与 LCS 行级历史快照回滚。',
+            cmpEyebrow: 'TRANSPARENT COMPARISON',
+            cmpTitle: '为什么越来越多开发者切换到 MarkLite？',
+            cmpSub: '同样是桌面端写 Markdown，体量、自由度与隐私边界可以完全不同。',
+            cmpColDim: '对比维度',
+            cmpColPaid: '主流付费 WYSIWYG 编辑器',
+            cmpColElectron: '传统 Electron 笔记软件',
+            cmpR1: '授权与价格',
+            cmpR1M: 'MIT 开源 · 永久免费',
+            cmpR1P: '闭源付费（约 ¥89+）',
+            cmpR1E: '免费 / 同步与商业订阅收费',
+            cmpR2: '桌面端安装包大小',
+            cmpR2M: 'Windows ~2 MB / macOS ~3 MB',
+            cmpR2P: '~80 MB – 120 MB',
+            cmpR2E: '~100 MB – 260 MB',
+            cmpR3: '无边框所见即所得',
+            cmpR3M: '原生支持（含三模式瞬切）',
+            cmpR3P: '支持',
+            cmpR3E: '多数仅分屏或需装插件',
+            cmpR4: '多格式本地文件预览',
+            cmpR4M: 'Word / Excel / PDF / EPUB / CAD / HAR / APK / 图片',
+            cmpR4P: '仅 Markdown',
+            cmpR4E: '需重度配置第三方插件',
+            cmpR5: '隐私与网络要求',
+            cmpR5M: '100% 本地离线 · 零遥测零登录',
+            cmpR5P: '需在线激活许可证',
+            cmpR5E: '部分强依赖云端账号',
+            dlTitle: '立即下载 MarkLite 桌面端',
+            dlSub: '所有二进制均由 GitHub Actions 从公开源码自动编译构建，支持国内高速直连与 GitHub 双通道。',
+            viewChangelog: '查看更新日志',
+            winDesc: '支持 Windows 10 / 11，内置资源管理器预览窗格与右键打开，无损覆盖升级。',
+            macDesc: '专为 M1 / M2 / M3 / M4 打造，轻量原生 WKWebView 引擎，支持 Finder 双击打开。',
+            webTryShort: '先在线试用',
+            macCmdHint: '🍎 macOS 推荐：终端一行命令全自动安装并放行（免 Gatekeeper 拦截弹窗）',
+            copyBtn: '复制命令',
+            copiedBtn: '已复制 ✓',
+            faqTitle: '常见问题',
+            q1: '为什么安装包只有 ~2 MB，却有这么多功能？',
+            a1: 'MarkLite 采用 Tauri v2 (Rust) 复用操作系统自带的现代原生 WebView（无需打包 100 MB+ 的 Chromium 内核），同时自研零依赖 Markdown AST、Mermaid、DXF 与表格引擎，大型 PDF 运行时则按需缓存到本地。',
+            q2: 'Windows 或 macOS 首次打开提示安全警告怎么办？',
+            a2: '本项目为免费 MIT 开源软件，所有安装包均由 GitHub Actions 公开源码自动构建并附带 SHA-256 校验，同时已接入 SignPath.io 免费开源代码签名计划。macOS 推荐直接用上方一行终端命令安装；Windows 如遇 SmartScreen 点击「更多信息 → 仍要运行」即可。',
+            q3: '我的文档会被上传到任何服务器吗？',
+            a3: '绝对不会。MarkLite 遵循 100% 本地优先原则，零遥测、零统计、零强制账号。仅当你主动触发检查更新、或手动配置 GitHub / WebDAV 同步时才会发生网络请求。',
+            q4: '不想下载安装包，可以先体验吗？',
+            a4: '可以！直接点击页面顶部的「免安装在线试用」，即可在浏览器里零成本体验真·所见即所得 Markdown 写作、Mermaid 图表与 104 款视觉风格；需要读写本地目录、全局启动器或系统剪贴板历史时再下载桌面端。'
+          },
+          en: {
+            navFeatures: 'Features',
+            navCompare: 'Compare',
+            navDownload: 'Download',
+            navFaq: 'FAQ',
+            navDemo: 'Web Demo',
+            heroTitle: 'Open-Source <span class="accent">Typora-Grade</span> Markdown Editor<br />& ~2 MB Local Workspace',
+            heroSub: 'Built with Tauri v2 + Rust. Borderless true WYSIWYG Markdown, 104 visual themes, instant multi-format viewer (Word/Excel/PDF/CAD/APK/Images), plus built-in Todo Kanban, Diary & Quick Launcher.',
+            tryOnlineBtn: '⚡ Try Online (No Install)',
+            allPlatformsLink: 'All platforms & portable',
+            statSize: 'Windows installer footprint',
+            statThemes: 'WCAG AA curated themes',
+            statFormats: 'Local file formats supported',
+            statPrivacy: 'Accounts, telemetry, or ads',
+            featEyebrow: 'ALL-IN-ONE LOCAL WORKSPACE',
+            featTitle: 'Tiny footprint, serious local-first productivity',
+            featSub: 'Replace five bloated Electron apps with one instant-wake native window for writing, file inspection, todos, and quick search.',
+            f1Title: 'True Borderless WYSIWYG Writing',
+            f1Desc: 'Edit headings, paragraphs, code blocks, math, and tables directly in rendered prose—with a floating selection bar, / slash menu, multi-cursor, and 3 instant modes.',
+            f2Title: 'Zero-Dependency Mermaid, Math & Tables',
+            f2Desc: 'Built-in Mermaid SVG diagrams with subgraphs, pan/zoom & fullscreen viewer, offline LaTeX math, resizable table columns, and one-click formatting.',
+            f3Title: 'Instant All-in-One Local File Viewer',
+            f3Desc: 'Read & edit .docx and .xlsx/.csv, browse PDF/EPUB, inspect 2D CAD (.dxf) with snap measurement, analyze .har & .apk/.ipa, and compress images with Rust oxipng.',
+            f4Title: 'Todo Kanban (.todo) & Diary (.diary)',
+            f4Desc: 'Portable local files for daily execution: collapsible outline splits and Kanban drag-and-drop for todos; calendar, timeline, mood tags, and export for diaries.',
+            f5Title: 'Global Quick Launcher & Clipboard History',
+            f5Desc: 'Summon anywhere with custom system hotkeys to launch apps, run full-disk & full-text search, and recall text or image clipboard history.',
+            f6Title: '104 Themes + GitHub / WebDAV Sync & Diff',
+            f6Desc: 'Switch effortlessly between minimal paper, obsidian dark, pixel retro, and blueprint styles. Keep everything local with optional GitHub/Git, WebDAV, and LCS snapshot diff.',
+            cmpEyebrow: 'TRANSPARENT COMPARISON',
+            cmpTitle: 'Why developers switch to MarkLite',
+            cmpSub: 'Local-first Markdown editing without the 150 MB binary bloat or subscription paywalls.',
+            cmpColDim: 'Dimension',
+            cmpColPaid: 'Paid Proprietary WYSIWYG',
+            cmpColElectron: 'Heavy Electron Note Apps',
+            cmpR1: 'License & Price',
+            cmpR1M: 'MIT Open-Source · Free Forever',
+            cmpR1P: 'Closed-source paid ($15+)',
+            cmpR1E: 'Freemium / paid sync & commercial',
+            cmpR2: 'Installer Footprint',
+            cmpR2M: 'Windows ~2 MB / macOS ~3 MB',
+            cmpR2P: '~80 MB – 120 MB',
+            cmpR2E: '~100 MB – 260 MB',
+            cmpR3: 'Borderless WYSIWYG',
+            cmpR3M: 'Native (instant 3-mode switch)',
+            cmpR3P: 'Supported',
+            cmpR3E: 'Split-only or plugin-heavy',
+            cmpR4: 'Multi-Format File Viewer',
+            cmpR4M: 'Word / Excel / PDF / EPUB / CAD / HAR / APK / Images',
+            cmpR4P: 'Markdown only',
+            cmpR4E: 'Requires third-party plugins',
+            cmpR5: 'Privacy & Offline',
+            cmpR5M: '100% Local · Zero telemetry',
+            cmpR5P: 'Online license activation',
+            cmpR5E: 'Often tied to cloud accounts',
+            dlTitle: 'Download MarkLite Desktop',
+            dlSub: 'Every binary is built transparently from public source via GitHub Actions with SHA-256 verification.',
+            viewChangelog: 'Changelog',
+            winDesc: 'Windows 10 / 11 with Explorer Preview Pane, context menu integration, and seamless in-place upgrades.',
+            macDesc: 'Built for Apple Silicon (M1–M4) using native WKWebView with Finder double-click support.',
+            webTryShort: 'Try Web Demo',
+            macCmdHint: '🍎 macOS Recommended: One-line Terminal install (cleanly handles unsigned Gatekeeper prompt)',
+            copyBtn: 'Copy Command',
+            copiedBtn: 'Copied ✓',
+            faqTitle: 'Frequently Asked Questions',
+            q1: 'How is the installer only ~2 MB with so many features?',
+            a1: 'MarkLite uses Tauri v2 (Rust) to leverage the OS native WebView instead of bundling a 100 MB+ Chromium engine, paired with zero-dependency Markdown, Mermaid, DXF, and table engines.',
+            q2: 'Why does Windows or macOS show a security warning on first run?',
+            a2: 'As a free MIT open-source project without a $99/yr Apple notarization subscription, macOS Gatekeeper may warn on downloaded DMGs—use the one-line Terminal command above for instant setup. Windows builds participate in SignPath.io free open-source signing.',
+            q3: 'Does MarkLite collect telemetry or upload my notes?',
+            a3: 'Never. MarkLite is 100% local-first with zero analytics, accounts, or tracking. Network requests only occur when you check for updates or enable optional GitHub/WebDAV sync.',
+            q4: 'Can I test it before downloading?',
+            a4: 'Yes! Click "Try Online" to open the live MarkLite web app right in your browser—experience inline WYSIWYG, Mermaid diagrams, and 104 themes instantly.'
+          }
+        };
+
+        function formatMB(bytes) {
+          if (!bytes || !Number.isFinite(bytes)) return '';
+          return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+        }
+
+        function renderPreviewContent() {
+          const el = document.getElementById('previewContent');
+          if (!el) return;
+          if (state.tab === 'md') {
+            el.innerHTML =
+              state.lang === 'zh'
+                ? '<h2>MarkLite · 真所见即所得架构笔记</h2>' +
+                  '<p>点击任意段落即可 <strong>原位直接编辑</strong>，无需跳出源码框。输入 <code>/</code> 呼出快捷块菜单，按 <code>Ctrl+1/2/3</code> 瞬间切换预览、源码与双屏。</p>' +
+                  '<div class="mock-callout"><strong>💡 离线零依赖引擎：</strong> 自研 Markdown AST + Mermaid 矢量渲染，Windows 安装包仅约 <strong>2 MB</strong>。</div>' +
+                  '<div class="mock-mermaid"><span class="mock-node">Markdown / DXF / PDF</span><span>→</span><span class="mock-node">Tauri v2 Rust 核心</span><span>→</span><span class="mock-node">秒开原生渲染</span></div>' +
+                  '<table class="mock-table"><thead><tr><th>模式</th><th>快捷键</th><th>适用场景</th></tr></thead><tbody><tr><td>直接预览 (WYSIWYG)</td><td><code>Ctrl/Cmd + 1</code></td><td>沉浸式原位书写与阅读</td></tr><tr><td>源代码 / 双屏对照</td><td><code>Ctrl/Cmd + 2 / 3</code></td><td>精准排版与实时对比</td></tr></tbody></table>'
+                : '<h2>MarkLite · Borderless WYSIWYG Notes</h2>' +
+                  '<p>Click anywhere to edit <strong>directly in rendered prose</strong>. Type <code>/</code> for slash commands or press <code>Ctrl/Cmd + 1/2/3</code> to switch modes instantly.</p>' +
+                  '<div class="mock-callout"><strong>💡 Zero-Dependency Engine:</strong> Custom Markdown AST & Mermaid renderer packed into a <strong>~2 MB</strong> installer.</div>' +
+                  '<div class="mock-mermaid"><span class="mock-node">Markdown / DXF / PDF</span><span>→</span><span class="mock-node">Tauri v2 Rust Core</span><span>→</span><span class="mock-node">Instant Native Render</span></div>' +
+                  '<table class="mock-table"><thead><tr><th>Mode</th><th>Shortcut</th><th>Best For</th></tr></thead><tbody><tr><td>Direct Preview (WYSIWYG)</td><td><code>Ctrl/Cmd + 1</code></td><td>Distraction-free inline writing</td></tr><tr><td>Source / Split View</td><td><code>Ctrl/Cmd + 2 / 3</code></td><td>Precision editing & live diff</td></tr></tbody></table>';
+          } else if (state.tab === 'todo') {
+            el.innerHTML =
+              state.lang === 'zh'
+                ? '<h2>✅ 本周迭代清单 (Sprint.todo)</h2>' +
+                  '<p>纯本地 <code>.todo</code> 文件驱动：支持纵向大纲分栏折叠、跨分栏拖拽子任务树与双栏看板。</p>' +
+                  '<table class="mock-table"><thead><tr><th>未完成 (3)</th><th>已完成 (2)</th></tr></thead><tbody>' +
+                  '<tr><td>☐ 发布 GitHub Pages 官网与在线试用<br/><small style="opacity:.65">支持国内高速直连下载</small></td><td>☑ 真·所见即所得无边框编辑</td></tr>' +
+                  '<tr><td>☐ 录制 15 秒核心功能动图</td><td>☑ Mermaid 子图与全屏预览重构</td></tr>' +
+                  '<tr><td>☐ 提交 HelloGitHub 与 AlternativeTo</td><td>☑ GitHub 同步与全局剪贴板热键</td></tr>' +
+                  '</tbody></table>'
+                : '<h2>✅ Weekly Sprint (Sprint.todo)</h2>' +
+                  '<p>Portable local <code>.todo</code> file supporting collapsible outline splits, drag-and-drop task trees, and a two-column Kanban board.</p>' +
+                  '<table class="mock-table"><thead><tr><th>To Do (3)</th><th>Done (2)</th></tr></thead><tbody>' +
+                  '<tr><td>☐ Launch GitHub Pages site & Web Demo</td><td>☑ Borderless true WYSIWYG editor</td></tr>' +
+                  '<tr><td>☐ Capture 15s workflow GIF</td><td>☑ Mermaid subgraph & fullscreen zoom</td></tr>' +
+                  '<tr><td>☐ Submit to AlternativeTo & Awesome lists</td><td>☑ GitHub sync & global clipboard hotkey</td></tr>' +
+                  '</tbody></table>';
+          } else {
+            el.innerHTML =
+              state.lang === 'zh'
+                ? '<h2>📐 多格式本地工作台 (Arch.dxf / PDF / APK)</h2>' +
+                  '<p>无需安装几十 GB 的专业软件，直接在 MarkLite 侧栏双击即可秒开：</p>' +
+                  '<div class="mock-callout"><strong>2D CAD (.dxf)：</strong> 高清矢量 Canvas 渲染、图层显隐开关、4 种工程底色、端点/圆心捕捉测距与导出 PNG。</div>' +
+                  '<div class="mock-callout"><strong>研发排查 (.har / .apk / .ipa)：</strong> 大体积安装包按需流式解析包名/权限/签名，HTTP 抓包瀑布流与 cURL 卡片一键查看。</div>'
+                : '<h2>📐 Multi-Format Workspace (Arch.dxf / PDF / APK)</h2>' +
+                  '<p>Inspect office and engineering files right from your sidebar without heavyweight suites:</p>' +
+                  '<div class="mock-callout"><strong>2D CAD (.dxf):</strong> High-DPI vector canvas, layer toggles, 4 engineering palettes, snap distance measurement & PNG export.</div>' +
+                  '<div class="mock-callout"><strong>Dev Tools (.har / .apk / .ipa):</strong> Streaming mobile package inspection, HTTP archive waterfalls, and rich cURL cards.</div>';
+          }
+        }
+
+        function updateDownloadUI() {
+          const v = state.version;
+          const badge = document.getElementById('heroBadgeText');
+          const verLabel = document.getElementById('releaseVerLabel');
+          const mirrorStatus = document.getElementById('mirrorStatus');
+          const primaryBtn = document.getElementById('primaryDownloadBtn');
+          const osHint = document.getElementById('osHint');
+          const winSetupLink = document.getElementById('winSetupLink');
+          const winPortableLink = document.getElementById('winPortableLink');
+          const macDmgLink = document.getElementById('macDmgLink');
+          const winCard = document.getElementById('winCard');
+          const macCard = document.getElementById('macCard');
+
+          const winMB = formatMB(state.assets.winSetup.size) || '2.0 MB';
+          const macMB = formatMB(state.assets.macDmg.size) || '3.1 MB';
+
+          if (badge) {
+            badge.textContent =
+              state.lang === 'zh'
+                ? `v${v} · MIT 永久免费开源 · 100% 本地离线零追踪`
+                : `v${v} · MIT Open-Source · 100% Local-First & Offline`;
+          }
+          if (verLabel) {
+            verLabel.textContent = state.lang === 'zh' ? `最新版本：v${v}` : `Latest Release: v${v}`;
+          }
+          if (mirrorStatus) {
+            mirrorStatus.textContent =
+              state.lang === 'zh'
+                ? state.isMirror
+                  ? '国内高速镜像就绪'
+                  : 'GitHub Releases 通道'
+                : state.isMirror
+                  ? 'Fast Mirror Ready'
+                  : 'GitHub Releases';
+          }
+
+          if (winSetupLink) {
+            winSetupLink.href = state.assets.winSetup.url;
+            winSetupLink.textContent =
+              state.lang === 'zh' ? `⬇ 安装版 (.exe · ${winMB})` : `⬇ Installer (.exe · ${winMB})`;
+          }
+          if (winPortableLink) {
+            winPortableLink.href = state.assets.winPortable.url;
+            winPortableLink.textContent = state.lang === 'zh' ? '绿色便携版' : 'Portable .exe';
+          }
+          if (macDmgLink) {
+            macDmgLink.href = state.assets.macDmg.url;
+            macDmgLink.textContent =
+              state.lang === 'zh' ? `⬇ 下载 DMG (${macMB})` : `⬇ Download DMG (${macMB})`;
+          }
+
+          if (primaryBtn) {
+            if (isMac) {
+              primaryBtn.href = state.assets.macDmg.url;
+              primaryBtn.textContent =
+                state.lang === 'zh'
+                  ? `⬇ 下载 macOS 版 (v${v} · ${macMB})`
+                  : `⬇ Download for macOS (v${v} · ${macMB})`;
+              if (macCard) macCard.classList.add('recommended');
+              if (winCard) winCard.classList.remove('recommended');
+            } else {
+              primaryBtn.href = state.assets.winSetup.url;
+              primaryBtn.textContent =
+                state.lang === 'zh'
+                  ? `⬇ 下载 Windows 版 (v${v} · ${winMB})`
+                  : `⬇ Download for Windows (v${v} · ${winMB})`;
+              if (winCard) winCard.classList.add('recommended');
+              if (macCard) macCard.classList.remove('recommended');
+            }
+          }
+
+          if (osHint) {
+            osHint.textContent =
+              state.lang === 'zh'
+                ? state.isMirror
+                  ? '已自动识别系统并启用国内高速直连源（releases.kkjss.top）'
+                  : '已自动识别你的操作系统（GitHub Releases）'
+                : 'Auto-detected your OS · Free MIT License';
+          }
+        }
+
+        function applyLang() {
+          const dict = I18N[state.lang];
+          document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
+          document.querySelectorAll('[data-i18n]').forEach((el) => {
+            const key = el.getAttribute('data-i18n');
+            if (dict[key]) el.textContent = dict[key];
+          });
+          document.querySelectorAll('[data-i18n-html]').forEach((el) => {
+            const key = el.getAttribute('data-i18n-html');
+            if (dict[key]) el.innerHTML = dict[key];
+          });
+          const langBtn = document.getElementById('langToggle');
+          if (langBtn) langBtn.textContent = state.lang === 'zh' ? 'EN' : '中文';
+          renderPreviewContent();
+          updateDownloadUI();
+        }
+
+        // Theme switch
+        const savedTheme = localStorage.getItem('marklite_site_theme');
+        const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        let currentTheme = savedTheme || (prefersDark ? 'dark' : 'light');
+        function applySiteTheme() {
+          document.documentElement.setAttribute('data-theme', currentTheme);
+          const btn = document.getElementById('themeToggle');
+          if (btn) btn.textContent = currentTheme === 'dark' ? '☀️' : '🌙';
+        }
+        applySiteTheme();
+
+        document.getElementById('themeToggle')?.addEventListener('click', () => {
+          currentTheme = currentTheme === 'dark' ? 'light' : 'dark';
+          localStorage.setItem('marklite_site_theme', currentTheme);
+          applySiteTheme();
+        });
+
+        document.getElementById('langToggle')?.addEventListener('click', () => {
+          state.lang = state.lang === 'zh' ? 'en' : 'zh';
+          applyLang();
+        });
+
+        // Interactive preview tabs
+        document.querySelectorAll('.preview-tab').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            document.querySelectorAll('.preview-tab').forEach((b) => b.classList.remove('active'));
+            btn.classList.add('active');
+            state.tab = btn.getAttribute('data-tab') || 'md';
+            renderPreviewContent();
+          });
+        });
+
+        // Interactive preview palette
+        const PREVIEW_THEMES = {
+          paper: { bg: '#f6f4ef', fg: '#1f2328' },
+          pure: { bg: '#ffffff', fg: '#18181b' },
+          obsidian: { bg: '#15181e', fg: '#e4e4e7' },
+          blueprint: { bg: '#0f294a', fg: '#e0f2fe' }
+        };
+        document.querySelectorAll('.theme-pill').forEach((pill) => {
+          pill.addEventListener('click', () => {
+            document.querySelectorAll('.theme-pill').forEach((p) => p.classList.remove('active'));
+            pill.classList.add('active');
+            const key = pill.getAttribute('data-preview-theme') || 'paper';
+            const cfg = PREVIEW_THEMES[key] || PREVIEW_THEMES.paper;
+            const body = document.getElementById('previewBody');
+            if (body) {
+              body.style.background = cfg.bg;
+              body.style.color = cfg.fg;
+            }
+          });
+        });
+
+        // Copy macOS command
+        document.getElementById('copyMacCmd')?.addEventListener('click', async (e) => {
+          const cmd = document.getElementById('macCmdText')?.textContent || '';
+          const btn = e.currentTarget;
+          try {
+            await navigator.clipboard.writeText(cmd);
+            btn.textContent = I18N[state.lang].copiedBtn;
+            setTimeout(() => {
+              btn.textContent = I18N[state.lang].copyBtn;
+            }, 1800);
+          } catch {
+            // fallback select
+          }
+        });
+
+        // Hydrate live release manifest (self-hosted fast mirror -> GitHub API fallback)
+        function applyManifest(version, assets, isMirror) {
+          if (version) state.version = version.replace(/^v/i, '');
+          state.isMirror = isMirror;
+          for (const item of assets || []) {
+            const name = (item.name || '').toLowerCase();
+            const url = item.download_url || item.browser_download_url;
+            if (!url) continue;
+            if (name.endsWith('-setup.exe')) state.assets.winSetup = { url, size: item.size };
+            else if (name.endsWith('_portable.exe')) state.assets.winPortable = { url, size: item.size };
+            else if (name.endsWith('.dmg')) state.assets.macDmg = { url, size: item.size };
+          }
+          updateDownloadUI();
+        }
+
+        async function loadLatestRelease() {
+          try {
+            const res = await fetch(SELF_HOST_MANIFEST, { cache: 'no-store' });
+            if (res.ok) {
+              const data = await res.json();
+              if (data && Array.isArray(data.assets) && data.assets.length > 0) {
+                applyManifest(data.version || data.tag_name, data.assets, true);
+                return;
+              }
+            }
+          } catch {
+            // fall through to GitHub API
+          }
+          try {
+            const res = await fetch(GITHUB_API, { cache: 'no-store' });
+            if (res.ok) {
+              const data = await res.json();
+              if (data && Array.isArray(data.assets)) {
+                applyManifest(data.tag_name, data.assets, false);
+              }
+            }
+          } catch {
+            // keep built-in default manifest
+          }
+        }
+
+        applyLang();
+        loadLatestRelease();
+      })();
+    </script>
+  </body>
+</html>
