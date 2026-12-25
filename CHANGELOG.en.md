@@ -2,6 +2,13 @@
 
 Key feature iterations, performance optimizations, and bug fixes across MarkLite Desktop and Web releases.
 
+## v0.7.3 (2026-12-25)
+
+### Added & Improved
+- **Single-File Embedded Markdown Comments**: Stores inline anchors (`selected text`) and thread metadata (``) using standard HTML comments inside the `.md` file itself — completely hidden in GitHub, Typora, and VS Code, and cleanly excluded from word stats, HTML/WeChat exports, and printing.
+- **Full Inline Review Workflow**: Select any prose text in Preview or Split Preview and click **Comment** in the floating bubble to create a highlight anchor and thread. Manage threads in the right-side **Comments** panel with status filters (All / Open / Resolved), click-to-jump highlight navigation, threaded replies, resolve/reopen, delete with anchor cleanup, one-click Markdown review checklist export, and an unread badge in the top bar.
+- **Mermaid Flowchart Compound Subgraph & Orthogonal Elbow Layout Overhaul**: Upgraded `subgraph` containers into atomic compound layout units with tinted header bars, true hierarchical layering, and subgraph-targeted edge preservation. Replaced crossing Bezier arcs with rounded orthogonal elbow routing, distributed ports, sibling-obstacle avoidance, collision-free label pills, widow-free CJK line wrapping, and full-width auto-fit scaling for wide multi-layer architecture diagrams.
+
 ## v0.7.2 (2026-12-25)
 
 ### Added & Improved

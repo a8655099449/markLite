@@ -3,7 +3,7 @@ import type { EngineChannel } from '../types/editor';
 import { isWebCompatibilityMode } from '../utils/safeStorage';
 
 export const APP_NAME = 'MarkLite';
-export const APP_VERSION = '0.7.3';
+export const APP_VERSION = '0.7.4';
 export const OPEN_SOURCE_LICENSE = 'MIT';
 
 /**
