@@ -237,6 +237,94 @@ function renderListGroupsToWysiwygHtml(
     .join('');
 }
 
+function renderBlockToWysiwygHtml(
+  block: ParsedBlock,
+  options: WysiwygHtmlOptions | undefined,
+  includeLineAttrs: boolean
+): string {
+  const lineAttrs = includeLineAttrs
+    ? ` data-start-line="${block.startLine + 1}" data-end-line="${block.endLine + 1}"`
+    : '';
+  switch (block.type) {
+    case 'heading': {
+      const inner =
+        block.tokens.length > 0
+          ? inlineTokensToWysiwygHtml(block.tokens, options)
+          : '<br>';
+      const idAttr = includeLineAttrs ? ` id="${escapeHtml(block.headingId)}"` : '';
+      return `<h${block.level}${idAttr}${lineAttrs}>${inner}</h${block.level}>`;
+    }
+    case 'paragraph': {
+      const inner = block.lines
+        .map((lineTokens) => inlineTokensToWysiwygHtml(lineTokens, options))
+        .join('<br>');
+      return `<p${lineAttrs}>${inner || '<br>'}</p>`;
+    }
+    case 'blockquote': {
+      const inner =
+        block.children && block.children.length > 0
+          ? block.children
+              .map((child) => renderBlockToWysiwygHtml(child, options, false))
+              .join('')
+          : block.paragraphs
+              .map((p) => {
+                const text = inlineTokensToWysiwygHtml(p, options);
+                return `<p>${text || '<br>'}</p>`;
+              })
+              .join('');
+      return `<blockquote${lineAttrs}>${inner || '<p><br></p>'}</blockquote>`;
+    }
+    case 'callout': {
+      const cfg = CALLOUT_VISUAL_CLASSES[block.variant] || CALLOUT_VISUAL_CLASSES.note;
+      const paras = (block.paragraphs.length > 0 ? block.paragraphs : [[]])
+        .map((p) => {
+          const inner = inlineTokensToWysiwygHtml(p, options);
+          return `<p class="!my-0">${inner || '<br>'}</p>`;
+        })
+        .join('');
+      return (
+        `<div class="ml-callout my-4 rounded-xl border px-4 py-3 ${cfg.borderBg}" data-md-callout="${escapeHtml(block.variant)}" data-md-callout-title="${escapeHtml(block.title)}"${lineAttrs}>` +
+        `<div class="wysiwyg-callout-header flex items-center gap-1.5 text-xs font-semibold mb-1.5 ${cfg.titleCls} select-none" contenteditable="false">` +
+        `<span>${escapeHtml(block.title)}</span>` +
+        `</div>` +
+        `<div class="wysiwyg-callout-body space-y-1.5 text-[14px] text-ink">${paras}</div>` +
+        `</div>`
+      );
+    }
+    case 'list': {
+      const tree = buildListTree(block.items);
+      const listHtml = renderListGroupsToWysiwygHtml(tree, false, options);
+      return includeLineAttrs
+        ? `<div class="wysiwyg-list-wrap"${lineAttrs}>${listHtml}</div>`
+        : listHtml;
+    }
+    case 'code': {
+      const langAttr = block.language
+        ? ` data-lang="${escapeHtml(block.language)}"`
+        : '';
+      return `<pre${langAttr}${lineAttrs}><code>${escapeHtml(block.code)}</code></pre>`;
+    }
+    case 'table': {
+      const ths = block.headers
+        .map((h) => `<th>${inlineTokensToWysiwygHtml(h, options)}</th>`)
+        .join('');
+      const trs = block.rows
+        .map(
+          (row) =>
+            `<tr>${row
+              .map((cell) => `<td>${inlineTokensToWysiwygHtml(cell, options)}</td>`)
+              .join('')}</tr>`
+        )
+        .join('');
+      return `<table><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>`;
+    }
+    case 'hr':
+      return `<hr contenteditable="false"${lineAttrs} />`;
+    default:
+      return '';
+  }
+}
+
 /**
  * Converts an array of contiguous prose `ParsedBlock`s into safe WYSIWYG HTML
  * suitable for a `contentEditable` container inside `.md-prose`.
@@ -250,59 +338,7 @@ export function proseBlocksToWysiwygHtml(
   }
 
   return blocks
-    .map((block) => {
-      const lineAttrs = ` data-start-line="${block.startLine + 1}" data-end-line="${block.endLine + 1}"`;
-      switch (block.type) {
-        case 'heading': {
-          const inner =
-            block.tokens.length > 0
-              ? inlineTokensToWysiwygHtml(block.tokens, options)
-              : '<br>';
-          return `<h${block.level} id="${escapeHtml(block.headingId)}"${lineAttrs}>${inner}</h${block.level}>`;
-        }
-        case 'paragraph': {
-          const inner = block.lines
-            .map((lineTokens) => inlineTokensToWysiwygHtml(lineTokens, options))
-            .join('<br>');
-          return `<p${lineAttrs}>${inner || '<br>'}</p>`;
-        }
-        case 'blockquote': {
-          const paras = block.paragraphs
-            .map((p) => {
-              const inner = inlineTokensToWysiwygHtml(p, options);
-              return `<p>${inner || '<br>'}</p>`;
-            })
-            .join('');
-          return `<blockquote${lineAttrs}>${paras || '<p><br></p>'}</blockquote>`;
-        }
-        case 'callout': {
-          const cfg = CALLOUT_VISUAL_CLASSES[block.variant] || CALLOUT_VISUAL_CLASSES.note;
-          const paras = (block.paragraphs.length > 0 ? block.paragraphs : [[]])
-            .map((p) => {
-              const inner = inlineTokensToWysiwygHtml(p, options);
-              return `<p class="!my-0">${inner || '<br>'}</p>`;
-            })
-            .join('');
-          return (
-            `<div class="ml-callout my-4 rounded-xl border px-4 py-3 ${cfg.borderBg}" data-md-callout="${escapeHtml(block.variant)}" data-md-callout-title="${escapeHtml(block.title)}"${lineAttrs}>` +
-            `<div class="wysiwyg-callout-header flex items-center gap-1.5 text-xs font-semibold mb-1.5 ${cfg.titleCls} select-none" contenteditable="false">` +
-            `<span>${escapeHtml(block.title)}</span>` +
-            `</div>` +
-            `<div class="wysiwyg-callout-body space-y-1.5 text-[14px] text-ink">${paras}</div>` +
-            `</div>`
-          );
-        }
-        case 'list': {
-          const tree = buildListTree(block.items);
-          const listHtml = renderListGroupsToWysiwygHtml(tree, false, options);
-          return `<div class="wysiwyg-list-wrap"${lineAttrs}>${listHtml}</div>`;
-        }
-        case 'hr':
-          return `<hr contenteditable="false"${lineAttrs} />`;
-        default:
-          return '';
-      }
-    })
+    .map((block) => renderBlockToWysiwygHtml(block, options, true))
     .join('');
 }
 

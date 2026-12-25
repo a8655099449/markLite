@@ -116,3 +116,118 @@ test('splitAndWrapMermaidLines wraps long API paths cleanly at slash boundaries'
   assert.ok(lines.length >= 2);
   assert.equal(lines.join(''), '/api/app/open/thirdParty/spaceReservation/verifyCredential');
 });
+
+test('parseMermaidLight supports classDiagram, pie, gantt, and journey diagrams', () => {
+  const cls = parseMermaidLight(`classDiagram
+    note "From Duck till Zebra"
+    Animal <|-- Duck : inherits
+    Animal <|-- Fish
+    Animal : +int age
+    Animal: +isMammal()
+    class Duck{
+        <<interface>>
+        +String beakColor
+        +swim()
+        +quack()
+    }`);
+  assert.ok(cls && cls.kind === 'classDiagram');
+  assert.equal(cls.classes.length, 3);
+  assert.equal(cls.edges.length, 2);
+  const duck = cls.classes.find((c) => c.id === 'Duck')!;
+  assert.equal(duck.stereotype, '«interface»');
+  assert.deepEqual(duck.fields, ['+String beakColor']);
+  assert.deepEqual(duck.methods, ['+swim()', '+quack()']);
+
+  const pie = parseMermaidLight(`pie showData
+    title Pets adopted by volunteers
+    "Dogs" : 386
+    "Cats" : 85
+    "Rats" : 15`);
+  assert.ok(pie && pie.kind === 'pie');
+  assert.equal(pie.title, 'Pets adopted by volunteers');
+  assert.equal(pie.showData, true);
+  assert.equal(pie.slices.length, 3);
+  assert.equal(pie.total, 486);
+
+  const gantt = parseMermaidLight(`gantt
+    title A Gantt Diagram
+    dateFormat YYYY-MM-DD
+    section Section
+        A task          :a1, 2026-01-01, 30d
+        Another task    :after a1, 20d
+    section Another
+        Task in Another :2026-01-12, 12d
+        another task    :24d`);
+  assert.ok(gantt && gantt.kind === 'gantt');
+  assert.equal(gantt.title, 'A Gantt Diagram');
+  assert.equal(gantt.sections.length, 2);
+  assert.equal(gantt.tasks.length, 4);
+  // Second task chains cleanly after a1
+  assert.equal(gantt.tasks[1].startMs, gantt.tasks[0].endMs);
+  // Fourth task chains cleanly after third task
+  assert.equal(gantt.tasks[3].startMs, gantt.tasks[2].endMs);
+
+  const journey = parseMermaidLight(`journey
+    title My working day
+    section Go to work
+      Make tea: 5: Me
+      Go upstairs: 3: Me
+      Do work: 1: Me, Cat
+    section Go home
+      Go downstairs: 5: Me
+      Sit down: 5: Me`);
+  assert.ok(journey && journey.kind === 'journey');
+  assert.equal(journey.title, 'My working day');
+  assert.equal(journey.sections.length, 2);
+  assert.equal(journey.tasks.length, 5);
+  assert.deepEqual(
+    journey.actors.map((a) => a.name),
+    ['Me', 'Cat']
+  );
+});
+
+test('parseMermaidLight supports erDiagram, mindmap, timeline, and gitGraph diagrams', () => {
+  const er = parseMermaidLight(`erDiagram
+    CUSTOMER ||--o{ ORDER : places
+    CUSTOMER {
+      string name PK
+      string email
+    }`);
+  assert.ok(er && er.kind === 'erDiagram');
+  assert.equal(er.entities.length, 2);
+  assert.equal(er.relations.length, 1);
+  assert.equal(er.entities[0].attributes.length, 2);
+
+  const mm = parseMermaidLight(`mindmap
+  root((MarkLite))
+    Editor
+      WYSIWYG
+      Mermaid
+    Formats
+      PDF
+      DXF`);
+  assert.ok(mm && mm.kind === 'mindmap');
+  assert.equal(mm.nodes.length, 7);
+  assert.equal(mm.nodes[0].label, 'MarkLite');
+
+  const tl = parseMermaidLight(`timeline
+    title History of MarkLite
+    section 2026
+      v0.6 : DXF & Todo
+      v0.7 : WYSIWYG : Mermaid Extended`);
+  assert.ok(tl && tl.kind === 'timeline');
+  assert.equal(tl.columns.length, 2);
+  assert.equal(tl.columns[1].events.length, 2);
+
+  const gg = parseMermaidLight(`gitGraph
+    commit id: "init"
+    branch feature
+    commit id: "feat-1"
+    checkout main
+    merge feature tag: "v1.0.0"`);
+  assert.ok(gg && gg.kind === 'gitGraph');
+  assert.equal(gg.lanes.length, 2);
+  assert.equal(gg.commits.length, 3);
+  assert.equal(gg.commits[2].tag, 'v1.0.0');
+  assert.equal(gg.commits[2].parents.length, 2);
+});

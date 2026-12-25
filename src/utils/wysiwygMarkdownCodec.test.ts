@@ -56,11 +56,15 @@ test('round-trips unordered, ordered, nested, and task lists accurately', () => 
   assert.equal(roundTripped, md);
 });
 
-test('round-trips blockquotes and GFM callouts', () => {
+test('round-trips blockquotes, nested blockquotes, and GFM callouts', () => {
   const md = [
     '> 引用第一段 `token`',
     '>',
     '> 引用第二段',
+    '',
+    '> Standard blockquote.',
+    '>',
+    '> > Nested blockquote with **formatting**.',
     '',
     '> [!WARNING] 鉴权安全提醒',
     '> 请勿在客户端硬编码密钥。',
@@ -69,9 +73,25 @@ test('round-trips blockquotes and GFM callouts', () => {
   const blocks = parseMarkdownBlocks(md);
   const html = proseBlocksToWysiwygHtml(blocks);
   assert.ok(html.includes('data-md-callout="warning"'));
+  assert.ok(
+    html.includes(
+      '<p>Standard blockquote.</p><blockquote><p>Nested blockquote with <strong>formatting</strong>.</p></blockquote>'
+    ),
+    'nested blockquote should render as nested <blockquote> HTML instead of literal ">"'
+  );
 
   const roundTripped = wysiwygHtmlToMarkdown(html);
   assert.equal(roundTripped, md);
+
+  // Also test 3-level deep nested blockquote and >> compact syntax
+  const deepMd = '> Level 1\n>> Level 2\n>>> Level 3 with `code`';
+  const deepBlocks = parseMarkdownBlocks(deepMd);
+  const deepHtml = proseBlocksToWysiwygHtml(deepBlocks);
+  assert.ok(
+    deepHtml.includes(
+      '<p>Level 1</p><blockquote><p>Level 2</p><blockquote><p>Level 3 with <code>code</code></p></blockquote></blockquote></blockquote>'
+    )
+  );
 });
 
 test('preserves original relative image paths even when resolved to blob/data URLs in preview', () => {

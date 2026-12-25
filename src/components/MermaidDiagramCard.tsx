@@ -20,6 +20,7 @@ import {
   type FlowchartNode,
   type MermaidModel,
 } from '../utils/mermaidLight';
+import { MermaidExtendedCanvas } from './MermaidExtendedCanvas';
 
 interface MermaidDiagramCardProps {
   block: Extract<ParsedBlock, { type: 'code' }>;
@@ -532,6 +533,10 @@ const MermaidSvgCanvas: React.FC<{
           })}
         </>
       )}
+
+      {model.kind !== 'flowchart' && model.kind !== 'sequence' && (
+        <MermaidExtendedCanvas model={model} markerPrefix={markerPrefix} />
+      )}
     </svg>
   );
 };
@@ -689,10 +694,30 @@ export const MermaidDiagramCard: React.FC<MermaidDiagramCardProps> = ({
   const renderWidth = Math.round(model.width * activeScale);
   const renderHeight = Math.round(model.height * activeScale);
   const isOverflowWide = renderWidth > containerWidth + 8;
-  const diagramKindLabel =
-    model.kind === 'flowchart'
-      ? tr('流程图', 'Flowchart')
-      : tr('时序图', 'Sequence');
+  const diagramKindLabel = (() => {
+    switch (model.kind) {
+      case 'flowchart':
+        return tr('流程图', 'Flowchart');
+      case 'sequence':
+        return tr('时序图', 'Sequence');
+      case 'classDiagram':
+        return tr('类图', 'Class Diagram');
+      case 'pie':
+        return tr('饼图', 'Pie Chart');
+      case 'gantt':
+        return tr('甘特图', 'Gantt');
+      case 'journey':
+        return tr('用户旅程图', 'User Journey');
+      case 'erDiagram':
+        return tr('ER 关系图', 'ER Diagram');
+      case 'mindmap':
+        return tr('思维导图', 'Mindmap');
+      case 'timeline':
+        return tr('时间线', 'Timeline');
+      case 'gitGraph':
+        return tr('Git 分支图', 'Git Graph');
+    }
+  })();
 
   return (
     <>

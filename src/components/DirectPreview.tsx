@@ -1229,26 +1229,174 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
               <code>{block.formula}</code>
             </pre>
           );
-        case 'blockquote':
+        case 'blockquote': {
+          const renderQuotedBlock = (
+            qBlk: ParsedBlock,
+            key: string
+          ): React.ReactNode => {
+            switch (qBlk.type) {
+              case 'paragraph':
+                return (
+                  <p key={key}>
+                    {qBlk.lines.map((lineTokens, lIdx) => (
+                      <React.Fragment key={lIdx}>
+                        {lIdx > 0 && <br />}
+                        <InlineTokensView
+                          tokens={lineTokens}
+                          imageAssets={imageAssets}
+                          docFilePath={docFilePath}
+                          enableRichDiagrams={enableRichDiagrams}
+                          searchQuery={searchQuery}
+                          searchCaseSensitive={searchCaseSensitive}
+                          isActiveSearchBlock={isActiveSearchBlock}
+                          onZoomImage={onZoomImage}
+                          onOpenRelativeDoc={onOpenRelativeDoc}
+                        />
+                      </React.Fragment>
+                    ))}
+                  </p>
+                );
+              case 'blockquote':
+                return (
+                  <blockquote key={key}>
+                    {qBlk.children && qBlk.children.length > 0
+                      ? qBlk.children.map((sub, sIdx) =>
+                          renderQuotedBlock(sub, `${key}-${sIdx}`)
+                        )
+                      : qBlk.paragraphs.map((p, pIdx) => (
+                          <p key={pIdx}>
+                            <InlineTokensView
+                              tokens={p}
+                              imageAssets={imageAssets}
+                              docFilePath={docFilePath}
+                              enableRichDiagrams={enableRichDiagrams}
+                              searchQuery={searchQuery}
+                              searchCaseSensitive={searchCaseSensitive}
+                              isActiveSearchBlock={isActiveSearchBlock}
+                              onZoomImage={onZoomImage}
+                              onOpenRelativeDoc={onOpenRelativeDoc}
+                            />
+                          </p>
+                        ))}
+                  </blockquote>
+                );
+              case 'heading': {
+                const Tag = `h${qBlk.level}` as
+                  | 'h1'
+                  | 'h2'
+                  | 'h3'
+                  | 'h4'
+                  | 'h5'
+                  | 'h6';
+                return (
+                  <Tag key={key}>
+                    <InlineTokensView
+                      tokens={qBlk.tokens}
+                      imageAssets={imageAssets}
+                      docFilePath={docFilePath}
+                      enableRichDiagrams={enableRichDiagrams}
+                      searchQuery={searchQuery}
+                      searchCaseSensitive={searchCaseSensitive}
+                      isActiveSearchBlock={isActiveSearchBlock}
+                      onZoomImage={onZoomImage}
+                      onOpenRelativeDoc={onOpenRelativeDoc}
+                    />
+                  </Tag>
+                );
+              }
+              case 'list': {
+                const ListTag = qBlk.ordered ? 'ol' : 'ul';
+                return (
+                  <ListTag key={key}>
+                    {qBlk.items.map((item, iIdx) => (
+                      <li key={iIdx}>
+                        <InlineTokensView
+                          tokens={item.tokens}
+                          imageAssets={imageAssets}
+                          docFilePath={docFilePath}
+                          enableRichDiagrams={enableRichDiagrams}
+                          searchQuery={searchQuery}
+                          searchCaseSensitive={searchCaseSensitive}
+                          isActiveSearchBlock={isActiveSearchBlock}
+                          onZoomImage={onZoomImage}
+                          onOpenRelativeDoc={onOpenRelativeDoc}
+                        />
+                      </li>
+                    ))}
+                  </ListTag>
+                );
+              }
+              case 'callout': {
+                const cfg = CALLOUT_STYLES[qBlk.variant];
+                const CalloutIcon = cfg.Icon;
+                return (
+                  <div
+                    key={key}
+                    className={`ml-callout my-3 rounded-xl border px-4 py-3 ${cfg.borderBg}`}
+                  >
+                    <div
+                      className={`flex items-center gap-1.5 text-xs font-semibold mb-1.5 ${cfg.titleCls}`}
+                    >
+                      <CalloutIcon className="w-3.5 h-3.5 shrink-0" />
+                      <span>{qBlk.title}</span>
+                    </div>
+                    <div className="space-y-1.5 text-[14px] text-ink">
+                      {qBlk.paragraphs.map((p, pIdx) => (
+                        <p key={pIdx} className="!my-0">
+                          <InlineTokensView
+                            tokens={p}
+                            imageAssets={imageAssets}
+                            docFilePath={docFilePath}
+                            enableRichDiagrams={enableRichDiagrams}
+                            searchQuery={searchQuery}
+                            searchCaseSensitive={searchCaseSensitive}
+                            isActiveSearchBlock={isActiveSearchBlock}
+                            onZoomImage={onZoomImage}
+                            onOpenRelativeDoc={onOpenRelativeDoc}
+                          />
+                        </p>
+                      ))}
+                    </div>
+                  </div>
+                );
+              }
+              case 'code':
+                return (
+                  <pre key={key}>
+                    <code>{qBlk.code}</code>
+                  </pre>
+                );
+              case 'hr':
+                return <hr key={key} />;
+              default:
+                return null;
+            }
+          };
+
           return (
             <blockquote>
-              {block.paragraphs.map((p, idx) => (
-                <p key={idx}>
-                  <InlineTokensView
-                    tokens={p}
-                    imageAssets={imageAssets}
-                    docFilePath={docFilePath}
-                    enableRichDiagrams={enableRichDiagrams}
-                    searchQuery={searchQuery}
-                    searchCaseSensitive={searchCaseSensitive}
-                    isActiveSearchBlock={isActiveSearchBlock}
-                    onZoomImage={onZoomImage}
-                    onOpenRelativeDoc={onOpenRelativeDoc}
-                  />
-                </p>
-              ))}
+              {block.children && block.children.length > 0
+                ? block.children.map((child, idx) =>
+                    renderQuotedBlock(child, `bq-${idx}`)
+                  )
+                : block.paragraphs.map((p, idx) => (
+                    <p key={idx}>
+                      <InlineTokensView
+                        tokens={p}
+                        imageAssets={imageAssets}
+                        docFilePath={docFilePath}
+                        enableRichDiagrams={enableRichDiagrams}
+                        searchQuery={searchQuery}
+                        searchCaseSensitive={searchCaseSensitive}
+                        isActiveSearchBlock={isActiveSearchBlock}
+                        onZoomImage={onZoomImage}
+                        onOpenRelativeDoc={onOpenRelativeDoc}
+                      />
+                    </p>
+                  ))}
             </blockquote>
           );
+        }
         case 'callout': {
           const cfg = CALLOUT_STYLES[block.variant];
           const CalloutIcon = cfg.Icon;

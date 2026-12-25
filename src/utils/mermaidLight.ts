@@ -1,3 +1,40 @@
+import {
+  parseMermaidExtended,
+  type MermaidExtendedModel,
+} from './mermaidExtended';
+
+export type {
+  ClassDiagramEdge,
+  ClassDiagramNode,
+  ClassRelationEnd,
+  ErAttribute,
+  ErEntityNode,
+  ErRelationEdge,
+  GanttSectionBand,
+  GanttTaskBar,
+  GanttTaskStatus,
+  GanttTick,
+  GitBranchLane,
+  GitCommitNode,
+  JourneyActor,
+  JourneySectionBand,
+  JourneyTaskCard,
+  MermaidClassDiagramModel,
+  MermaidErDiagramModel,
+  MermaidExtendedModel,
+  MermaidGanttModel,
+  MermaidGitGraphModel,
+  MermaidJourneyModel,
+  MermaidMindmapModel,
+  MermaidPieModel,
+  MermaidTimelineModel,
+  MindmapNodeLayout,
+  MindmapNodeShape,
+  PieSlice,
+  TimelineColumn,
+  TimelineSectionSpan,
+} from './mermaidExtended';
+
 export type FlowchartNodeShape =
   | 'rect'
   | 'round'
@@ -75,9 +112,10 @@ export type MermaidModel =
       headerHeight: number;
       actors: SequenceActor[];
       messages: SequenceMessage[];
-    };
+    }
+  | MermaidExtendedModel;
 
-function decodeMermaidLabelText(raw: string): string {
+export function decodeMermaidLabelText(raw: string): string {
   let s = raw.trim();
   if (
     (s.startsWith('"') && s.endsWith('"') && s.length >= 2) ||
@@ -439,9 +477,16 @@ export function parseMermaidLight(source: string): MermaidModel | null {
 
   // Strip optional YAML frontmatter or `%%{init: ...}%%` directives
   let startIdx = 0;
+  let frontmatterTitle: string | undefined;
   if (rawLines[0] === '---') {
     const closeIdx = rawLines.indexOf('---', 1);
-    if (closeIdx > 0) startIdx = closeIdx + 1;
+    if (closeIdx > 0) {
+      for (let k = 1; k < closeIdx; k++) {
+        const tm = rawLines[k].match(/^title\s*:\s*(.+)$/i);
+        if (tm) frontmatterTitle = decodeMermaidLabelText(tm[1]);
+      }
+      startIdx = closeIdx + 1;
+    }
   }
   while (startIdx < rawLines.length && /^%%\{.*\}%%$/.test(rawLines[startIdx])) {
     startIdx += 1;
@@ -1103,5 +1148,5 @@ export function parseMermaidLight(source: string): MermaidModel | null {
     };
   }
 
-  return null;
+  return parseMermaidExtended(source, lines, header, frontmatterTitle);
 }

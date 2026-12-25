@@ -88,22 +88,31 @@ export function extractImageSources(markdown: string): string[] {
     }
   };
 
-  for (const block of blocks) {
-    if (block.type === 'heading') {
-      collectTokens(block.tokens);
-    } else if (block.type === 'paragraph') {
-      block.lines.forEach(collectTokens);
-    } else if (block.type === 'blockquote' || block.type === 'callout' || block.type === 'details') {
-      block.paragraphs.forEach(collectTokens);
-    } else if (block.type === 'footnoteDef') {
-      collectTokens(block.tokens);
-    } else if (block.type === 'list') {
-      block.items.forEach((item) => collectTokens(item.tokens));
-    } else if (block.type === 'table') {
-      block.headers.forEach(collectTokens);
-      block.rows.forEach((row) => row.forEach(collectTokens));
+  const walkBlocks = (list: ParsedBlock[]) => {
+    for (const block of list) {
+      if (block.type === 'heading') {
+        collectTokens(block.tokens);
+      } else if (block.type === 'paragraph') {
+        block.lines.forEach(collectTokens);
+      } else if (block.type === 'blockquote') {
+        if (block.children && block.children.length > 0) {
+          walkBlocks(block.children);
+        } else {
+          block.paragraphs.forEach(collectTokens);
+        }
+      } else if (block.type === 'callout' || block.type === 'details') {
+        block.paragraphs.forEach(collectTokens);
+      } else if (block.type === 'footnoteDef') {
+        collectTokens(block.tokens);
+      } else if (block.type === 'list') {
+        block.items.forEach((item) => collectTokens(item.tokens));
+      } else if (block.type === 'table') {
+        block.headers.forEach(collectTokens);
+        block.rows.forEach((row) => row.forEach(collectTokens));
+      }
     }
-  }
+  };
+  walkBlocks(blocks);
 
   return Array.from(sources);
 }
@@ -670,15 +679,24 @@ function startsSpecialBlock(lines: string[], idx: number): boolean {
   return false;
 }
 
+const MAX_BLOCKQUOTE_DEPTH = 12;
+
 export function parseMarkdownBlocks(markdown: string): ParsedBlock[] {
+  return parseMarkdownBlocksInternal(markdown, 0);
+}
+
+function parseMarkdownBlocksInternal(
+  markdown: string,
+  depth: number
+): ParsedBlock[] {
   const normalized = markdown.replace(/\r\n/g, '\n');
   const lines = normalized.split('\n');
   const blocks: ParsedBlock[] = [];
   let i = 0;
   let headingCounter = 0;
 
-  // 0. Optional YAML Frontmatter at start of document (--- ... ---)
-  if (lines.length >= 3 && lines[0].trim() === '---') {
+  // 0. Optional YAML Frontmatter at start of document (--- ... ---), top-level only
+  if (depth === 0 && lines.length >= 3 && lines[0].trim() === '---') {
     let closeIdx = -1;
     const maxScan = Math.min(lines.length - 1, 60);
     for (let j = 1; j <= maxScan; j++) {
@@ -1013,6 +1031,12 @@ export function parseMarkdownBlocks(markdown: string): ParsedBlock[] {
         continue;
       }
 
+      const innerMarkdown = quoteLines.join('\n');
+      const nestedChildren =
+        depth < MAX_BLOCKQUOTE_DEPTH
+          ? parseMarkdownBlocksInternal(innerMarkdown, depth + 1)
+          : [];
+
       const paragraphs: InlineToken[][] = [];
       let currentPara: string[] = [];
       for (const qLine of quoteLines) {
@@ -1032,6 +1056,19 @@ export function parseMarkdownBlocks(markdown: string): ParsedBlock[] {
         id: `blk-${startLine}`,
         type: 'blockquote',
         paragraphs: paragraphs.length > 0 ? paragraphs : [[{ type: 'text', value: '' }]],
+        children:
+          nestedChildren.length > 0
+            ? nestedChildren
+            : [
+                {
+                  id: `blk-q-${startLine}-0`,
+                  type: 'paragraph',
+                  lines: [[{ type: 'text', value: '' }]],
+                  raw: '',
+                  startLine: 0,
+                  endLine: 0,
+                },
+              ],
         raw: lines.slice(startLine, endLine + 1).join('\n'),
         startLine,
         endLine,
@@ -1783,79 +1820,89 @@ function renderMarkdownToBodyHtml(
     ? 'border:1px solid #e4e4e7;padding:8px 12px;'
     : '';
 
-  return blocks
-    .map((blk) => {
-      switch (blk.type) {
-        case 'frontmatter':
-          return '';
-        case 'heading': {
-          const idAttr = inlineStyled ? '' : ` id="${escapeHtml(blk.headingId)}"`;
-          return `<h${blk.level}${idAttr}>${inlineTokensToSafeHtml(blk.tokens, assets, docFilePath)}</h${blk.level}>`;
-        }
-        case 'paragraph':
-          return `<p>${blk.lines.map((l) => inlineTokensToSafeHtml(l, assets, docFilePath)).join('<br />')}</p>`;
-        case 'code':
-          return `<pre${preStyle}><code>${escapeHtml(blk.code)}</code></pre>`;
-        case 'blockquote':
-          return `<blockquote${quoteStyle}>${blk.paragraphs.map((p) => `<p>${inlineTokensToSafeHtml(p, assets, docFilePath)}</p>`).join('')}</blockquote>`;
-        case 'callout': {
-          const calloutBody = blk.paragraphs
-            .map((p) => `<p>${inlineTokensToSafeHtml(p, assets, docFilePath)}</p>`)
-            .join('');
-          if (inlineStyled) {
-            return `<blockquote${quoteStyle}><p><strong>${escapeHtml(blk.title)}</strong></p>${calloutBody}</blockquote>`;
+  const renderBlocksHtml = (list: ParsedBlock[]): string =>
+    list
+      .map((blk) => {
+        switch (blk.type) {
+          case 'frontmatter':
+            return '';
+          case 'heading': {
+            const idAttr = inlineStyled ? '' : ` id="${escapeHtml(blk.headingId)}"`;
+            return `<h${blk.level}${idAttr}>${inlineTokensToSafeHtml(blk.tokens, assets, docFilePath)}</h${blk.level}>`;
           }
-          return `<div class="callout callout-${blk.variant}"><div class="callout-title">${escapeHtml(blk.title)}</div>${calloutBody}</div>`;
+          case 'paragraph':
+            return `<p>${blk.lines.map((l) => inlineTokensToSafeHtml(l, assets, docFilePath)).join('<br />')}</p>`;
+          case 'code':
+            return `<pre${preStyle}><code>${escapeHtml(blk.code)}</code></pre>`;
+          case 'blockquote': {
+            const innerHtml =
+              blk.children && blk.children.length > 0
+                ? renderBlocksHtml(blk.children)
+                : blk.paragraphs
+                    .map((p) => `<p>${inlineTokensToSafeHtml(p, assets, docFilePath)}</p>`)
+                    .join('');
+            return `<blockquote${quoteStyle}>${innerHtml}</blockquote>`;
+          }
+          case 'callout': {
+            const calloutBody = blk.paragraphs
+              .map((p) => `<p>${inlineTokensToSafeHtml(p, assets, docFilePath)}</p>`)
+              .join('');
+            if (inlineStyled) {
+              return `<blockquote${quoteStyle}><p><strong>${escapeHtml(blk.title)}</strong></p>${calloutBody}</blockquote>`;
+            }
+            return `<div class="callout callout-${blk.variant}"><div class="callout-title">${escapeHtml(blk.title)}</div>${calloutBody}</div>`;
+          }
+          case 'details': {
+            const body = blk.paragraphs
+              .map((p) => `<p>${inlineTokensToSafeHtml(p, assets, docFilePath)}</p>`)
+              .join('');
+            return `<details><summary>${escapeHtml(blk.summary)}</summary>${body}</details>`;
+          }
+          case 'math':
+            return `<pre${preStyle}><code>${escapeHtml(blk.formula)}</code></pre>`;
+          case 'footnoteDef':
+            return `<p id="fn-${escapeHtml(blk.footnoteId)}"><sup>[${escapeHtml(blk.footnoteId)}]</sup> ${inlineTokensToSafeHtml(blk.tokens, assets, docFilePath)}</p>`;
+          case 'hr':
+            return '<hr />';
+          case 'list': {
+            return renderListGroupsHtml(
+              buildListTree(blk.items),
+              assets,
+              docFilePath,
+              inlineStyled
+            );
+          }
+          case 'table': {
+            const ths = blk.headers
+              .map((h, idx) => {
+                const align = blk.alignments[idx] || 'left';
+                const attr = inlineStyled
+                  ? ` style="${thBaseStyle}text-align:${align};"`
+                  : ` class="align-${align}"`;
+                return `<th${attr}>${inlineTokensToSafeHtml(h, assets, docFilePath)}</th>`;
+              })
+              .join('');
+            const trs = blk.rows
+              .map(
+                (row) =>
+                  `<tr>${row
+                    .map((cell, idx) => {
+                      const align = blk.alignments[idx] || 'left';
+                      const attr = inlineStyled
+                        ? ` style="${tdBaseStyle}text-align:${align};"`
+                        : ` class="align-${align}"`;
+                      return `<td${attr}>${inlineTokensToSafeHtml(cell, assets, docFilePath)}</td>`;
+                    })
+                    .join('')}</tr>`
+              )
+              .join('');
+            return `<table${tableStyle}><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>`;
+          }
         }
-        case 'details': {
-          const body = blk.paragraphs
-            .map((p) => `<p>${inlineTokensToSafeHtml(p, assets, docFilePath)}</p>`)
-            .join('');
-          return `<details><summary>${escapeHtml(blk.summary)}</summary>${body}</details>`;
-        }
-        case 'math':
-          return `<pre${preStyle}><code>${escapeHtml(blk.formula)}</code></pre>`;
-        case 'footnoteDef':
-          return `<p id="fn-${escapeHtml(blk.footnoteId)}"><sup>[${escapeHtml(blk.footnoteId)}]</sup> ${inlineTokensToSafeHtml(blk.tokens, assets, docFilePath)}</p>`;
-        case 'hr':
-          return '<hr />';
-        case 'list': {
-          return renderListGroupsHtml(
-            buildListTree(blk.items),
-            assets,
-            docFilePath,
-            inlineStyled
-          );
-        }
-        case 'table': {
-          const ths = blk.headers
-            .map((h, idx) => {
-              const align = blk.alignments[idx] || 'left';
-              const attr = inlineStyled
-                ? ` style="${thBaseStyle}text-align:${align};"`
-                : ` class="align-${align}"`;
-              return `<th${attr}>${inlineTokensToSafeHtml(h, assets, docFilePath)}</th>`;
-            })
-            .join('');
-          const trs = blk.rows
-            .map(
-              (row) =>
-                `<tr>${row
-                  .map((cell, idx) => {
-                    const align = blk.alignments[idx] || 'left';
-                    const attr = inlineStyled
-                      ? ` style="${tdBaseStyle}text-align:${align};"`
-                      : ` class="align-${align}"`;
-                    return `<td${attr}>${inlineTokensToSafeHtml(cell, assets, docFilePath)}</td>`;
-                  })
-                  .join('')}</tr>`
-            )
-            .join('');
-          return `<table${tableStyle}><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>`;
-        }
-      }
-    })
-    .join('\n');
+      })
+      .join('\n');
+
+  return renderBlocksHtml(blocks);
 }
 
 export function exportRichTextHtml(
@@ -1889,6 +1936,8 @@ export function exportStandaloneHtml(
   code { font-family: "JetBrains Mono", Menlo, Consolas, monospace; font-size: 0.9em; background: #f4f4f5; padding: 2px 5px; border-radius: 4px; }
   pre code { background: none; padding: 0; }
   blockquote { margin: 16px 0; padding: 12px 18px; background: #f3f4f6; border: 1px solid #e4e4e7; border-radius: 10px; color: #52525b; }
+  blockquote blockquote { margin: 10px 0 2px; padding: 10px 14px; background: #ffffff; border: 1px solid #e4e4e7; border-left: 3px solid #9ca3af; }
+  blockquote > :last-child { margin-bottom: 0; }
   table { width: 100%; border-collapse: collapse; margin: 16px 0; }
   th, td { border: 1px solid #e4e4e7; padding: 8px 12px; }
   th { background: #f3f4f6; }
@@ -1958,50 +2007,58 @@ export function findPreviewBlockMatches(
     }
   };
 
-  for (const blk of blocks) {
-    switch (blk.type) {
-      case 'heading':
-        scanTokens(blk.id, blk.tokens);
-        break;
-      case 'paragraph':
-        blk.lines.forEach((l) => scanTokens(blk.id, l));
-        break;
-      case 'code':
-        blk.codeTokens.forEach((ct) => pushMatchesForText(blk.id, ct.value));
-        break;
-      case 'blockquote':
-      case 'callout':
-        if (blk.type === 'callout') {
-          pushMatchesForText(blk.id, blk.title);
-        }
-        blk.paragraphs.forEach((p) => scanTokens(blk.id, p));
-        break;
-      case 'details':
-        pushMatchesForText(blk.id, blk.summary);
-        blk.paragraphs.forEach((p) => scanTokens(blk.id, p));
-        break;
-      case 'math':
-        pushMatchesForText(blk.id, blk.formula);
-        break;
-      case 'footnoteDef':
-        pushMatchesForText(blk.id, blk.footnoteId);
-        scanTokens(blk.id, blk.tokens);
-        break;
-      case 'list':
-        blk.items.forEach((it) => scanTokens(blk.id, it.tokens));
-        break;
-      case 'table':
-        blk.headers.forEach((h) => scanTokens(blk.id, h));
-        blk.rows.forEach((row) => row.forEach((cell) => scanTokens(blk.id, cell)));
-        break;
-      case 'frontmatter':
-        blk.entries.forEach((entry) => {
-          pushMatchesForText(blk.id, entry.key);
-          pushMatchesForText(blk.id, entry.value);
-        });
-        break;
+  const scanBlocks = (list: ParsedBlock[], rootBlockId?: string) => {
+    for (const blk of list) {
+      const targetId = rootBlockId ?? blk.id;
+      switch (blk.type) {
+        case 'heading':
+          scanTokens(targetId, blk.tokens);
+          break;
+        case 'paragraph':
+          blk.lines.forEach((l) => scanTokens(targetId, l));
+          break;
+        case 'code':
+          blk.codeTokens.forEach((ct) => pushMatchesForText(targetId, ct.value));
+          break;
+        case 'blockquote':
+          if (blk.children && blk.children.length > 0) {
+            scanBlocks(blk.children, targetId);
+          } else {
+            blk.paragraphs.forEach((p) => scanTokens(targetId, p));
+          }
+          break;
+        case 'callout':
+          pushMatchesForText(targetId, blk.title);
+          blk.paragraphs.forEach((p) => scanTokens(targetId, p));
+          break;
+        case 'details':
+          pushMatchesForText(targetId, blk.summary);
+          blk.paragraphs.forEach((p) => scanTokens(targetId, p));
+          break;
+        case 'math':
+          pushMatchesForText(targetId, blk.formula);
+          break;
+        case 'footnoteDef':
+          pushMatchesForText(targetId, blk.footnoteId);
+          scanTokens(targetId, blk.tokens);
+          break;
+        case 'list':
+          blk.items.forEach((it) => scanTokens(targetId, it.tokens));
+          break;
+        case 'table':
+          blk.headers.forEach((h) => scanTokens(targetId, h));
+          blk.rows.forEach((row) => row.forEach((cell) => scanTokens(targetId, cell)));
+          break;
+        case 'frontmatter':
+          blk.entries.forEach((entry) => {
+            pushMatchesForText(targetId, entry.key);
+            pushMatchesForText(targetId, entry.value);
+          });
+          break;
+      }
     }
-  }
+  };
+  scanBlocks(blocks);
 
   return out;
 }

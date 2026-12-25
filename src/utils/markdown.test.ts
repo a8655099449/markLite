@@ -427,3 +427,27 @@ test('highlightCodeTokens and tokenizeStructuredSourceLine distinguish JSON keys
   assert.ok(lineSpans.some((s) => s.cls.includes('text-amber-700')));
   assert.ok(lineSpans.some((s) => s.cls.includes('text-violet-700')));
 });
+
+test('nested blockquotes parse recursively and export as nested <blockquote> HTML', () => {
+  const md = [
+    '> Standard blockquote.',
+    '>',
+    '> > Nested blockquote with **formatting**.',
+  ].join('\n');
+
+  const blocks = parseMarkdownBlocks(md);
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].type, 'blockquote');
+  if (blocks[0].type === 'blockquote') {
+    assert.equal(blocks[0].children?.length, 2);
+    assert.equal(blocks[0].children?.[0].type, 'paragraph');
+    assert.equal(blocks[0].children?.[1].type, 'blockquote');
+  }
+
+  const standalone = exportStandaloneHtml('Quote Test', md);
+  assert.ok(
+    standalone.includes(
+      '<blockquote><p>Standard blockquote.</p>\n<blockquote><p>Nested blockquote with <strong>formatting</strong>.</p></blockquote></blockquote>'
+    )
+  );
+});

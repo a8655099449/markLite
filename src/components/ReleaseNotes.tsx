@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { useI18n } from '../i18n';
-import type { InlineToken } from '../types/editor';
+import type { InlineToken, ParsedBlock } from '../types/editor';
 import { parseMarkdownBlocks, sanitizeUrl } from '../utils/markdown';
 
 interface ReleaseNotesProps {
@@ -129,19 +129,43 @@ export const ReleaseNotes: React.FC<ReleaseNotesProps> = ({ notes }) => {
               </ListTag>
             );
           }
-          case 'blockquote':
-            return (
+          case 'blockquote': {
+            const renderQuoteChildren = (
+              qBlk: Extract<ParsedBlock, { type: 'blockquote' }>,
+              key: string
+            ): React.ReactNode => (
               <blockquote
-                key={block.id}
+                key={key}
                 className="border-l-2 border-hairline pl-2.5 text-ink-muted space-y-1"
               >
-                {block.paragraphs.map((p, idx) => (
-                  <p key={idx}>
-                    <InlineNoteTokens tokens={p} />
-                  </p>
-                ))}
+                {qBlk.children && qBlk.children.length > 0
+                  ? qBlk.children.map((child, cIdx) => {
+                      if (child.type === 'blockquote') {
+                        return renderQuoteChildren(child, `${key}-${cIdx}`);
+                      }
+                      if (child.type === 'paragraph') {
+                        return (
+                          <p key={cIdx}>
+                            {child.lines.map((ln, lIdx) => (
+                              <React.Fragment key={lIdx}>
+                                {lIdx > 0 && <br />}
+                                <InlineNoteTokens tokens={ln} />
+                              </React.Fragment>
+                            ))}
+                          </p>
+                        );
+                      }
+                      return null;
+                    })
+                  : qBlk.paragraphs.map((p, idx) => (
+                      <p key={idx}>
+                        <InlineNoteTokens tokens={p} />
+                      </p>
+                    ))}
               </blockquote>
             );
+            return renderQuoteChildren(block, block.id);
+          }
           case 'code':
             return (
               <pre

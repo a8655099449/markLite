@@ -89,10 +89,17 @@ function renderWeChatBlock(
       return `<p style="margin:0 0 14px;font-size:15px;line-height:1.85;color:#292524;letter-spacing:0.02em;">${block.lines
         .map((line) => renderWeChatInline(line, imageAssets, docFilePath))
         .join('<br />')}</p>`;
-    case 'blockquote':
-      return `<blockquote style="margin:16px 0;padding:10px 14px;background:#faf8f4;border-left:3px solid #d6d3d1;border-radius:0 6px 6px 0;color:#57534e;font-size:14.5px;line-height:1.75;">${block.paragraphs
-        .map((p) => `<p style="margin:4px 0;">${renderWeChatInline(p, imageAssets, docFilePath)}</p>`)
-        .join('')}</blockquote>`;
+    case 'blockquote': {
+      const inner =
+        block.children && block.children.length > 0
+          ? block.children
+              .map((child) => renderWeChatBlock(child, imageAssets, docFilePath))
+              .join('')
+          : block.paragraphs
+              .map((p) => `<p style="margin:4px 0;">${renderWeChatInline(p, imageAssets, docFilePath)}</p>`)
+              .join('');
+      return `<blockquote style="margin:12px 0;padding:10px 14px;background:#faf8f4;border-left:3px solid #d6d3d1;border-radius:0 6px 6px 0;color:#57534e;font-size:14.5px;line-height:1.75;">${inner}</blockquote>`;
+    }
     case 'callout': {
       const style = CALLOUT_STYLES[block.variant] || CALLOUT_STYLES.note;
       return `<section style="margin:16px 0;padding:12px 14px;background:${style.bg};border-left:4px solid ${style.border};border-radius:6px;">

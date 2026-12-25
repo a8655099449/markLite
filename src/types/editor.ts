@@ -312,6 +312,7 @@ export type ParsedBlock =
       id: string;
       type: 'blockquote';
       paragraphs: InlineToken[][];
+      children?: ParsedBlock[];
       raw: string;
       startLine: number;
       endLine: number;
