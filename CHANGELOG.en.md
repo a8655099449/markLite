@@ -2,6 +2,14 @@
 
 Key feature iterations, performance optimizations, and bug fixes across MarkLite Desktop and Web releases.
 
+## v0.7.4 (2026-12-25)
+
+### Added & Improved
+- **Cross-Platform Installer Size Optimization (Back Well Under 2 MB)**:
+  - **Re-encoded 14 Per-File-Type System Icons**: Added a pure-Node high-fidelity 8-bit indexed RGBA PNG encoder (Median-Cut + Lloyd k-means refinement + adaptive scanline filtering, preserving full 8-bit alpha antialiasing) and upgraded all 16/32/48/256px Windows `.ico` frames to native PNG. Total `.ico` payload shrank from 315.7 KB to 62.8 KB (−80.1%) and macOS `.icns` from 378.1 KB to 131.0 KB (−65.4%).
+  - **Lossless-Looking Installer Artwork Compression**: Optimized macOS 1x/2x DMG background images while preserving 72/144 DPI `pHYs` Retina metadata (492.4 KB → 49.1 KB, −90.0%) and converted Windows NSIS sidebar/header bitmaps to 8-bit indexed BMP (176.1 KB → 60.8 KB).
+  - **Desktop Bundle Consolidation & NSIS Solid LZMA Tuning**: Consolidated main-editor and secondary viewer chunks into shared Brotli dictionaries on desktop builds while keeping standalone Image Viewer & Quick Launcher windows isolated (−30.1 KB Brotli across all platforms), and configured NSIS `/SOLID lzma` with a 32 MB dictionary for smaller Windows installers.
+
 ## v0.7.3 (2026-12-25)
 
 ### Added & Improved
