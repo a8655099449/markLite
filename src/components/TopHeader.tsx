@@ -7,6 +7,7 @@ import {
   FileText,
   Globe,
   Keyboard,
+  MessageSquare,
   Minus,
   Printer,
   RefreshCw,
@@ -96,6 +97,9 @@ interface TopHeaderProps {
   onOpenHistory?: (doc: MarkdownDocument) => void;
   outlineOpen?: boolean;
   onToggleOutline?: () => void;
+  commentsOpen?: boolean;
+  openCommentsCount?: number;
+  onToggleComments?: () => void;
   secondarySplitOpen?: boolean;
   onToggleSecondarySplit?: () => void;
   zenMode?: boolean;
@@ -288,6 +292,9 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
   onOpenHistory,
   outlineOpen = false,
   onToggleOutline,
+  commentsOpen = false,
+  openCommentsCount = 0,
+  onToggleComments,
   secondarySplitOpen = false,
   onToggleSecondarySplit,
   zenMode = false,
@@ -1617,6 +1624,38 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                     }`}
                   >
                     <StyleIcon name="outline" active={outlineOpen} className="w-4 h-4 shrink-0" />
+                  </button>
+                )}
+                {onToggleComments && (
+                  <button
+                    type="button"
+                    onClick={onToggleComments}
+                    aria-pressed={commentsOpen}
+                    aria-label={tr('文档批注', 'Document Comments')}
+                    title={
+                      openCommentsCount > 0
+                        ? tr(
+                            `文档批注（${openCommentsCount} 条待处理）`,
+                            `Document Comments (${openCommentsCount} open)`
+                          )
+                        : tr('打开右侧批注面板', 'Toggle Comments Panel')
+                    }
+                    className={`relative w-7 h-7 flex items-center justify-center rounded-md transition-colors cursor-pointer ${
+                      commentsOpen
+                        ? 'bg-subtle text-amber-600 dark:text-amber-400'
+                        : 'text-ink-muted hover:text-ink hover:bg-subtle'
+                    }`}
+                  >
+                    <MessageSquare
+                      active={commentsOpen}
+                      className="w-4 h-4 shrink-0"
+                      aria-hidden="true"
+                    />
+                    {openCommentsCount > 0 && (
+                      <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-amber-500 text-white text-[9px] font-semibold leading-[14px] text-center tabular-nums">
+                        {openCommentsCount > 99 ? '99+' : openCommentsCount}
+                      </span>
+                    )}
                   </button>
                 )}
                 {onToggleZenMode && (

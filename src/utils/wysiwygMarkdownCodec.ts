@@ -153,6 +153,8 @@ export function inlineTokensToWysiwygHtml(
           return `<span class="wysiwyg-inline-math font-serif italic px-1 rounded bg-subtle/75 text-ink" contenteditable="false" data-md-math="${escapeHtml(tok.value)}">${escapeHtml(tok.value)}</span>`;
         case 'footnoteRef':
           return `<sup class="ml-0.5" contenteditable="false" data-md-fnref="${escapeHtml(tok.id)}"><a href="#fn-${escapeHtml(tok.id)}" id="fnref-${escapeHtml(tok.id)}" class="text-accent hover:underline font-medium no-underline">[${escapeHtml(tok.id)}]</a></sup>`;
+        case 'commentMark':
+          return `<span class="ml-comment-mark" data-md-comment-id="${escapeHtml(tok.id)}">${inlineTokensToWysiwygHtml(tok.children, options)}</span>`;
         case 'link': {
           const inner = inlineTokensToWysiwygHtml(tok.label, options);
           if (tok.href.startsWith('#wikilink:')) {
@@ -620,6 +622,14 @@ function serializeInlineNode(node: HtmlNode): string {
   if (Object.prototype.hasOwnProperty.call(attrs, 'data-md-fnref')) {
     const fnId = (attrs['data-md-fnref'] || '').trim();
     return fnId ? `[^${fnId}]` : '';
+  }
+
+  // Embedded inline comment anchor
+  if (Object.prototype.hasOwnProperty.call(attrs, 'data-md-comment-id')) {
+    const cid = (attrs['data-md-comment-id'] || '').trim();
+    const inner = serializeInlineNodes(node.children);
+    if (!inner) return '';
+    return cid ? `<!--ml-c:${cid}-->${inner}<!--/ml-c:${cid}-->` : inner;
   }
 
   // Fallback image span or actual <img>

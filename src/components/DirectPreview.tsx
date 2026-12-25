@@ -18,7 +18,10 @@ import {
   Info,
   Lightbulb,
   Maximize2,
+  MessageSquarePlus,
   OctagonAlert,
+  Send,
+  X,
 } from './ThemedIcons';
 import { CurlCardBlock } from './CurlCardBlock';
 import { ImageLightbox, type LightboxImageTarget } from './ImageLightbox';
@@ -86,6 +89,16 @@ interface DirectPreviewProps {
   searchQuery?: string;
   searchCaseSensitive?: boolean;
   activeSearchBlockId?: string | null;
+  commentStatusMap?: Record<string, 'open' | 'resolved'>;
+  activeCommentId?: string | null;
+  nextCommentId?: string;
+  onCreateComment?: (payload: {
+    quote: string;
+    content: string;
+    commentId: string;
+    patchedMarkdown?: string;
+  }) => void;
+  onSelectComment?: (commentId: string) => void;
 }
 
 const HighlightedLineSegment: React.FC<{
@@ -251,6 +264,9 @@ const InlineTokensView: React.FC<{
   searchQuery?: string;
   searchCaseSensitive?: boolean;
   isActiveSearchBlock?: boolean;
+  commentStatusMap?: Record<string, 'open' | 'resolved'>;
+  activeCommentId?: string | null;
+  onSelectComment?: (commentId: string) => void;
   onZoomImage?: (resolvedSrc: string, alt: string) => void;
   onOpenRelativeDoc?: (href: string) => void;
 }> = ({
@@ -261,6 +277,9 @@ const InlineTokensView: React.FC<{
   searchQuery,
   searchCaseSensitive,
   isActiveSearchBlock,
+  commentStatusMap,
+  activeCommentId,
+  onSelectComment,
   onZoomImage,
   onOpenRelativeDoc,
 }) => {
@@ -325,6 +344,9 @@ const InlineTokensView: React.FC<{
                   searchQuery={searchQuery}
                   searchCaseSensitive={searchCaseSensitive}
                   isActiveSearchBlock={isActiveSearchBlock}
+                  commentStatusMap={commentStatusMap}
+                  activeCommentId={activeCommentId}
+                  onSelectComment={onSelectComment}
                   onZoomImage={onZoomImage}
                   onOpenRelativeDoc={onOpenRelativeDoc}
                 />
@@ -341,6 +363,9 @@ const InlineTokensView: React.FC<{
                   searchQuery={searchQuery}
                   searchCaseSensitive={searchCaseSensitive}
                   isActiveSearchBlock={isActiveSearchBlock}
+                  commentStatusMap={commentStatusMap}
+                  activeCommentId={activeCommentId}
+                  onSelectComment={onSelectComment}
                   onZoomImage={onZoomImage}
                   onOpenRelativeDoc={onOpenRelativeDoc}
                 />
@@ -357,6 +382,9 @@ const InlineTokensView: React.FC<{
                   searchQuery={searchQuery}
                   searchCaseSensitive={searchCaseSensitive}
                   isActiveSearchBlock={isActiveSearchBlock}
+                  commentStatusMap={commentStatusMap}
+                  activeCommentId={activeCommentId}
+                  onSelectComment={onSelectComment}
                   onZoomImage={onZoomImage}
                   onOpenRelativeDoc={onOpenRelativeDoc}
                 />
@@ -373,11 +401,48 @@ const InlineTokensView: React.FC<{
                   searchQuery={searchQuery}
                   searchCaseSensitive={searchCaseSensitive}
                   isActiveSearchBlock={isActiveSearchBlock}
+                  commentStatusMap={commentStatusMap}
+                  activeCommentId={activeCommentId}
+                  onSelectComment={onSelectComment}
                   onZoomImage={onZoomImage}
                   onOpenRelativeDoc={onOpenRelativeDoc}
                 />
               </mark>
             );
+          case 'commentMark': {
+            const isResolved = commentStatusMap?.[tok.id] === 'resolved';
+            const isActive = Boolean(activeCommentId && activeCommentId === tok.id);
+            return (
+              <span
+                key={idx}
+                className="ml-comment-mark"
+                data-md-comment-id={tok.id}
+                data-comment-resolved={isResolved ? 'true' : undefined}
+                data-comment-active={isActive ? 'true' : undefined}
+                onClick={(e) => {
+                  const sel = window.getSelection();
+                  if (sel && !sel.isCollapsed) return;
+                  e.stopPropagation();
+                  onSelectComment?.(tok.id);
+                }}
+              >
+                <InlineTokensView
+                  tokens={tok.children}
+                  imageAssets={imageAssets}
+                  docFilePath={docFilePath}
+                  enableRichDiagrams={enableRichDiagrams}
+                  searchQuery={searchQuery}
+                  searchCaseSensitive={searchCaseSensitive}
+                  isActiveSearchBlock={isActiveSearchBlock}
+                  commentStatusMap={commentStatusMap}
+                  activeCommentId={activeCommentId}
+                  onSelectComment={onSelectComment}
+                  onZoomImage={onZoomImage}
+                  onOpenRelativeDoc={onOpenRelativeDoc}
+                />
+              </span>
+            );
+          }
           case 'link': {
             const isWikiLink = tok.href.startsWith('#wikilink:');
             const isAnchor = !isWikiLink && tok.href.startsWith('#');
@@ -456,6 +521,9 @@ const InlineTokensView: React.FC<{
                   searchQuery={searchQuery}
                   searchCaseSensitive={searchCaseSensitive}
                   isActiveSearchBlock={isActiveSearchBlock}
+                  commentStatusMap={commentStatusMap}
+                  activeCommentId={activeCommentId}
+                  onSelectComment={onSelectComment}
                   onZoomImage={onZoomImage}
                   onOpenRelativeDoc={onOpenRelativeDoc}
                 />
@@ -649,6 +717,9 @@ const NestedListGroups: React.FC<{
   searchQuery?: string;
   searchCaseSensitive?: boolean;
   isActiveSearchBlock?: boolean;
+  commentStatusMap?: Record<string, 'open' | 'resolved'>;
+  activeCommentId?: string | null;
+  onSelectComment?: (commentId: string) => void;
   onZoomImage?: (resolvedSrc: string, alt: string) => void;
   onOpenRelativeDoc?: (href: string) => void;
   nested?: boolean;
@@ -661,6 +732,9 @@ const NestedListGroups: React.FC<{
   searchQuery,
   searchCaseSensitive,
   isActiveSearchBlock,
+  commentStatusMap,
+  activeCommentId,
+  onSelectComment,
   onZoomImage,
   onOpenRelativeDoc,
   nested = false,
@@ -684,6 +758,9 @@ const NestedListGroups: React.FC<{
                     searchQuery={searchQuery}
                     searchCaseSensitive={searchCaseSensitive}
                     isActiveSearchBlock={isActiveSearchBlock}
+                    commentStatusMap={commentStatusMap}
+                    activeCommentId={activeCommentId}
+                    onSelectComment={onSelectComment}
                     onZoomImage={onZoomImage}
                     onOpenRelativeDoc={onOpenRelativeDoc}
                     nested={true}
@@ -717,6 +794,9 @@ const NestedListGroups: React.FC<{
                           searchQuery={searchQuery}
                           searchCaseSensitive={searchCaseSensitive}
                           isActiveSearchBlock={isActiveSearchBlock}
+                          commentStatusMap={commentStatusMap}
+                          activeCommentId={activeCommentId}
+                          onSelectComment={onSelectComment}
                           onZoomImage={onZoomImage}
                           onOpenRelativeDoc={onOpenRelativeDoc}
                         />
@@ -738,6 +818,9 @@ const NestedListGroups: React.FC<{
                       searchQuery={searchQuery}
                       searchCaseSensitive={searchCaseSensitive}
                       isActiveSearchBlock={isActiveSearchBlock}
+                      commentStatusMap={commentStatusMap}
+                      activeCommentId={activeCommentId}
+                      onSelectComment={onSelectComment}
                       onZoomImage={onZoomImage}
                       onOpenRelativeDoc={onOpenRelativeDoc}
                     />
@@ -1048,6 +1131,9 @@ interface MemoPreviewBlockProps {
   searchQuery?: string;
   searchCaseSensitive?: boolean;
   isActiveSearchBlock: boolean;
+  commentStatusMap?: Record<string, 'open' | 'resolved'>;
+  activeCommentId?: string | null;
+  onSelectComment?: (commentId: string) => void;
   onToggleTask: (lineIndex: number) => void;
   onZoomImage: (resolvedSrc: string, alt: string) => void;
   onOpenRelativeDoc?: (href: string) => void;
@@ -1072,6 +1158,9 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
     searchQuery,
     searchCaseSensitive,
     isActiveSearchBlock,
+    commentStatusMap,
+    activeCommentId,
+    onSelectComment,
     onToggleTask,
     onZoomImage,
     onOpenRelativeDoc,
@@ -1086,6 +1175,24 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
       },
       [block.endLine, block.startLine, onReplaceBlockLines]
     );
+
+    const inlineCommonProps = {
+      imageAssets,
+      docFilePath,
+      enableRichDiagrams,
+      searchQuery,
+      searchCaseSensitive,
+      isActiveSearchBlock,
+      commentStatusMap,
+      activeCommentId,
+      onSelectComment,
+      onZoomImage,
+      onOpenRelativeDoc,
+    };
+
+    if (block.type === 'commentStore') {
+      return null;
+    }
 
     const renderBody = () => {
       switch (block.type) {
@@ -1109,17 +1216,7 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
           return (
             <HeadingTag id={block.headingId}>
               {block.tokens.length > 0 ? (
-                <InlineTokensView
-                  tokens={block.tokens}
-                  imageAssets={imageAssets}
-                  docFilePath={docFilePath}
-                  enableRichDiagrams={enableRichDiagrams}
-                  searchQuery={searchQuery}
-                  searchCaseSensitive={searchCaseSensitive}
-                  isActiveSearchBlock={isActiveSearchBlock}
-                  onZoomImage={onZoomImage}
-                  onOpenRelativeDoc={onOpenRelativeDoc}
-                />
+                <InlineTokensView tokens={block.tokens} {...inlineCommonProps} />
               ) : (
                 <span className="text-ink-muted/40 font-normal select-none">
                   标题
@@ -1134,17 +1231,7 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
               {block.lines.map((lineTokens, idx) => (
                 <React.Fragment key={idx}>
                   {idx > 0 && <br />}
-                  <InlineTokensView
-                    tokens={lineTokens}
-                    imageAssets={imageAssets}
-                    docFilePath={docFilePath}
-                    enableRichDiagrams={enableRichDiagrams}
-                    searchQuery={searchQuery}
-                    searchCaseSensitive={searchCaseSensitive}
-                    isActiveSearchBlock={isActiveSearchBlock}
-                    onZoomImage={onZoomImage}
-                    onOpenRelativeDoc={onOpenRelativeDoc}
-                  />
+                  <InlineTokensView tokens={lineTokens} {...inlineCommonProps} />
                 </React.Fragment>
               ))}
             </p>
@@ -1241,17 +1328,7 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
                     {qBlk.lines.map((lineTokens, lIdx) => (
                       <React.Fragment key={lIdx}>
                         {lIdx > 0 && <br />}
-                        <InlineTokensView
-                          tokens={lineTokens}
-                          imageAssets={imageAssets}
-                          docFilePath={docFilePath}
-                          enableRichDiagrams={enableRichDiagrams}
-                          searchQuery={searchQuery}
-                          searchCaseSensitive={searchCaseSensitive}
-                          isActiveSearchBlock={isActiveSearchBlock}
-                          onZoomImage={onZoomImage}
-                          onOpenRelativeDoc={onOpenRelativeDoc}
-                        />
+                        <InlineTokensView tokens={lineTokens} {...inlineCommonProps} />
                       </React.Fragment>
                     ))}
                   </p>
@@ -1265,17 +1342,7 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
                         )
                       : qBlk.paragraphs.map((p, pIdx) => (
                           <p key={pIdx}>
-                            <InlineTokensView
-                              tokens={p}
-                              imageAssets={imageAssets}
-                              docFilePath={docFilePath}
-                              enableRichDiagrams={enableRichDiagrams}
-                              searchQuery={searchQuery}
-                              searchCaseSensitive={searchCaseSensitive}
-                              isActiveSearchBlock={isActiveSearchBlock}
-                              onZoomImage={onZoomImage}
-                              onOpenRelativeDoc={onOpenRelativeDoc}
-                            />
+                            <InlineTokensView tokens={p} {...inlineCommonProps} />
                           </p>
                         ))}
                   </blockquote>
@@ -1290,17 +1357,7 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
                   | 'h6';
                 return (
                   <Tag key={key}>
-                    <InlineTokensView
-                      tokens={qBlk.tokens}
-                      imageAssets={imageAssets}
-                      docFilePath={docFilePath}
-                      enableRichDiagrams={enableRichDiagrams}
-                      searchQuery={searchQuery}
-                      searchCaseSensitive={searchCaseSensitive}
-                      isActiveSearchBlock={isActiveSearchBlock}
-                      onZoomImage={onZoomImage}
-                      onOpenRelativeDoc={onOpenRelativeDoc}
-                    />
+                    <InlineTokensView tokens={qBlk.tokens} {...inlineCommonProps} />
                   </Tag>
                 );
               }
@@ -1310,17 +1367,7 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
                   <ListTag key={key}>
                     {qBlk.items.map((item, iIdx) => (
                       <li key={iIdx}>
-                        <InlineTokensView
-                          tokens={item.tokens}
-                          imageAssets={imageAssets}
-                          docFilePath={docFilePath}
-                          enableRichDiagrams={enableRichDiagrams}
-                          searchQuery={searchQuery}
-                          searchCaseSensitive={searchCaseSensitive}
-                          isActiveSearchBlock={isActiveSearchBlock}
-                          onZoomImage={onZoomImage}
-                          onOpenRelativeDoc={onOpenRelativeDoc}
-                        />
+                        <InlineTokensView tokens={item.tokens} {...inlineCommonProps} />
                       </li>
                     ))}
                   </ListTag>
@@ -1343,17 +1390,7 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
                     <div className="space-y-1.5 text-[14px] text-ink">
                       {qBlk.paragraphs.map((p, pIdx) => (
                         <p key={pIdx} className="!my-0">
-                          <InlineTokensView
-                            tokens={p}
-                            imageAssets={imageAssets}
-                            docFilePath={docFilePath}
-                            enableRichDiagrams={enableRichDiagrams}
-                            searchQuery={searchQuery}
-                            searchCaseSensitive={searchCaseSensitive}
-                            isActiveSearchBlock={isActiveSearchBlock}
-                            onZoomImage={onZoomImage}
-                            onOpenRelativeDoc={onOpenRelativeDoc}
-                          />
+                          <InlineTokensView tokens={p} {...inlineCommonProps} />
                         </p>
                       ))}
                     </div>
@@ -1381,17 +1418,7 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
                   )
                 : block.paragraphs.map((p, idx) => (
                     <p key={idx}>
-                      <InlineTokensView
-                        tokens={p}
-                        imageAssets={imageAssets}
-                        docFilePath={docFilePath}
-                        enableRichDiagrams={enableRichDiagrams}
-                        searchQuery={searchQuery}
-                        searchCaseSensitive={searchCaseSensitive}
-                        isActiveSearchBlock={isActiveSearchBlock}
-                        onZoomImage={onZoomImage}
-                        onOpenRelativeDoc={onOpenRelativeDoc}
-                      />
+                      <InlineTokensView tokens={p} {...inlineCommonProps} />
                     </p>
                   ))}
             </blockquote>
@@ -1420,17 +1447,7 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
               <div className="space-y-1.5 text-[14px] text-ink">
                 {block.paragraphs.map((p, idx) => (
                   <p key={idx} className="!my-0">
-                    <InlineTokensView
-                      tokens={p}
-                      imageAssets={imageAssets}
-                      docFilePath={docFilePath}
-                      enableRichDiagrams={enableRichDiagrams}
-                      searchQuery={searchQuery}
-                      searchCaseSensitive={searchCaseSensitive}
-                      isActiveSearchBlock={isActiveSearchBlock}
-                      onZoomImage={onZoomImage}
-                      onOpenRelativeDoc={onOpenRelativeDoc}
-                    />
+                    <InlineTokensView tokens={p} {...inlineCommonProps} />
                   </p>
                 ))}
               </div>
@@ -1456,17 +1473,7 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
               <div className="mt-2 pt-2 border-t border-hairline/60 space-y-1.5 text-sm text-ink-secondary">
                 {block.paragraphs.map((p, idx) => (
                   <p key={idx} className="!my-0">
-                    <InlineTokensView
-                      tokens={p}
-                      imageAssets={imageAssets}
-                      docFilePath={docFilePath}
-                      enableRichDiagrams={enableRichDiagrams}
-                      searchQuery={searchQuery}
-                      searchCaseSensitive={searchCaseSensitive}
-                      isActiveSearchBlock={isActiveSearchBlock}
-                      onZoomImage={onZoomImage}
-                      onOpenRelativeDoc={onOpenRelativeDoc}
-                    />
+                    <InlineTokensView tokens={p} {...inlineCommonProps} />
                   </p>
                 ))}
               </div>
@@ -1482,17 +1489,7 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
                 [{block.footnoteId}]
               </span>
               <div className="min-w-0 flex-1">
-                <InlineTokensView
-                  tokens={block.tokens}
-                  imageAssets={imageAssets}
-                  docFilePath={docFilePath}
-                  enableRichDiagrams={enableRichDiagrams}
-                  searchQuery={searchQuery}
-                  searchCaseSensitive={searchCaseSensitive}
-                  isActiveSearchBlock={isActiveSearchBlock}
-                  onZoomImage={onZoomImage}
-                  onOpenRelativeDoc={onOpenRelativeDoc}
-                />
+                <InlineTokensView tokens={block.tokens} {...inlineCommonProps} />
               </div>
               <button
                 type="button"
@@ -1522,6 +1519,9 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
               searchQuery={searchQuery}
               searchCaseSensitive={searchCaseSensitive}
               isActiveSearchBlock={isActiveSearchBlock}
+              commentStatusMap={commentStatusMap}
+              activeCommentId={activeCommentId}
+              onSelectComment={onSelectComment}
               onZoomImage={onZoomImage}
               onOpenRelativeDoc={onOpenRelativeDoc}
             />
@@ -1544,14 +1544,7 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
               renderCellTokens={(cellMarkdown) => (
                 <InlineTokensView
                   tokens={parseInlineTokens(cellMarkdown)}
-                  imageAssets={imageAssets}
-                  docFilePath={docFilePath}
-                  enableRichDiagrams={enableRichDiagrams}
-                  searchQuery={searchQuery}
-                  searchCaseSensitive={searchCaseSensitive}
-                  isActiveSearchBlock={isActiveSearchBlock}
-                  onZoomImage={onZoomImage}
-                  onOpenRelativeDoc={onOpenRelativeDoc}
+                  {...inlineCommonProps}
                 />
               )}
             />
@@ -1580,7 +1573,9 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
     prev.imageAssets === next.imageAssets &&
     prev.searchQuery === next.searchQuery &&
     prev.searchCaseSensitive === next.searchCaseSensitive &&
-    prev.isActiveSearchBlock === next.isActiveSearchBlock
+    prev.isActiveSearchBlock === next.isActiveSearchBlock &&
+    prev.commentStatusMap === next.commentStatusMap &&
+    prev.activeCommentId === next.activeCommentId
 );
 
 MemoPreviewBlock.displayName = 'MemoPreviewBlock';
@@ -1610,15 +1605,33 @@ export const DirectPreview = React.forwardRef<
       searchQuery,
       searchCaseSensitive,
       activeSearchBlockId,
+      commentStatusMap,
+      activeCommentId,
+      nextCommentId,
+      onCreateComment,
+      onSelectComment,
     },
     ref
   ) => {
     const { tr } = useI18n();
     const blocks = useMemo(() => parseMarkdownBlocks(markdown), [markdown]);
+    const visibleBlocks = useMemo(
+      () => blocks.filter((b) => b.type !== 'commentStore'),
+      [blocks]
+    );
     const [lightboxImage, setLightboxImage] =
       useState<LightboxImageTarget | null>(null);
     const [rawCurlIds, setRawCurlIds] = useState<Record<string, boolean>>({});
     const [visibleBlockLimit, setVisibleBlockLimit] = useState<number>(120);
+    const [readonlyCommentBubble, setReadonlyCommentBubble] = useState<{
+      left: number;
+      top: number;
+      quote: string;
+      composing: boolean;
+      draft: string;
+    } | null>(null);
+    const readonlyBubbleRef = useRef<HTMLDivElement>(null);
+    const readonlyCommentInputRef = useRef<HTMLInputElement>(null);
 
     const scrollContainerRef = useRef<HTMLDivElement>(null);
     const articleRef = useRef<HTMLElement>(null);
@@ -1806,6 +1819,42 @@ export const DirectPreview = React.forwardRef<
       []
     );
 
+    const patchProseSegmentMarkdown = useCallback(
+      (
+        currentMdRaw: string,
+        startLine: number,
+        endLine: number,
+        nextSegmentMarkdown: string,
+        isTrailingEmpty: boolean
+      ): string => {
+        const currentMd = currentMdRaw.replace(/\r\n/g, '\n');
+        if (isTrailingEmpty) {
+          if (!nextSegmentMarkdown.trim()) return currentMd;
+          if (!currentMd.trim()) {
+            return nextSegmentMarkdown;
+          }
+          if (visibleBlocks.length === 0) {
+            return `${nextSegmentMarkdown}\n\n${currentMd}`;
+          }
+          const baseLines = currentMd.split('\n');
+          const trimmedEndIdx = Math.min(endLine, baseLines.length - 1);
+          const prefix = baseLines.slice(0, trimmedEndIdx + 1).join('\n');
+          const suffixLines = baseLines.slice(trimmedEndIdx + 1);
+          const suffix = suffixLines.join('\n').replace(/^\n+/, '');
+          return suffix
+            ? `${prefix}\n\n${nextSegmentMarkdown}\n\n${suffix}`
+            : `${prefix}\n\n${nextSegmentMarkdown}`;
+        }
+        return replaceBlockLines(
+          currentMd,
+          startLine,
+          endLine,
+          nextSegmentMarkdown
+        );
+      },
+      [visibleBlocks.length]
+    );
+
     const handleCommitProseSegment = useCallback(
       (
         startLine: number,
@@ -1813,35 +1862,91 @@ export const DirectPreview = React.forwardRef<
         nextSegmentMarkdown: string,
         isTrailingEmpty: boolean
       ) => {
-        const currentMd = markdownRef.current.replace(/\r\n/g, '\n');
-        let nextDoc: string;
-
-        if (isTrailingEmpty) {
-          if (!nextSegmentMarkdown.trim()) return;
-          if (!currentMd.trim()) {
-            nextDoc = nextSegmentMarkdown;
-          } else {
-            const baseLines = currentMd.split('\n');
-            const trimmedEndIdx = Math.min(endLine, baseLines.length - 1);
-            const prefix = baseLines.slice(0, trimmedEndIdx + 1).join('\n');
-            nextDoc = `${prefix}\n\n${nextSegmentMarkdown}`;
-          }
-        } else {
-          nextDoc = replaceBlockLines(
-            currentMd,
-            startLine,
-            endLine,
-            nextSegmentMarkdown
-          );
-        }
-
+        const nextDoc = patchProseSegmentMarkdown(
+          markdownRef.current,
+          startLine,
+          endLine,
+          nextSegmentMarkdown,
+          isTrailingEmpty
+        );
         if (nextDoc !== markdownRef.current) {
           markdownRef.current = nextDoc;
           onChangeRef.current(nextDoc);
         }
       },
-      []
+      [patchProseSegmentMarkdown]
     );
+
+    const handleCreateWysiwygComment = useCallback(
+      (payload: {
+        startLine: number;
+        endLine: number;
+        nextSegmentMarkdown: string;
+        isTrailingEmpty: boolean;
+        commentId: string;
+        quote: string;
+        content: string;
+      }) => {
+        if (!onCreateComment) return;
+        const patchedDoc = patchProseSegmentMarkdown(
+          markdownRef.current,
+          payload.startLine,
+          payload.endLine,
+          payload.nextSegmentMarkdown,
+          payload.isTrailingEmpty
+        );
+        onCreateComment({
+          quote: payload.quote,
+          content: payload.content,
+          commentId: payload.commentId,
+          patchedMarkdown: patchedDoc,
+        });
+      },
+      [onCreateComment, patchProseSegmentMarkdown]
+    );
+
+    // Dismiss read-only / split preview selection comment bubble when clicking outside
+    useEffect(() => {
+      if (!readonlyCommentBubble) return;
+      const onPointerDown = (e: PointerEvent) => {
+        if (readonlyBubbleRef.current?.contains(e.target as Node)) return;
+        setReadonlyCommentBubble(null);
+      };
+      window.addEventListener('pointerdown', onPointerDown);
+      return () => window.removeEventListener('pointerdown', onPointerDown);
+    }, [readonlyCommentBubble]);
+
+    const handleArticleMouseUp = useCallback(() => {
+      if (interactive && !searchQuery) return;
+      if (!onCreateComment) return;
+      const article = articleRef.current;
+      const sel = window.getSelection();
+      if (!article || !sel || sel.rangeCount === 0 || sel.isCollapsed) {
+        setReadonlyCommentBubble((prev) => (prev?.composing ? prev : null));
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      if (!article.contains(range.commonAncestorContainer)) return;
+      const quote = range.toString().trim();
+      if (!quote) return;
+      const rect = range.getBoundingClientRect();
+      if (rect.width <= 0 && rect.height <= 0) return;
+      const left = Math.max(
+        110,
+        Math.min(window.innerWidth - 110, rect.left + rect.width / 2)
+      );
+      const top =
+        rect.top < 84
+          ? Math.min(window.innerHeight - 52, rect.bottom + 8)
+          : Math.max(46, rect.top - 42);
+      setReadonlyCommentBubble({
+        left,
+        top,
+        quote,
+        composing: false,
+        draft: '',
+      });
+    }, [interactive, onCreateComment, searchQuery]);
 
     const handleToggleCurlRaw = useCallback((blockId: string) => {
       setRawCurlIds((prev) => ({ ...prev, [blockId]: !prev[blockId] }));
@@ -1870,14 +1975,16 @@ export const DirectPreview = React.forwardRef<
 
     const needsTrailingProseCanvas = useMemo(() => {
       if (!useWysiwygCanvas) return false;
-      if (blocks.length === 0) return true;
-      return !isProseEditableBlock(blocks[blocks.length - 1]);
-    }, [blocks, useWysiwygCanvas]);
+      if (visibleBlocks.length === 0) return true;
+      return !isProseEditableBlock(visibleBlocks[visibleBlocks.length - 1]);
+    }, [useWysiwygCanvas, visibleBlocks]);
 
     const trailingAnchorEndLine =
-      blocks.length > 0 ? blocks[blocks.length - 1].endLine : 0;
+      visibleBlocks.length > 0
+        ? visibleBlocks[visibleBlocks.length - 1].endLine
+        : 0;
     const trailingSegmentKey =
-      blocks.length === 0
+      visibleBlocks.length === 0
         ? 'seg-prose-0'
         : `seg-prose-${trailingAnchorEndLine + 2}`;
 
@@ -1924,6 +2031,7 @@ export const DirectPreview = React.forwardRef<
         >
           <article
             ref={articleRef}
+            onMouseUp={handleArticleMouseUp}
             className={`w-full ${maxWidthClass} px-6 sm:px-10 md:px-12 pt-10 md:pt-12 pb-[38vh] md-prose ${proseFontClass}`}
           >
             {useWysiwygCanvas ? (
@@ -1949,6 +2057,13 @@ export const DirectPreview = React.forwardRef<
                         onOpenRelativeDoc={onOpenRelativeDoc}
                         onZoomImage={handleZoomImage}
                         onCommitSegment={handleCommitProseSegment}
+                        commentStatusMap={commentStatusMap}
+                        activeCommentId={activeCommentId}
+                        nextCommentId={nextCommentId}
+                        onCreateComment={
+                          onCreateComment ? handleCreateWysiwygComment : undefined
+                        }
+                        onSelectComment={onSelectComment}
                         onEditorBlur={onEditorBlur}
                       />
                     );
@@ -1968,6 +2083,9 @@ export const DirectPreview = React.forwardRef<
                       searchQuery={undefined}
                       searchCaseSensitive={searchCaseSensitive}
                       isActiveSearchBlock={false}
+                      commentStatusMap={commentStatusMap}
+                      activeCommentId={activeCommentId}
+                      onSelectComment={onSelectComment}
                       onToggleTask={handleTaskToggle}
                       onZoomImage={handleZoomImage}
                       onOpenRelativeDoc={onOpenRelativeDoc}
@@ -1982,15 +2100,15 @@ export const DirectPreview = React.forwardRef<
                     key={trailingSegmentKey}
                     segmentId={trailingSegmentKey}
                     startLine={
-                      blocks.length === 0 ? 0 : trailingAnchorEndLine + 2
+                      visibleBlocks.length === 0 ? 0 : trailingAnchorEndLine + 2
                     }
                     endLine={trailingAnchorEndLine}
                     blocks={[]}
                     raw=""
                     isTrailingEmpty={true}
-                    isEmptyDocument={blocks.length === 0}
+                    isEmptyDocument={visibleBlocks.length === 0}
                     placeholder={
-                      blocks.length === 0
+                      visibleBlocks.length === 0
                         ? tr(
                             '直接在此输入正文，或输入 / 插入标题、表格、代码块…',
                             'Start typing directly, or type / to insert headings, tables, code...'
@@ -1998,7 +2116,7 @@ export const DirectPreview = React.forwardRef<
                         : ''
                     }
                     ariaLabel={
-                      blocks.length === 0
+                      visibleBlocks.length === 0
                         ? tr(
                             'Markdown 所见即所得正文编辑区',
                             'Markdown WYSIWYG document editor'
@@ -2011,6 +2129,13 @@ export const DirectPreview = React.forwardRef<
                     onOpenRelativeDoc={onOpenRelativeDoc}
                     onZoomImage={handleZoomImage}
                     onCommitSegment={handleCommitProseSegment}
+                    commentStatusMap={commentStatusMap}
+                    activeCommentId={activeCommentId}
+                    nextCommentId={nextCommentId}
+                    onCreateComment={
+                      onCreateComment ? handleCreateWysiwygComment : undefined
+                    }
+                    onSelectComment={onSelectComment}
                     onEditorBlur={onEditorBlur}
                   />
                 )}
@@ -2033,6 +2158,9 @@ export const DirectPreview = React.forwardRef<
                     isActiveSearchBlock={Boolean(
                       activeSearchBlockId && activeSearchBlockId === block.id
                     )}
+                    commentStatusMap={commentStatusMap}
+                    activeCommentId={activeCommentId}
+                    onSelectComment={onSelectComment}
                     onToggleTask={handleTaskToggle}
                     onZoomImage={handleZoomImage}
                     onOpenRelativeDoc={onOpenRelativeDoc}
@@ -2056,6 +2184,106 @@ export const DirectPreview = React.forwardRef<
             )}
           </article>
         </div>
+
+        {/* Floating selection comment bubble for Split / Read-only Preview */}
+        {readonlyCommentBubble && onCreateComment && (
+          <div
+            ref={readonlyBubbleRef}
+            role="toolbar"
+            aria-label={tr('选中文字添加批注', 'Add comment on selected text')}
+            style={{
+              left: `${readonlyCommentBubble.left}px`,
+              top: `${readonlyCommentBubble.top}px`,
+              transform: 'translateX(-50%)',
+            }}
+            onMouseDown={(e) => {
+              if (!(e.target instanceof HTMLInputElement)) {
+                e.preventDefault();
+              }
+            }}
+            className="no-print fixed z-40 inline-flex items-center gap-1 rounded-xl border border-hairline bg-surface/95 backdrop-blur-xs px-1.5 py-1 shadow-lg text-ink-secondary"
+          >
+            {readonlyCommentBubble.composing ? (
+              <>
+                <input
+                  ref={readonlyCommentInputRef}
+                  type="text"
+                  value={readonlyCommentBubble.draft}
+                  onChange={(e) =>
+                    setReadonlyCommentBubble((prev) =>
+                      prev ? { ...prev, draft: e.target.value } : null
+                    )
+                  }
+                  placeholder={tr('输入批注内容，Enter 提交…', 'Add a comment, press Enter...')}
+                  aria-label={tr('批注内容', 'Comment text')}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      const text = readonlyCommentBubble.draft.trim();
+                      if (text) {
+                        onCreateComment({
+                          quote: readonlyCommentBubble.quote,
+                          content: text,
+                          commentId: nextCommentId || `c${Date.now()}`,
+                        });
+                        window.getSelection()?.removeAllRanges();
+                      }
+                      setReadonlyCommentBubble(null);
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setReadonlyCommentBubble(null);
+                    }
+                  }}
+                  className="w-56 h-6 px-2 rounded-md border border-hairline bg-canvas text-xs text-ink focus:outline-none focus:border-amber-500"
+                />
+                <button
+                  type="button"
+                  disabled={!readonlyCommentBubble.draft.trim()}
+                  onClick={() => {
+                    const text = readonlyCommentBubble.draft.trim();
+                    if (text) {
+                      onCreateComment({
+                        quote: readonlyCommentBubble.quote,
+                        content: text,
+                        commentId: nextCommentId || `c${Date.now()}`,
+                      });
+                      window.getSelection()?.removeAllRanges();
+                    }
+                    setReadonlyCommentBubble(null);
+                  }}
+                  aria-label={tr('提交批注', 'Submit comment')}
+                  className="w-6 h-6 rounded-md flex items-center justify-center bg-amber-500 text-white disabled:opacity-40 cursor-pointer"
+                >
+                  <Send className="w-3 h-3" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReadonlyCommentBubble(null)}
+                  aria-label={tr('取消批注', 'Cancel comment')}
+                  className="w-6 h-6 rounded-md flex items-center justify-center text-ink-muted hover:text-ink hover:bg-subtle cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setReadonlyCommentBubble((prev) =>
+                    prev ? { ...prev, composing: true } : null
+                  );
+                  requestAnimationFrame(() => {
+                    readonlyCommentInputRef.current?.focus();
+                  });
+                }}
+                className="h-6 px-2 rounded-md inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-400 hover:bg-amber-500/15 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <MessageSquarePlus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{tr('添加评论', 'Comment')}</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Image Lightbox Preview */}
         <ImageLightbox

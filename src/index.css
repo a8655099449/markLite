@@ -215,6 +215,56 @@
   border-radius: 4px;
 }
 
+/* Single-file embedded inline comments (<!--ml-c:id-->...<!--/ml-c:id-->) */
+.md-prose .ml-comment-mark {
+  background-color: rgba(245, 158, 11, 0.16);
+  border-bottom: 1.5px dashed rgba(217, 119, 6, 0.72);
+  border-radius: 3px;
+  padding: 0.04em 0.14em;
+  cursor: pointer;
+  transition: background-color 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
+}
+
+.md-prose .ml-comment-mark:hover {
+  background-color: rgba(245, 158, 11, 0.28);
+  border-bottom-style: solid;
+}
+
+.md-prose .ml-comment-mark[data-comment-resolved="true"] {
+  background-color: rgba(16, 185, 129, 0.08);
+  border-bottom: 1px dotted rgba(16, 185, 129, 0.52);
+}
+
+.md-prose .ml-comment-mark[data-comment-resolved="true"]:hover {
+  background-color: rgba(16, 185, 129, 0.16);
+}
+
+.md-prose .ml-comment-mark[data-comment-active="true"] {
+  background-color: rgba(245, 158, 11, 0.36);
+  border-bottom: 2px solid #d97706;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.25);
+}
+
+.dark .md-prose .ml-comment-mark {
+  background-color: rgba(245, 158, 11, 0.2);
+  border-bottom-color: rgba(251, 191, 36, 0.75);
+}
+
+.dark .md-prose .ml-comment-mark[data-comment-active="true"] {
+  background-color: rgba(245, 158, 11, 0.36);
+  border-bottom-color: #fbbf24;
+  box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.24);
+}
+
+@media print {
+  .md-prose .ml-comment-mark {
+    background-color: transparent !important;
+    border-bottom: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+  }
+}
+
 .md-prose code:not(pre code) {
   font-family: "JetBrains Mono", monospace;
   font-size: 0.875em;

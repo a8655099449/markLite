@@ -138,9 +138,56 @@ function renderFlowNodeShape(node: FlowchartNode): React.ReactNode {
   }
 }
 
+function buildRoundedOrthogonalPath(
+  points: Array<{ x: number; y: number }>,
+  radius = 6
+): string {
+  if (points.length === 0) return '';
+  if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
+  if (points.length === 2) {
+    return `M ${points[0].x} ${points[0].y} L ${points[1].x} ${points[1].y}`;
+  }
+
+  // Deduplicate consecutive identical points
+  const pts: Array<{ x: number; y: number }> = [points[0]];
+  for (let i = 1; i < points.length; i++) {
+    const prev = pts[pts.length - 1];
+    if (Math.hypot(points[i].x - prev.x, points[i].y - prev.y) > 0.5) {
+      pts.push(points[i]);
+    }
+  }
+  if (pts.length < 2) return '';
+
+  let d = `M ${pts[0].x} ${pts[0].y}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const p0 = pts[i - 1];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const dx1 = p1.x - p0.x;
+    const dy1 = p1.y - p0.y;
+    const dx2 = p2.x - p1.x;
+    const dy2 = p2.y - p1.y;
+    const len1 = Math.hypot(dx1, dy1);
+    const len2 = Math.hypot(dx2, dy2);
+    const r = Math.min(radius, len1 / 2, len2 / 2);
+    if (r < 1) {
+      d += ` L ${p1.x} ${p1.y}`;
+      continue;
+    }
+    const sx = p1.x - (dx1 / len1) * r;
+    const sy = p1.y - (dy1 / len1) * r;
+    const ex = p1.x + (dx2 / len2) * r;
+    const ey = p1.y + (dy2 / len2) * r;
+    d += ` L ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${p1.x} ${p1.y} ${ex.toFixed(1)} ${ey.toFixed(1)}`;
+  }
+  const last = pts[pts.length - 1];
+  d += ` L ${last.x} ${last.y}`;
+  return d;
+}
+
 function computeEdgeCurve(
-  fromNode: FlowchartNode,
-  toNode: FlowchartNode,
+  fromNode: { id: string; x: number; y: number; width: number; height: number },
+  toNode: { id: string; x: number; y: number; width: number; height: number },
   direction: 'TD' | 'BT' | 'LR' | 'RL'
 ): { path: string; labelX: number; labelY: number } {
   const isHorizontal = direction === 'LR' || direction === 'RL';
@@ -205,6 +252,10 @@ const MermaidSvgCanvas: React.FC<{
     if (model.kind !== 'flowchart') return new Map<string, FlowchartNode>();
     return new Map(model.nodes.map((n) => [n.id, n]));
   }, [model]);
+  const sgLookup = useMemo(() => {
+    if (model.kind !== 'flowchart') return new Map<string, { id: string; x: number; y: number; width: number; height: number }>();
+    return new Map(model.subgraphs.map((s) => [s.id, s]));
+  }, [model]);
 
   return (
     <svg
@@ -240,107 +291,81 @@ const MermaidSvgCanvas: React.FC<{
 
       {model.kind === 'flowchart' && (
         <>
-          {/* Subgraph Containers */}
-          {model.subgraphs.map((sg) => (
-            <g key={`sg-${sg.id}`}>
-              <rect
-                x={sg.x}
-                y={sg.y}
-                width={sg.width}
-                height={sg.height}
-                rx={12}
-                fill="var(--bg-subtle)"
-                fillOpacity={0.55}
-                stroke="var(--border-strong)"
-                strokeWidth={1.2}
-                strokeDasharray="5 3"
-              />
-              <text
-                x={sg.x + 14}
-                y={sg.y + 19}
-                fontSize={11.5}
-                fontWeight={600}
-                fill="var(--text-secondary)"
-              >
-                {sg.title}
-              </text>
-            </g>
-          ))}
-
-          {/* Edges (Curved Bezier Connectors) */}
-          {model.edges.map((edge: FlowchartEdge, idx: number) => {
-            const fromNode = nodeLookup.get(edge.from);
-            const toNode = nodeLookup.get(edge.to);
-            if (!fromNode || !toNode) return null;
-            const { path, labelX, labelY } = computeEdgeCurve(
-              fromNode,
-              toNode,
-              model.direction
+          {/* Subgraph Containers (Crisp Tinted Header Bar + Solid Framing) */}
+          {model.subgraphs.map((sg) => {
+            const hh = sg.headerHeight || 32;
+            return (
+              <g key={`sg-${sg.id}`}>
+                <rect
+                  x={sg.x}
+                  y={sg.y}
+                  width={sg.width}
+                  height={sg.height}
+                  rx={8}
+                  fill="var(--bg-canvas)"
+                  fillOpacity={0.72}
+                  stroke="var(--border-strong)"
+                  strokeWidth={1.15}
+                />
+                <path
+                  d={`M ${sg.x + 8} ${sg.y} H ${sg.x + sg.width - 8} Q ${sg.x + sg.width} ${sg.y} ${sg.x + sg.width} ${sg.y + 8} V ${sg.y + hh} H ${sg.x} V ${sg.y + 8} Q ${sg.x} ${sg.y} ${sg.x + 8} ${sg.y} Z`}
+                  fill="var(--bg-subtle)"
+                />
+                <line
+                  x1={sg.x}
+                  y1={sg.y + hh}
+                  x2={sg.x + sg.width}
+                  y2={sg.y + hh}
+                  stroke="var(--border-hairline)"
+                  strokeWidth={1}
+                />
+                <text
+                  x={sg.x + 14}
+                  y={sg.y + Math.round(hh / 2) + 4}
+                  fontSize={12}
+                  fontWeight={600}
+                  fill="var(--text-primary)"
+                >
+                  {sg.title}
+                </text>
+              </g>
             );
-            const labelLines =
-              edge.labelLines || (edge.label ? [edge.label] : undefined);
-            const labelW = labelLines
-              ? Math.max(
-                  ...labelLines.map((l) => measureVisualLineWidthPx(l, 11.5))
-                ) + 16
-              : 0;
-            const labelH = labelLines ? labelLines.length * 15 + 8 : 0;
+          })}
+
+          {/* Nodes rendered before inter-layer orthogonal channels? Render nodes first or edges after subgraphs — render edges after nodes or before? Render edges before nodes for clean layering, and labels after nodes! */}
+          {model.edges.map((edge: FlowchartEdge, idx: number) => {
+            const fromBox = edge.fromIsSubgraph
+              ? sgLookup.get(edge.from)
+              : nodeLookup.get(edge.from);
+            const toBox = edge.toIsSubgraph
+              ? sgLookup.get(edge.to)
+              : nodeLookup.get(edge.to);
+            if (!fromBox || !toBox) return null;
+
+            const routedPath =
+              edge.waypoints && edge.waypoints.length >= 2
+                ? buildRoundedOrthogonalPath(edge.waypoints, 6)
+                : computeEdgeCurve(fromBox, toBox, model.direction).path;
 
             return (
-              <g key={`e-${idx}`}>
-                <path
-                  d={path}
-                  fill="none"
-                  stroke={edge.thick ? 'var(--accent)' : 'var(--text-secondary)'}
-                  strokeWidth={edge.thick ? 2.1 : 1.45}
-                  strokeDasharray={edge.dashed ? '5 4' : undefined}
-                  markerStart={
-                    edge.bidirectional
-                      ? `url(#${markerPrefix}-${edge.thick ? 'arrow-accent' : 'arrow-end'})`
-                      : undefined
-                  }
-                  markerEnd={
-                    edge.arrowEnd !== false
-                      ? `url(#${markerPrefix}-${edge.thick ? 'arrow-accent' : 'arrow-end'})`
-                      : undefined
-                  }
-                />
-                {labelLines && labelLines.length > 0 && (
-                  <g>
-                    <rect
-                      x={labelX - labelW / 2}
-                      y={labelY - labelH / 2}
-                      width={labelW}
-                      height={labelH}
-                      rx={5}
-                      fill="var(--bg-surface)"
-                      stroke="var(--border-hairline)"
-                      strokeWidth={1}
-                    />
-                    <text
-                      x={labelX}
-                      y={
-                        labelY -
-                        ((labelLines.length - 1) * 15) / 2 +
-                        4
-                      }
-                      textAnchor="middle"
-                      fontSize={11.5}
-                      fill="var(--text-secondary)"
-                    >
-                      {labelLines.map((ln, lIdx) => (
-                        <tspan
-                          key={lIdx}
-                          x={labelX}
-                          dy={lIdx === 0 ? 0 : 15}
-                        >
-                          {ln}
-                        </tspan>
-                      ))}
-                    </text>
-                  </g>
-                )}
-              </g>
+              <path
+                key={`e-line-${idx}`}
+                d={routedPath}
+                fill="none"
+                stroke={edge.thick ? 'var(--accent)' : 'var(--text-secondary)'}
+                strokeWidth={edge.thick ? 2.1 : 1.35}
+                strokeDasharray={edge.dashed ? '5 4' : undefined}
+                markerStart={
+                  edge.bidirectional
+                    ? `url(#${markerPrefix}-${edge.thick ? 'arrow-accent' : 'arrow-end'})`
+                    : undefined
+                }
+                markerEnd={
+                  edge.arrowEnd !== false
+                    ? `url(#${markerPrefix}-${edge.thick ? 'arrow-accent' : 'arrow-end'})`
+                    : undefined
+                }
+              />
             );
           })}
 
@@ -361,12 +386,61 @@ const MermaidSvgCanvas: React.FC<{
                   x={cx}
                   y={startY}
                   textAnchor="middle"
-                  fontSize={13}
+                  fontSize={12.5}
                   fontWeight={500}
                   fill="var(--text-primary)"
                 >
                   {node.lines.map((ln, idx) => (
                     <tspan key={idx} x={cx} dy={idx === 0 ? 0 : lineH}>
+                      {ln}
+                    </tspan>
+                  ))}
+                </text>
+              </g>
+            );
+          })}
+
+          {/* Edge Label Pills (rendered on top for crisp legibility) */}
+          {model.edges.map((edge: FlowchartEdge, idx: number) => {
+            const labelLines =
+              edge.labelLines || (edge.label ? [edge.label] : undefined);
+            if (!labelLines || labelLines.length === 0) return null;
+            const fromBox = edge.fromIsSubgraph
+              ? sgLookup.get(edge.from)
+              : nodeLookup.get(edge.from);
+            const toBox = edge.toIsSubgraph
+              ? sgLookup.get(edge.to)
+              : nodeLookup.get(edge.to);
+            if (!fromBox || !toBox) return null;
+
+            const fallbackCurve = computeEdgeCurve(fromBox, toBox, model.direction);
+            const labelX = edge.labelPos?.x ?? fallbackCurve.labelX;
+            const labelY = edge.labelPos?.y ?? fallbackCurve.labelY;
+            const labelW =
+              Math.max(...labelLines.map((l) => measureVisualLineWidthPx(l, 11.5))) + 16;
+            const labelH = labelLines.length * 15 + 8;
+
+            return (
+              <g key={`e-lbl-${idx}`}>
+                <rect
+                  x={labelX - labelW / 2}
+                  y={labelY - labelH / 2}
+                  width={labelW}
+                  height={labelH}
+                  rx={5}
+                  fill="var(--bg-surface)"
+                  stroke="var(--border-hairline)"
+                  strokeWidth={1}
+                />
+                <text
+                  x={labelX}
+                  y={labelY - ((labelLines.length - 1) * 15) / 2 + 4}
+                  textAnchor="middle"
+                  fontSize={11}
+                  fill="var(--text-secondary)"
+                >
+                  {labelLines.map((ln, lIdx) => (
+                    <tspan key={lIdx} x={labelX} dy={lIdx === 0 ? 0 : 15}>
                       {ln}
                     </tspan>
                   ))}
@@ -586,11 +660,13 @@ export const MermaidDiagramCard: React.FC<MermaidDiagramCardProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [fullscreenOpen]);
 
-  // Readable auto-fit scale: never shrink diagram below 0.85x so text is ALWAYS >= 11px legible!
+  // Readable auto-fit scale: allow wide multi-subgraph architecture diagrams to fit 100% cleanly in view
   const readableFitScale = useMemo(() => {
     if (!model) return 1;
     const rawFit = containerWidth / Math.max(1, model.width);
-    return Math.max(0.85, Math.min(1, Number(rawFit.toFixed(2))));
+    const minFloor =
+      model.kind === 'flowchart' && model.subgraphs.length > 0 ? 0.36 : 0.72;
+    return Math.max(minFloor, Math.min(1, Number(rawFit.toFixed(2))));
   }, [containerWidth, model]);
 
   const activeScale = zoomMode === 'fit' ? readableFitScale : zoomMode;
@@ -599,7 +675,7 @@ export const MermaidDiagramCard: React.FC<MermaidDiagramCardProps> = ({
     (delta: number) => {
       setZoomMode((prev) => {
         const base = prev === 'fit' ? readableFitScale : prev;
-        const next = Math.max(0.5, Math.min(2.4, Math.round((base + delta) * 100) / 100));
+        const next = Math.max(0.35, Math.min(2.4, Math.round((base + delta) * 100) / 100));
         return next;
       });
     },
@@ -787,7 +863,22 @@ export const MermaidDiagramCard: React.FC<MermaidDiagramCardProps> = ({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                setModalZoom(1);
+                const fitModal =
+                  typeof window !== 'undefined' && model
+                    ? Math.min(
+                        1,
+                        Math.max(
+                          0.5,
+                          Number(
+                            (
+                              (window.innerWidth - 96) /
+                              Math.max(1, model.width)
+                            ).toFixed(2)
+                          )
+                        )
+                      )
+                    : 1;
+                setModalZoom(fitModal);
                 setFullscreenOpen(true);
               }}
               aria-label={tr('全屏查看图表', 'View diagram fullscreen')}

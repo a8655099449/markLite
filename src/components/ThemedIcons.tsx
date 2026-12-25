@@ -58,6 +58,8 @@ import {
   ListTree as RawListTree,
   Lock as RawLock,
   Maximize2 as RawMaximize2,
+  MessageSquare as RawMessageSquare,
+  MessageSquarePlus as RawMessageSquarePlus,
   MessageSquareShare as RawMessageSquareShare,
   Minimize2 as RawMinimize2,
   Minus as RawMinus,
@@ -77,6 +79,7 @@ import {
   Save as RawSave,
   Scissors as RawScissors,
   Search as RawSearch,
+  Send as RawSend,
   SeparatorHorizontal as RawSeparatorHorizontal,
   SlidersHorizontal as RawSlidersHorizontal,
   Sparkles as RawSparkles,
@@ -280,6 +283,8 @@ export const ListOrdered = wrapLucideIcon(RawListOrdered, 'slate');
 export const ListTree = wrapLucideIcon(RawListTree, 'emerald', { coreName: 'outline' });
 export const Lock = wrapLucideIcon(RawLock, 'amber');
 export const Maximize2 = wrapLucideIcon(RawMaximize2, 'indigo');
+export const MessageSquare = wrapLucideIcon(RawMessageSquare, 'amber');
+export const MessageSquarePlus = wrapLucideIcon(RawMessageSquarePlus, 'amber');
 export const MessageSquareShare = wrapLucideIcon(RawMessageSquareShare, 'emerald');
 export const Minimize2 = wrapLucideIcon(RawMinimize2, 'indigo');
 export const Minus = wrapLucideIcon(RawMinus, 'slate');
@@ -299,6 +304,7 @@ export const RotateCw = wrapLucideIcon(RawRotateCw, 'sky');
 export const Save = wrapLucideIcon(RawSave, 'emerald');
 export const Scissors = wrapLucideIcon(RawScissors, 'orange');
 export const Search = wrapLucideIcon(RawSearch, 'sky', { coreName: 'search' });
+export const Send = wrapLucideIcon(RawSend, 'indigo');
 export const SeparatorHorizontal = wrapLucideIcon(RawSeparatorHorizontal, 'slate');
 export const SlidersHorizontal = wrapLucideIcon(RawSlidersHorizontal, 'indigo');
 export const Sparkles = wrapLucideIcon(RawSparkles, 'violet');

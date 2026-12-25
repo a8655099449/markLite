@@ -61,17 +61,22 @@ export interface FlowchartNode {
 export interface FlowchartEdge {
   from: string;
   to: string;
+  fromIsSubgraph?: boolean;
+  toIsSubgraph?: boolean;
   label?: string;
   labelLines?: string[];
   dashed: boolean;
   thick?: boolean;
   bidirectional?: boolean;
   arrowEnd?: boolean;
+  waypoints?: Array<{ x: number; y: number }>;
+  labelPos?: { x: number; y: number };
 }
 
 export interface FlowchartSubgraph {
   id: string;
   title: string;
+  headerHeight?: number;
   x: number;
   y: number;
   width: number;
@@ -226,7 +231,12 @@ export function splitAndWrapMermaidLines(
       }
 
       const candidate = current + token;
-      if (measureVisualLineWidthPx(candidate, fontSize) <= maxVisualPx) {
+      const isClosingPunc = /^[)）\]】}》」，。、；：!?！？]+$/.test(token.trim());
+      if (
+        measureVisualLineWidthPx(candidate, fontSize) <= maxVisualPx ||
+        (isClosingPunc &&
+          measureVisualLineWidthPx(candidate, fontSize) <= maxVisualPx + fontSize * 1.4)
+      ) {
         current = candidate;
       } else {
         wrapped.push(current.trimEnd());
@@ -524,7 +534,10 @@ export function parseMermaidLight(source: string): MermaidModel | null {
       }
     >();
     const edges: FlowchartEdge[] = [];
-    const subgraphMeta = new Map<string, { id: string; title: string; order: number }>();
+    const subgraphMeta = new Map<
+      string,
+      { id: string; title: string; order: number; direction?: 'TD' | 'BT' | 'LR' | 'RL' }
+    >();
     const subgraphStack: string[] = [];
     let orderCounter = 0;
 
@@ -545,7 +558,6 @@ export function parseMermaidLight(source: string): MermaidModel | null {
       }
 
       const spec = parseFlowNodeSpec(specRaw);
-      // Do not allow subgraph IDs themselves to overwrite inner nodes unless explicitly referenced
       const currentSg = subgraphStack[subgraphStack.length - 1];
       const prev = nodeMap.get(spec.id);
       if (!prev) {
@@ -571,10 +583,20 @@ export function parseMermaidLight(source: string): MermaidModel | null {
       const line = lines[i].replace(/;$/, '').trim();
       if (!line || line.startsWith('%%')) continue;
 
-      // Ignore styling / linkStyle / classDef / class / click / direction directives
-      if (
-        /^(?:classDef|class|style|linkStyle|click|direction)\s+/i.test(line)
-      ) {
+      // Capture per-subgraph direction override if inside a subgraph
+      const dirDirective = line.match(/^direction\s+(TD|TB|BT|LR|RL)$/i);
+      if (dirDirective) {
+        const curSgId = subgraphStack[subgraphStack.length - 1];
+        if (curSgId && subgraphMeta.has(curSgId)) {
+          const d = dirDirective[1].toUpperCase();
+          subgraphMeta.get(curSgId)!.direction =
+            d === 'TB' ? 'TD' : (d as 'TD' | 'BT' | 'LR' | 'RL');
+        }
+        continue;
+      }
+
+      // Ignore styling / linkStyle / classDef / class / click directives
+      if (/^(?:classDef|class|style|linkStyle|click)\s+/i.test(line)) {
         continue;
       }
 
@@ -628,7 +650,7 @@ export function parseMermaidLight(source: string): MermaidModel | null {
             from: fromId,
             to: toId,
             label: lbl,
-            labelLines: lbl ? splitAndWrapMermaidLines(lbl, 168, 11.5) : undefined,
+            labelLines: lbl ? splitAndWrapMermaidLines(lbl, 196, 11.5) : undefined,
             dashed: false,
             arrowEnd: true,
           });
@@ -647,13 +669,12 @@ export function parseMermaidLight(source: string): MermaidModel | null {
           const toGroup = resolvedGroups[g + 1];
           for (const fromId of fromGroup) {
             for (const toId of toGroup) {
-              // If an edge connects to a subgraph ID directly, keep it safe if node exists or create proxy
               edges.push({
                 from: fromId,
                 to: toId,
                 label: arrow.label,
                 labelLines: arrow.label
-                  ? splitAndWrapMermaidLines(arrow.label, 168, 11.5)
+                  ? splitAndWrapMermaidLines(arrow.label, 196, 11.5)
                   : undefined,
                 dashed: arrow.dashed,
                 thick: arrow.thick,
@@ -675,22 +696,26 @@ export function parseMermaidLight(source: string): MermaidModel | null {
       }
     }
 
-    // Remove accidental proxy nodes that match a subgraph ID if that subgraph already has real child nodes
+    // Resolve true subgraph-level edges (e.g. `C --> SaaS` or `SaaS --> H1`)
+    const validSubgraphIds = new Set<string>();
     for (const sgId of subgraphMeta.keys()) {
       const hasMembers = Array.from(nodeMap.values()).some(
         (n) => n.subgraphId === sgId && n.id !== sgId
       );
-      if (hasMembers && nodeMap.has(sgId) && !nodeMap.get(sgId)!.hasExplicitLabel) {
-        const firstMember = Array.from(nodeMap.values()).find(
-          (n) => n.subgraphId === sgId && n.id !== sgId
-        );
-        if (firstMember) {
-          for (const e of edges) {
-            if (e.from === sgId) e.from = firstMember.id;
-            if (e.to === sgId) e.to = firstMember.id;
-          }
+      if (hasMembers) {
+        validSubgraphIds.add(sgId);
+        if (nodeMap.has(sgId) && !nodeMap.get(sgId)!.hasExplicitLabel) {
           nodeMap.delete(sgId);
         }
+      }
+    }
+
+    for (const e of edges) {
+      if (validSubgraphIds.has(e.from) && !nodeMap.has(e.from)) {
+        e.fromIsSubgraph = true;
+      }
+      if (validSubgraphIds.has(e.to) && !nodeMap.has(e.to)) {
+        e.toIsSubgraph = true;
       }
     }
 
@@ -702,314 +727,629 @@ export function parseMermaidLight(source: string): MermaidModel | null {
       { lines: string[]; width: number; height: number }
     >();
     for (const [id, meta] of nodeMap.entries()) {
-      const linesWrapped = splitAndWrapMermaidLines(meta.label, 224, 13);
+      const linesWrapped = splitAndWrapMermaidLines(meta.label, 296, 13);
       const dims = computeNodeDimensions(linesWrapped, meta.shape);
       nodeDims.set(id, { lines: linesWrapped, ...dims });
     }
 
-    // Cycle-safe longest-path DAG layering
-    const ids = Array.from(nodeMap.keys());
-    const adj = new Map<string, string[]>(ids.map((id) => [id, []]));
-    const inDeg = new Map<string, number>(ids.map((id) => [id, 0]));
-    for (const e of edges) {
-      if (e.from === e.to) continue;
-      if (!adj.has(e.from) || !adj.has(e.to)) continue;
-      adj.get(e.from)!.push(e.to);
-      inDeg.set(e.to, (inDeg.get(e.to) || 0) + 1);
-    }
-
-    const layer = new Map<string, number>(ids.map((id) => [id, 0]));
-    const remaining = new Set<string>(ids);
-    const topoOrder: string[] = [];
-
-    while (remaining.size > 0) {
-      const roots = Array.from(remaining).filter((id) => (inDeg.get(id) || 0) <= 0);
-      const pick =
-        roots.length > 0
-          ? roots
-          : [
-              Array.from(remaining).sort(
-                (a, b) => (nodeMap.get(a)?.order || 0) - (nodeMap.get(b)?.order || 0)
-              )[0],
-            ];
-      for (const u of pick) {
-        if (!remaining.has(u)) continue;
-        remaining.delete(u);
-        topoOrder.push(u);
-        const uLayer = layer.get(u) || 0;
-        for (const v of adj.get(u) || []) {
-          if (!remaining.has(v)) continue;
-          layer.set(v, Math.max(layer.get(v) || 0, uLayer + 1));
-          inDeg.set(v, (inDeg.get(v) || 1) - 1);
-        }
-      }
-    }
-
-    // Group nodes by logical layer, sorted by subgraph order + barycenter/declaration order
-    const rawLayers = new Map<number, string[]>();
-    for (const id of ids) {
-      const l = layer.get(id) || 0;
-      const list = rawLayers.get(l) || [];
-      list.push(id);
-      rawLayers.set(l, list);
-    }
-
-    const sortedLayerKeys = Array.from(rawLayers.keys()).sort((a, b) => a - b);
-
-    // Split ultra-wide parallel layers in TD/BT mode into balanced visual rows (max ~920px or 5 nodes per row)
-    // while keeping nodes belonging to the same subgraph contiguous!
-    interface VisualBand {
-      nodeIds: string[];
-      logicalLayer: number;
-      isWrappedContinuation: boolean;
-      hasSubgraphChangeFromPrevBand: boolean;
-    }
-    const visualBands: VisualBand[] = [];
-    const maxCrossPx = isHorizontal ? 760 : 940;
-    const maxNodesPerBand = isHorizontal ? 7 : 5;
-    const gapCross = isHorizontal ? 24 : 26;
-    const subgraphExtraGap = 44;
-
-    for (const lKey of sortedLayerKeys) {
-      const group = (rawLayers.get(lKey) || []).slice();
-      group.sort((a, b) => {
-        const sgA = nodeMap.get(a)?.subgraphId;
-        const sgB = nodeMap.get(b)?.subgraphId;
-        const sgOrdA = sgA !== undefined ? (subgraphMeta.get(sgA)?.order ?? 999) : 999;
-        const sgOrdB = sgB !== undefined ? (subgraphMeta.get(sgB)?.order ?? 999) : 999;
-        if (sgOrdA !== sgOrdB) return sgOrdA - sgOrdB;
-        return (nodeMap.get(a)?.order || 0) - (nodeMap.get(b)?.order || 0);
-      });
-
-      // Partition layer into contiguous subgraph chunks so a subgraph never starts mid-row and wraps across another subgraph's X range
-      const sgChunks: Array<{ sgId: string | undefined; ids: string[]; totalSpan: number }> = [];
-      for (const id of group) {
-        const sgId = nodeMap.get(id)?.subgraphId;
-        const dim = nodeDims.get(id)!;
-        const itemSpan = isHorizontal ? dim.height : dim.width;
-        const lastChunk = sgChunks[sgChunks.length - 1];
-        if (lastChunk && lastChunk.sgId === sgId) {
-          lastChunk.ids.push(id);
-          lastChunk.totalSpan += gapCross + itemSpan;
-        } else {
-          sgChunks.push({ sgId, ids: [id], totalSpan: itemSpan });
-        }
+    // Generic cycle-safe longest-path layering helper
+    const computeLayeredOrder = (
+      unitIds: string[],
+      unitOrder: Map<string, number>,
+      unitEdges: Array<{ from: string; to: string }>
+    ): Map<number, string[]> => {
+      const adj = new Map<string, string[]>(unitIds.map((id) => [id, []]));
+      const inDeg = new Map<string, number>(unitIds.map((id) => [id, 0]));
+      const seenEdge = new Set<string>();
+      for (const e of unitEdges) {
+        if (e.from === e.to) continue;
+        if (!adj.has(e.from) || !adj.has(e.to)) continue;
+        const key = `${e.from}->${e.to}`;
+        if (seenEdge.has(key)) continue;
+        seenEdge.add(key);
+        adj.get(e.from)!.push(e.to);
+        inDeg.set(e.to, (inDeg.get(e.to) || 0) + 1);
       }
 
-      let currentBand: string[] = [];
-      let currentSpan = 0;
-      let bandIdxInLayer = 0;
-      let prevBandLastSg: string | undefined = undefined;
+      const layer = new Map<string, number>(unitIds.map((id) => [id, 0]));
+      const remaining = new Set<string>(unitIds);
 
-      const flushBand = () => {
-        if (currentBand.length === 0) return;
-        const firstSg = nodeMap.get(currentBand[0])?.subgraphId;
-        const sgChangedFromPrev =
-          bandIdxInLayer > 0 &&
-          (firstSg !== undefined || prevBandLastSg !== undefined);
-        visualBands.push({
-          nodeIds: currentBand,
-          logicalLayer: lKey,
-          isWrappedContinuation: bandIdxInLayer > 0,
-          hasSubgraphChangeFromPrevBand: sgChangedFromPrev && firstSg !== prevBandLastSg,
-        });
-        prevBandLastSg = nodeMap.get(currentBand[currentBand.length - 1])?.subgraphId;
-        bandIdxInLayer += 1;
-        currentBand = [];
-        currentSpan = 0;
-      };
-
-      for (const chunk of sgChunks) {
-        // If currentBand already has nodes from a different subgraph, only share the row if the ENTIRE chunk fits cleanly on this row
-        if (currentBand.length > 0) {
-          const canFitWholeChunkAlongside =
-            currentBand.length + chunk.ids.length <= maxNodesPerBand &&
-            currentSpan + subgraphExtraGap + chunk.totalSpan <= maxCrossPx;
-          if (!canFitWholeChunkAlongside) {
-            flushBand();
+      while (remaining.size > 0) {
+        const roots = Array.from(remaining).filter((id) => (inDeg.get(id) || 0) <= 0);
+        const pick =
+          roots.length > 0
+            ? roots
+            : [
+                Array.from(remaining).sort(
+                  (a, b) => (unitOrder.get(a) ?? 0) - (unitOrder.get(b) ?? 0)
+                )[0],
+              ];
+        for (const u of pick) {
+          if (!remaining.has(u)) continue;
+          remaining.delete(u);
+          const uLayer = layer.get(u) || 0;
+          for (const v of adj.get(u) || []) {
+            if (!remaining.has(v)) continue;
+            layer.set(v, Math.max(layer.get(v) || 0, uLayer + 1));
+            inDeg.set(v, (inDeg.get(v) || 1) - 1);
           }
         }
+      }
 
-        for (const id of chunk.ids) {
-          const dim = nodeDims.get(id)!;
-          const itemSpan = isHorizontal ? dim.height : dim.width;
-          const prevId = currentBand[currentBand.length - 1];
-          const sgChanged =
-            prevId !== undefined &&
-            nodeMap.get(prevId)?.subgraphId !== nodeMap.get(id)?.subgraphId;
-          const gap =
-            currentBand.length === 0
-              ? 0
-              : gapCross + (sgChanged ? subgraphExtraGap : 0);
+      const byLayer = new Map<number, string[]>();
+      for (const id of unitIds) {
+        const l = layer.get(id) || 0;
+        if (!byLayer.has(l)) byLayer.set(l, []);
+        byLayer.get(l)!.push(id);
+      }
+      for (const list of byLayer.values()) {
+        list.sort((a, b) => (unitOrder.get(a) ?? 0) - (unitOrder.get(b) ?? 0));
+      }
+      return byLayer;
+    };
 
+    // Helper: lay out a flat set of boxes into clean bands (horizontal rows in TD/BT, columns in LR/RL)
+    const layoutBoxGroup = (
+      itemIds: string[],
+      itemOrder: Map<string, number>,
+      itemDims: Map<string, { width: number; height: number }>,
+      groupEdges: Array<{ from: string; to: string; hasLabel?: boolean }>,
+      dir: 'TD' | 'BT' | 'LR' | 'RL',
+      opts: {
+        maxCrossPx: number;
+        maxPerRow: number;
+        gapCross: number;
+        gapMain: number;
+        gapWrapped: number;
+        padX: number;
+        padY: number;
+      }
+    ): {
+      positions: Map<string, { x: number; y: number }>;
+      width: number;
+      height: number;
+    } => {
+      const horiz = dir === 'LR' || dir === 'RL';
+      const byLayer = computeLayeredOrder(itemIds, itemOrder, groupEdges);
+      const layerKeys = Array.from(byLayer.keys()).sort((a, b) => a - b);
+
+      interface Band {
+        ids: string[];
+        isWrap: boolean;
+        hasLabeledOut: boolean;
+      }
+      const bands: Band[] = [];
+
+      for (const lKey of layerKeys) {
+        const members = byLayer.get(lKey) || [];
+        const memberSet = new Set(members);
+        const layerHasLabelOut = groupEdges.some(
+          (e) => e.hasLabel && memberSet.has(e.from) && !memberSet.has(e.to)
+        );
+        let cur: string[] = [];
+        let span = 0;
+        let wrapIdx = 0;
+        for (const id of members) {
+          const d = itemDims.get(id)!;
+          const sz = horiz ? d.height : d.width;
+          const nextSpan = cur.length === 0 ? sz : span + opts.gapCross + sz;
           if (
-            currentBand.length > 0 &&
-            (currentBand.length >= maxNodesPerBand ||
-              currentSpan + gap + itemSpan > maxCrossPx)
+            cur.length > 0 &&
+            (cur.length >= opts.maxPerRow || nextSpan > opts.maxCrossPx)
           ) {
-            flushBand();
-            currentBand.push(id);
-            currentSpan = itemSpan;
+            bands.push({
+              ids: cur,
+              isWrap: wrapIdx > 0,
+              hasLabeledOut: layerHasLabelOut,
+            });
+            wrapIdx += 1;
+            cur = [id];
+            span = sz;
           } else {
-            currentBand.push(id);
-            currentSpan += gap + itemSpan;
+            cur.push(id);
+            span = nextSpan;
           }
         }
-      }
-      flushBand();
-    }
-
-    if (direction === 'BT' || direction === 'RL') {
-      visualBands.reverse();
-    }
-
-    const hasEdgeLabels = edges.some((e) => Boolean(e.label));
-    const hasSubgraphs = subgraphMeta.size > 0;
-    const gapMainNormal =
-      (isHorizontal ? 78 : 68) +
-      (hasEdgeLabels ? 24 : 0) +
-      (hasSubgraphs ? 30 : 0);
-    const gapMainWrappedSameSg = isHorizontal ? 44 : 38;
-    const gapMainWrappedNewSg = isHorizontal ? 68 : 66;
-    const outerPadX = hasSubgraphs ? 38 : 28;
-    const outerPadY = hasSubgraphs ? 44 : 28;
-
-    // Measure each band's cross span and main thickness using REAL per-node dimensions
-    const bandMetrics = visualBands.map((band) => {
-      let crossSpan = 0;
-      let mainSpan = 0;
-      band.nodeIds.forEach((id, idx) => {
-        const d = nodeDims.get(id)!;
-        const prevId = idx > 0 ? band.nodeIds[idx - 1] : undefined;
-        const sgChanged =
-          prevId !== undefined &&
-          nodeMap.get(prevId)?.subgraphId !== nodeMap.get(id)?.subgraphId;
-        if (idx > 0) {
-          crossSpan += gapCross + (sgChanged ? subgraphExtraGap : 0);
+        if (cur.length > 0) {
+          bands.push({
+            ids: cur,
+            isWrap: wrapIdx > 0,
+            hasLabeledOut: layerHasLabelOut,
+          });
         }
-        crossSpan += isHorizontal ? d.height : d.width;
-        mainSpan = Math.max(mainSpan, isHorizontal ? d.width : d.height);
-      });
-      return { crossSpan, mainSpan };
-    });
+      }
 
-    const maxBandCrossSpan = Math.max(
-      180,
-      ...bandMetrics.map((m) => m.crossSpan)
+      if (dir === 'BT' || dir === 'RL') {
+        bands.reverse();
+      }
+
+      const metrics = bands.map((b) => {
+        let cross = 0;
+        let main = 0;
+        b.ids.forEach((id, idx) => {
+          const d = itemDims.get(id)!;
+          if (idx > 0) cross += opts.gapCross;
+          cross += horiz ? d.height : d.width;
+          main = Math.max(main, horiz ? d.width : d.height);
+        });
+        return { cross, main };
+      });
+
+      const maxCross = Math.max(120, ...metrics.map((m) => m.cross));
+      const positions = new Map<string, { x: number; y: number }>();
+      let mainCursor = horiz ? opts.padX : opts.padY;
+
+      bands.forEach((band, bIdx) => {
+        if (bIdx > 0) {
+          const prevBand = bands[bIdx - 1];
+          const extraLabelGap = !band.isWrap && prevBand.hasLabeledOut ? 22 : 0;
+          mainCursor += (band.isWrap ? opts.gapWrapped : opts.gapMain) + extraLabelGap;
+        }
+        const { cross, main } = metrics[bIdx];
+        let crossCursor =
+          (horiz ? opts.padY : opts.padX) + Math.round((maxCross - cross) / 2);
+
+        band.ids.forEach((id, idx) => {
+          const d = itemDims.get(id)!;
+          if (idx > 0) crossCursor += opts.gapCross;
+          const x = horiz
+            ? mainCursor + Math.round((main - d.width) / 2)
+            : crossCursor;
+          const y = horiz
+            ? crossCursor
+            : mainCursor + Math.round((main - d.height) / 2);
+          positions.set(id, { x, y });
+          crossCursor += horiz ? d.height : d.width;
+        });
+        mainCursor += main;
+      });
+
+      let maxR = opts.padX * 2 + 100;
+      let maxB = opts.padY * 2 + 40;
+      for (const id of itemIds) {
+        const p = positions.get(id)!;
+        const d = itemDims.get(id)!;
+        maxR = Math.max(maxR, p.x + d.width + opts.padX);
+        maxB = Math.max(maxB, p.y + d.height + opts.padY);
+      }
+
+      return { positions, width: Math.ceil(maxR), height: Math.ceil(maxB) };
+    };
+
+    // === COMPOUND SUBGRAPH-FIRST LAYOUT ===
+    const SG_HEADER_H = 32;
+    const SG_PAD_X = 18;
+    const SG_PAD_TOP = 16;
+    const SG_PAD_BOTTOM = 18;
+
+    interface MacroUnit {
+      unitId: string;
+      kind: 'subgraph' | 'node';
+      refId: string;
+      order: number;
+      width: number;
+      height: number;
+      localNodePositions?: Map<string, { x: number; y: number }>;
+    }
+
+    const macroUnits = new Map<string, MacroUnit>();
+    const nodeToMacroUnit = new Map<string, string>();
+    const sgToMacroUnit = new Map<string, string>();
+
+    // 1. Lay out each subgraph internally as a clean self-contained box
+    for (const sg of subgraphMeta.values()) {
+      const members = Array.from(nodeMap.values()).filter(
+        (n) => n.subgraphId === sg.id
+      );
+      if (members.length === 0) continue;
+
+      const memberIds = members.map((m) => m.id);
+      const memberSet = new Set(memberIds);
+      const memberOrder = new Map(members.map((m) => [m.id, m.order]));
+      const internalEdges = edges
+        .filter(
+          (e) =>
+            !e.fromIsSubgraph &&
+            !e.toIsSubgraph &&
+            memberSet.has(e.from) &&
+            memberSet.has(e.to)
+        )
+        .map((e) => ({ from: e.from, to: e.to, hasLabel: Boolean(e.label) }));
+
+      const hasSkipToOutside =
+        internalEdges.length > 0 &&
+        edges.some(
+          (e) =>
+            !e.fromIsSubgraph &&
+            memberSet.has(e.from) &&
+            !memberSet.has(e.to)
+        );
+
+      const sgDir = sg.direction || direction;
+      const innerLayout = layoutBoxGroup(
+        memberIds,
+        memberOrder,
+        nodeDims,
+        internalEdges,
+        sgDir,
+        {
+          maxCrossPx: internalEdges.length === 0 ? 1560 : 960,
+          maxPerRow: internalEdges.length === 0 ? 6 : 4,
+          gapCross: internalEdges.length === 0 ? 14 : 20,
+          gapMain: internalEdges.some((e) => e.hasLabel) ? 62 : 46,
+          gapWrapped: 22,
+          padX: SG_PAD_X + (hasSkipToOutside ? 18 : 0),
+          padY: SG_PAD_TOP,
+        }
+      );
+
+      const titleMinW = measureVisualLineWidthPx(sg.title, 12.5) + 44;
+      const boxWidth = Math.max(innerLayout.width, titleMinW);
+      const extraCenterX = Math.round((boxWidth - innerLayout.width) / 2);
+      const boxHeight = SG_HEADER_H + innerLayout.height + (SG_PAD_BOTTOM - SG_PAD_TOP);
+
+      const shiftedLocal = new Map<string, { x: number; y: number }>();
+      for (const [nId, p] of innerLayout.positions.entries()) {
+        shiftedLocal.set(nId, {
+          x: p.x + extraCenterX,
+          y: p.y + SG_HEADER_H,
+        });
+      }
+
+      const unitId = `sg:${sg.id}`;
+      const minMemberOrder = Math.min(...members.map((m) => m.order));
+      macroUnits.set(unitId, {
+        unitId,
+        kind: 'subgraph',
+        refId: sg.id,
+        order: minMemberOrder,
+        width: boxWidth,
+        height: boxHeight,
+        localNodePositions: shiftedLocal,
+      });
+      sgToMacroUnit.set(sg.id, unitId);
+      for (const mId of memberIds) {
+        nodeToMacroUnit.set(mId, unitId);
+      }
+    }
+
+    // 2. Register standalone top-level nodes as macro units
+    for (const n of nodeMap.values()) {
+      if (nodeToMacroUnit.has(n.id)) continue;
+      const d = nodeDims.get(n.id)!;
+      const unitId = `node:${n.id}`;
+      macroUnits.set(unitId, {
+        unitId,
+        kind: 'node',
+        refId: n.id,
+        order: n.order,
+        width: d.width,
+        height: d.height,
+      });
+      nodeToMacroUnit.set(n.id, unitId);
+    }
+
+    // 3. Build macro edges between top-level units
+    const resolveMacroUnit = (id: string, isSg?: boolean): string | undefined =>
+      isSg ? sgToMacroUnit.get(id) : nodeToMacroUnit.get(id);
+
+    const macroEdges: Array<{ from: string; to: string; hasLabel?: boolean }> = [];
+    for (const e of edges) {
+      const uFrom = resolveMacroUnit(e.from, e.fromIsSubgraph);
+      const uTo = resolveMacroUnit(e.to, e.toIsSubgraph);
+      if (uFrom && uTo && uFrom !== uTo) {
+        macroEdges.push({ from: uFrom, to: uTo, hasLabel: Boolean(e.label) });
+      }
+    }
+
+    const macroIds = Array.from(macroUnits.keys());
+    const macroOrder = new Map(
+      Array.from(macroUnits.values()).map((u) => [u.unitId, u.order])
+    );
+    const macroDims = new Map(
+      Array.from(macroUnits.values()).map((u) => [
+        u.unitId,
+        { width: u.width, height: u.height },
+      ])
     );
 
-    const positionedNodes: FlowchartNode[] = [];
-    let mainCursor = outerPadY;
-    if (isHorizontal) {
-      mainCursor = outerPadX;
-    }
-
-    visualBands.forEach((band, bIdx) => {
-      if (bIdx > 0) {
-        mainCursor += band.isWrappedContinuation
-          ? band.hasSubgraphChangeFromPrevBand
-            ? gapMainWrappedNewSg
-            : gapMainWrappedSameSg
-          : gapMainNormal;
+    const hasSubgraphs = sgToMacroUnit.size > 0;
+    const macroLayout = layoutBoxGroup(
+      macroIds,
+      macroOrder,
+      macroDims,
+      macroEdges,
+      direction,
+      {
+        maxCrossPx: hasSubgraphs ? 1560 : isHorizontal ? 760 : 940,
+        maxPerRow: hasSubgraphs ? 4 : isHorizontal ? 7 : 5,
+        gapCross: hasSubgraphs ? 36 : 26,
+        gapMain: hasSubgraphs ? (isHorizontal ? 86 : 78) : isHorizontal ? 74 : 62,
+        gapWrapped: hasSubgraphs ? 44 : 38,
+        padX: 28,
+        padY: 28,
       }
-      const { crossSpan, mainSpan } = bandMetrics[bIdx];
-      let crossCursor =
-        (isHorizontal ? outerPadY : outerPadX) +
-        (maxBandCrossSpan - crossSpan) / 2;
+    );
 
-      band.nodeIds.forEach((id, idx) => {
-        const meta = nodeMap.get(id)!;
-        const d = nodeDims.get(id)!;
-        if (idx > 0) {
-          const prevId = band.nodeIds[idx - 1];
-          const sgChanged =
-            nodeMap.get(prevId)?.subgraphId !== meta.subgraphId;
-          crossCursor += gapCross + (sgChanged ? subgraphExtraGap : 0);
+    // 4. Materialize absolute coordinates for all subgraphs and nodes
+    const positionedNodes: FlowchartNode[] = [];
+    const subgraphs: FlowchartSubgraph[] = [];
+
+    for (const unit of macroUnits.values()) {
+      const pos = macroLayout.positions.get(unit.unitId)!;
+      if (unit.kind === 'subgraph') {
+        const sg = subgraphMeta.get(unit.refId)!;
+        subgraphs.push({
+          id: sg.id,
+          title: sg.title,
+          headerHeight: SG_HEADER_H,
+          x: pos.x,
+          y: pos.y,
+          width: unit.width,
+          height: unit.height,
+        });
+        for (const [nId, localPos] of unit.localNodePositions!.entries()) {
+          const meta = nodeMap.get(nId)!;
+          const d = nodeDims.get(nId)!;
+          positionedNodes.push({
+            id: nId,
+            label: meta.label,
+            lines: d.lines,
+            shape: meta.shape,
+            subgraphId: sg.id,
+            x: pos.x + localPos.x,
+            y: pos.y + localPos.y,
+            width: d.width,
+            height: d.height,
+          });
         }
-
-        const x = isHorizontal
-          ? mainCursor + (mainSpan - d.width) / 2
-          : crossCursor;
-        const y = isHorizontal
-          ? crossCursor
-          : mainCursor + (mainSpan - d.height) / 2;
-
+      } else {
+        const meta = nodeMap.get(unit.refId)!;
+        const d = nodeDims.get(unit.refId)!;
         positionedNodes.push({
-          id,
+          id: unit.refId,
           label: meta.label,
           lines: d.lines,
           shape: meta.shape,
           subgraphId: meta.subgraphId,
-          x: Math.round(x),
-          y: Math.round(y),
+          x: pos.x,
+          y: pos.y,
           width: d.width,
           height: d.height,
         });
+      }
+    }
 
-        crossCursor += isHorizontal ? d.height : d.width;
-      });
+    // 5. Orthogonal Elbow Routing with port distribution, obstacle clearance & collision-free labels
+    const nodeBoxMap = new Map(positionedNodes.map((n) => [n.id, n]));
+    const sgBoxMap = new Map(subgraphs.map((s) => [s.id, s]));
+    const getEdgeEndpointBox = (id: string, isSg?: boolean) =>
+      isSg ? sgBoxMap.get(id) : nodeBoxMap.get(id);
 
-      mainCursor += mainSpan;
+    const outGroups = new Map<string, number[]>();
+    const inGroups = new Map<string, number[]>();
+
+    edges.forEach((e, idx) => {
+      const fb = getEdgeEndpointBox(e.from, e.fromIsSubgraph);
+      const tb = getEdgeEndpointBox(e.to, e.toIsSubgraph);
+      if (!fb || !tb) return;
+      const fk = `${e.fromIsSubgraph ? 'sg' : 'n'}:${e.from}`;
+      const tk = `${e.toIsSubgraph ? 'sg' : 'n'}:${e.to}`;
+      if (!outGroups.has(fk)) outGroups.set(fk, []);
+      outGroups.get(fk)!.push(idx);
+      if (!inGroups.has(tk)) inGroups.set(tk, []);
+      inGroups.get(tk)!.push(idx);
     });
 
-    // Compute subgraph bounding boxes around member nodes
-    const subgraphs: FlowchartSubgraph[] = [];
-    for (const sg of subgraphMeta.values()) {
-      const members = positionedNodes.filter((n) => n.subgraphId === sg.id);
-      if (members.length === 0) continue;
-      const minX = Math.min(...members.map((n) => n.x)) - 16;
-      const minY = Math.min(...members.map((n) => n.y)) - 32;
-      const maxX = Math.max(...members.map((n) => n.x + n.width)) + 16;
-      const maxY = Math.max(...members.map((n) => n.y + n.height)) + 14;
-      const titleMinW = measureVisualLineWidthPx(sg.title, 12) + 32;
-      subgraphs.push({
-        id: sg.id,
-        title: sg.title,
-        x: minX,
-        y: minY,
-        width: Math.max(maxX - minX, titleMinW),
-        height: maxY - minY,
+    for (const list of outGroups.values()) {
+      list.sort((a, b) => {
+        const ta = getEdgeEndpointBox(edges[a].to, edges[a].toIsSubgraph)!;
+        const tb = getEdgeEndpointBox(edges[b].to, edges[b].toIsSubgraph)!;
+        return isHorizontal
+          ? ta.y + ta.height / 2 - (tb.y + tb.height / 2)
+          : ta.x + ta.width / 2 - (tb.x + tb.width / 2);
+      });
+    }
+    for (const list of inGroups.values()) {
+      list.sort((a, b) => {
+        const fa = getEdgeEndpointBox(edges[a].from, edges[a].fromIsSubgraph)!;
+        const fb = getEdgeEndpointBox(edges[b].from, edges[b].fromIsSubgraph)!;
+        return isHorizontal
+          ? fa.y + fa.height / 2 - (fb.y + fb.height / 2)
+          : fa.x + fa.width / 2 - (fb.x + fb.width / 2);
       });
     }
 
-    // Normalize coordinates if any subgraph header extended into negative space
-    const globalMinX = Math.min(
-      ...positionedNodes.map((n) => n.x),
-      ...(subgraphs.length > 0 ? subgraphs.map((s) => s.x) : [outerPadX])
-    );
-    const globalMinY = Math.min(
-      ...positionedNodes.map((n) => n.y),
-      ...(subgraphs.length > 0 ? subgraphs.map((s) => s.y) : [outerPadY])
-    );
-    const shiftX = globalMinX < 20 ? 20 - globalMinX : 0;
-    const shiftY = globalMinY < 20 ? 20 - globalMinY : 0;
-    if (shiftX !== 0 || shiftY !== 0) {
-      for (const n of positionedNodes) {
-        n.x += shiftX;
-        n.y += shiftY;
+    const computePortCoord = (
+      start: number,
+      span: number,
+      slotIdx: number,
+      slotCount: number
+    ): number => {
+      if (slotCount <= 1) return Math.round(start + span / 2);
+      const margin = Math.min(36, Math.round(span * 0.22));
+      const usable = Math.max(12, span - margin * 2);
+      return Math.round(start + margin + (usable * slotIdx) / (slotCount - 1));
+    };
+
+    const placedLabelRects: Array<{ x: number; y: number; w: number; h: number }> = [];
+
+    edges.forEach((e, idx) => {
+      const fb = getEdgeEndpointBox(e.from, e.fromIsSubgraph);
+      const tb = getEdgeEndpointBox(e.to, e.toIsSubgraph);
+      if (!fb || !tb) return;
+
+      const fk = `${e.fromIsSubgraph ? 'sg' : 'n'}:${e.from}`;
+      const tk = `${e.toIsSubgraph ? 'sg' : 'n'}:${e.to}`;
+      const outList = outGroups.get(fk) || [idx];
+      const inList = inGroups.get(tk) || [idx];
+      const outSlot = outList.indexOf(idx);
+      const inSlot = inList.indexOf(idx);
+
+      if (e.from === e.to && !e.fromIsSubgraph && !e.toIsSubgraph) {
+        const rx = fb.x + fb.width;
+        const cy = fb.y + fb.height / 2;
+        e.waypoints = [
+          { x: rx, y: cy - 8 },
+          { x: rx + 26, y: cy - 8 },
+          { x: rx + 26, y: cy + 8 },
+          { x: rx, y: cy + 8 },
+        ];
+        e.labelPos = { x: rx + 34, y: cy };
+        return;
       }
-      for (const s of subgraphs) {
-        s.x += shiftX;
-        s.y += shiftY;
+
+      if (isHorizontal) {
+        const forward = tb.x + tb.width / 2 >= fb.x + fb.width / 2;
+        const x1 = forward ? fb.x + fb.width : fb.x;
+        const x2 = forward ? tb.x : tb.x + tb.width;
+        let y1 = computePortCoord(fb.y, fb.height, outSlot, outList.length);
+        let y2 = computePortCoord(tb.y, tb.height, inSlot, inList.length);
+        if (e.toIsSubgraph && y1 >= tb.y + 40 && y1 <= tb.y + tb.height - 20) {
+          y2 = y1;
+        } else if (e.fromIsSubgraph && y2 >= fb.y + 40 && y2 <= fb.y + fb.height - 20) {
+          y1 = y2;
+        }
+
+        if (Math.abs(y1 - y2) <= 3) {
+          e.waypoints = [
+            { x: x1, y: y1 },
+            { x: x2, y: y1 },
+          ];
+          e.labelPos = { x: Math.round((x1 + x2) / 2), y: y1 - 12 };
+        } else {
+          const stagger = ((idx % 3) - 1) * 8;
+          const midX = Math.round((x1 + x2) / 2) + stagger;
+          e.waypoints = [
+            { x: x1, y: y1 },
+            { x: midX, y: y1 },
+            { x: midX, y: y2 },
+            { x: x2, y: y2 },
+          ];
+          e.labelPos = { x: midX, y: Math.round((y1 + y2) / 2) };
+        }
+      } else {
+        const downward = tb.y + tb.height / 2 >= fb.y + fb.height / 2;
+        const y1 = downward ? fb.y + fb.height : fb.y;
+        const y2 = downward ? tb.y : tb.y + tb.height;
+        let x1 = computePortCoord(fb.x, fb.width, outSlot, outList.length);
+        let x2 = computePortCoord(tb.x, tb.width, inSlot, inList.length);
+
+        if (e.toIsSubgraph && x1 >= tb.x + 28 && x1 <= tb.x + tb.width - 28) {
+          x2 = x1;
+        } else if (e.fromIsSubgraph && x2 >= fb.x + 28 && x2 <= fb.x + fb.width - 28) {
+          x1 = x2;
+        }
+
+        const minY = Math.min(y1, y2);
+        const maxY = Math.max(y1, y2);
+
+        const blockingNodes = positionedNodes.filter(
+          (n) =>
+            n.id !== e.from &&
+            n.id !== e.to &&
+            n.y + n.height > minY + 4 &&
+            n.y < maxY - 4 &&
+            x1 > n.x - 10 &&
+            x1 < n.x + n.width + 10
+        );
+
+        if (blockingNodes.length > 0 && downward) {
+          const obsMinX = Math.min(...blockingNodes.map((n) => n.x));
+          const obsMaxX = Math.max(...blockingNodes.map((n) => n.x + n.width));
+          const obsBottom = Math.max(...blockingNodes.map((n) => n.y + n.height));
+          const goLeft = x2 <= (obsMinX + obsMaxX) / 2;
+          const xClear = goLeft ? obsMinX - 18 : obsMaxX + 18;
+          const yStepOut = y1 + 14;
+          const gutterTop = Math.max(obsBottom + 14, y1 + 24);
+          const gutterY =
+            y2 > gutterTop + 18
+              ? Math.round((gutterTop + y2) / 2)
+              : Math.round(y2 - 18);
+
+          e.waypoints = [
+            { x: x1, y: y1 },
+            { x: x1, y: yStepOut },
+            { x: xClear, y: yStepOut },
+            { x: xClear, y: gutterY },
+            { x: x2, y: gutterY },
+            { x: x2, y: y2 },
+          ];
+          e.labelPos = {
+            x: Math.round((xClear + x2) / 2),
+            y: gutterY,
+          };
+        } else if (Math.abs(x1 - x2) <= 3) {
+          e.waypoints = [
+            { x: x1, y: y1 },
+            { x: x1, y: y2 },
+          ];
+          e.labelPos = { x: x1, y: Math.round((y1 + y2) / 2) };
+        } else {
+          const srcSg = !e.fromIsSubgraph ? nodeMap.get(e.from)?.subgraphId : undefined;
+          const dstSg = !e.toIsSubgraph ? nodeMap.get(e.to)?.subgraphId : undefined;
+          let midY = Math.round((y1 + y2) / 2);
+          if (downward && srcSg && srcSg !== dstSg) {
+            const srcBox = sgBoxMap.get(srcSg);
+            if (srcBox && srcBox.y + srcBox.height < y2 - 12) {
+              midY = Math.round((srcBox.y + srcBox.height + y2) / 2);
+            }
+          }
+          const stagger = outList.length > 1 ? (outSlot - (outList.length - 1) / 2) * 10 : 0;
+          midY = Math.max(minY + 14, Math.min(maxY - 14, Math.round(midY + stagger)));
+
+          e.waypoints = [
+            { x: x1, y: y1 },
+            { x: x1, y: midY },
+            { x: x2, y: midY },
+            { x: x2, y: y2 },
+          ];
+          e.labelPos = {
+            x: Math.round((x1 + x2) / 2),
+            y: midY,
+          };
+        }
+      }
+
+      if (e.labelPos && e.labelLines && e.labelLines.length > 0) {
+        const lw =
+          Math.max(...e.labelLines.map((l) => measureVisualLineWidthPx(l, 11.5))) + 18;
+        const lh = e.labelLines.length * 15 + 10;
+        let attempts = 0;
+        while (attempts < 4) {
+          const hit = placedLabelRects.find(
+            (r) =>
+              Math.abs(r.x - e.labelPos!.x) < (r.w + lw) / 2 + 6 &&
+              Math.abs(r.y - e.labelPos!.y) < (r.h + lh) / 2 + 4
+          );
+          if (!hit) break;
+          e.labelPos.y += lh + 6;
+          attempts += 1;
+        }
+        placedLabelRects.push({ x: e.labelPos.x, y: e.labelPos.y, w: lw, h: lh });
+      }
+    });
+
+    let maxRight = macroLayout.width;
+    let maxBottom = macroLayout.height;
+    for (const e of edges) {
+      for (const pt of e.waypoints || []) {
+        maxRight = Math.max(maxRight, pt.x + 28);
+        maxBottom = Math.max(maxBottom, pt.y + 24);
+      }
+      if (e.labelPos && e.labelLines) {
+        const lw =
+          Math.max(...e.labelLines.map((l) => measureVisualLineWidthPx(l, 11.5))) + 24;
+        maxRight = Math.max(maxRight, e.labelPos.x + lw / 2 + 16);
+        maxBottom = Math.max(maxBottom, e.labelPos.y + e.labelLines.length * 10 + 18);
       }
     }
-
-    const maxRight = Math.max(
-      220,
-      ...positionedNodes.map((n) => n.x + n.width),
-      ...subgraphs.map((s) => s.x + s.width)
-    );
-    const maxBottom = Math.max(
-      110,
-      ...positionedNodes.map((n) => n.y + n.height),
-      ...subgraphs.map((s) => s.y + s.height)
-    );
 
     return {
       kind: 'flowchart',
       direction,
-      width: Math.ceil(maxRight + 24),
-      height: Math.ceil(maxBottom + 24),
+      width: Math.ceil(maxRight),
+      height: Math.ceil(maxBottom),
       nodes: positionedNodes,
       edges,
       subgraphs,

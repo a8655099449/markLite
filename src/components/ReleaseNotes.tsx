@@ -47,6 +47,8 @@ const InlineNoteTokens: React.FC<{ tokens: InlineToken[] }> = ({ tokens }) => {
                 <InlineNoteTokens tokens={tok.children} />
               </mark>
             );
+          case 'commentMark':
+            return <InlineNoteTokens key={idx} tokens={tok.children} />;
           case 'link': {
             const href = sanitizeUrl(tok.href);
             const isHttps = href.startsWith('https://');
@@ -178,6 +180,7 @@ export const ReleaseNotes: React.FC<ReleaseNotesProps> = ({ notes }) => {
           case 'hr':
             return <hr key={block.id} className="border-hairline" />;
           case 'table':
+          case 'commentStore':
             return null;
         }
       })}

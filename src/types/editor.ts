@@ -207,6 +207,7 @@ export type InlineToken =
   | { type: 'code'; value: string }
   | { type: 'math'; value: string }
   | { type: 'footnoteRef'; id: string }
+  | { type: 'commentMark'; id: string; children: InlineToken[] }
   | { type: 'link'; label: InlineToken[]; href: string }
   | { type: 'image'; alt: string; src: string };
 
@@ -332,6 +333,13 @@ export type ParsedBlock =
       headers: InlineToken[][];
       alignments: TableAlign[];
       rows: InlineToken[][][];
+      raw: string;
+      startLine: number;
+      endLine: number;
+    }
+  | {
+      id: string;
+      type: 'commentStore';
       raw: string;
       startLine: number;
       endLine: number;

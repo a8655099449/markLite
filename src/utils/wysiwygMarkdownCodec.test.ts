@@ -169,3 +169,35 @@ test('groupBlocksForWysiwyg groups contiguous prose blocks and isolates widget i
   assert.equal(segments[2].kind, 'prose');
   assert.equal(segments[3].kind, 'widget');
 });
+
+test('round-trips single-file embedded comment anchors cleanly and isolates trailing commentStore', () => {
+  const md = [
+    '# 方案评审',
+    '',
+    '建议将 <!--ml-c:c1-->**超时时间**改为 `10s`<!--/ml-c:c1--> 以适应弱网场景。',
+    '',
+    '<!--marklite-comments',
+    '{"version":1,"threads":[{"id":"c1","quote":"超时时间改为 10s","status":"open","createdAt":"2026-12-25T10:00:00.000Z","entries":[{"id":"m1","author":"我","content":"弱网容易失败","createdAt":"2026-12-25T10:00:00.000Z"}]}]}',
+    '-->',
+  ].join('\n');
+
+  const blocks = parseMarkdownBlocks(md);
+  const segments = groupBlocksForWysiwyg(md, blocks);
+  assert.equal(segments.length, 2);
+  assert.equal(segments[0].kind, 'prose');
+  assert.equal(segments[1].kind, 'widget');
+  if (segments[1].kind === 'widget') {
+    assert.equal(segments[1].block.type, 'commentStore');
+  }
+
+  if (segments[0].kind === 'prose') {
+    const html = proseBlocksToWysiwygHtml(segments[0].blocks);
+    assert.ok(html.includes('data-md-comment-id="c1"'));
+    assert.ok(html.includes('<strong>超时时间</strong>'));
+    const roundTripped = wysiwygHtmlToMarkdown(html);
+    assert.equal(
+      roundTripped,
+      '# 方案评审\n\n建议将 <!--ml-c:c1-->**超时时间**改为 `10s`<!--/ml-c:c1--> 以适应弱网场景。'
+    );
+  }
+});

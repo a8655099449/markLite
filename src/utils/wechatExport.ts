@@ -38,6 +38,8 @@ function renderWeChatInline(
           return `<del style="color:#78716c;text-decoration:line-through;">${renderWeChatInline(token.children, imageAssets, docFilePath)}</del>`;
         case 'highlight':
           return `<mark style="background:#fef3c7;color:#1c1917;padding:1px 4px;border-radius:3px;">${renderWeChatInline(token.children, imageAssets, docFilePath)}</mark>`;
+        case 'commentMark':
+          return renderWeChatInline(token.children, imageAssets, docFilePath);
         case 'code':
           return `<code style="font-family:Menlo,Consolas,monospace;font-size:13px;background:#f5f2eb;color:#b45309;padding:2px 5px;border-radius:4px;margin:0 2px;">${escapeHtml(token.value)}</code>`;
         case 'math':
@@ -72,6 +74,7 @@ function renderWeChatBlock(
 ): string {
   switch (block.type) {
     case 'frontmatter':
+    case 'commentStore':
       return '';
     case 'heading': {
       const sizes: Record<number, string> = {

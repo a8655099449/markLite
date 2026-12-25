@@ -24,6 +24,7 @@ import {
   setCurrentLanguage,
 } from './i18n';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { CommentsPanel } from './components/CommentsPanel';
 import {
   DirectPreview,
   type DirectPreviewHandle,
@@ -128,6 +129,14 @@ import {
   normalizePathForDedup,
   type DiskIndexStatus,
 } from './utils/diskSearch';
+import {
+  appendCommentThread,
+  deleteCommentThread,
+  extractMarkdownComments,
+  generateNextCommentId,
+  replyToCommentThread,
+  setCommentThreadStatus,
+} from './utils/markdownComments';
 import {
   detectDocKindFromName,
   getDocumentKind,
@@ -1028,6 +1037,8 @@ export default function App() {
     }
   });
   const [isResizingSecondary, setIsResizingSecondary] = useState(false);
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
 
   useEffect(() => {
     setPdfRuntimeRepoHint(settings.githubRepo);
@@ -1578,6 +1589,28 @@ export default function App() {
   }, [documents, activeDocId]);
   activeDocIdRef.current = activeDoc.id;
   const activeDocKind = getDocumentKind(activeDoc);
+  const activeDocComments = useMemo(
+    () =>
+      activeDocKind === 'markdown'
+        ? extractMarkdownComments(activeDoc.content).threads
+        : [],
+    [activeDoc.content, activeDocKind]
+  );
+  const activeCommentStatusMap = useMemo(() => {
+    const map: Record<string, 'open' | 'resolved'> = {};
+    for (const t of activeDocComments) {
+      map[t.id] = t.status;
+    }
+    return map;
+  }, [activeDocComments]);
+  const openCommentsCount = useMemo(
+    () => activeDocComments.filter((t) => t.status === 'open').length,
+    [activeDocComments]
+  );
+  const nextCommentId = useMemo(
+    () => generateNextCommentId(activeDocComments),
+    [activeDocComments]
+  );
 
   const [splitPreviewMarkdown, setSplitPreviewMarkdown] = useState<string>(activeDoc.content);
   const splitPreviewDocIdRef = useRef<string>(activeDoc.id);
@@ -6169,6 +6202,109 @@ export default function App() {
     zenMode,
   ]);
 
+  const handleSelectCommentThread = useCallback(
+    (threadId: string) => {
+      setActiveCommentId(threadId);
+      setCommentsOpen(true);
+      if (settings.outlineOpen) {
+        handleUpdateSettings({ outlineOpen: false });
+      }
+      requestAnimationFrame(() => {
+        const escapedId = threadId.replace(/["\\]/g, '\\$&');
+        const target = document.querySelector<HTMLElement>(
+          `[data-md-comment-id="${escapedId}"]`
+        );
+        if (target) {
+          target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      });
+    },
+    [handleUpdateSettings, settings.outlineOpen]
+  );
+
+  const handleCreateInlineComment = useCallback(
+    (payload: {
+      quote: string;
+      content: string;
+      commentId: string;
+      patchedMarkdown?: string;
+    }) => {
+      if (activeDoc.readOnly) return;
+      const baseMd = payload.patchedMarkdown ?? activeDoc.content;
+      const { markdown: nextMd, thread } = appendCommentThread(baseMd, {
+        id: payload.commentId,
+        quote: payload.quote,
+        content: payload.content,
+        wrapInBody: !payload.patchedMarkdown,
+      });
+      updateDocumentContent(activeDoc.id, nextMd);
+      if (mode === 'split') {
+        setSplitPreviewMarkdown(nextMd);
+      }
+      setActiveCommentId(thread.id);
+      setCommentsOpen(true);
+      if (settings.outlineOpen) {
+        handleUpdateSettings({ outlineOpen: false });
+      }
+      showToast(tr('已添加内嵌批注', 'Comment added'));
+    },
+    [
+      activeDoc.content,
+      activeDoc.id,
+      activeDoc.readOnly,
+      handleUpdateSettings,
+      mode,
+      settings.outlineOpen,
+      showToast,
+      tr,
+      updateDocumentContent,
+    ]
+  );
+
+  const handleReplyCommentThread = useCallback(
+    (threadId: string, content: string) => {
+      if (activeDoc.readOnly) return;
+      const nextMd = replyToCommentThread(activeDoc.content, threadId, content);
+      if (nextMd !== activeDoc.content) {
+        updateDocumentContent(activeDoc.id, nextMd);
+        if (mode === 'split') {
+          setSplitPreviewMarkdown(nextMd);
+        }
+      }
+    },
+    [activeDoc.content, activeDoc.id, activeDoc.readOnly, mode, updateDocumentContent]
+  );
+
+  const handleToggleCommentThreadStatus = useCallback(
+    (threadId: string, nextStatus: 'open' | 'resolved') => {
+      if (activeDoc.readOnly) return;
+      const nextMd = setCommentThreadStatus(activeDoc.content, threadId, nextStatus);
+      if (nextMd !== activeDoc.content) {
+        updateDocumentContent(activeDoc.id, nextMd);
+        if (mode === 'split') {
+          setSplitPreviewMarkdown(nextMd);
+        }
+      }
+    },
+    [activeDoc.content, activeDoc.id, activeDoc.readOnly, mode, updateDocumentContent]
+  );
+
+  const handleDeleteCommentThread = useCallback(
+    (threadId: string) => {
+      if (activeDoc.readOnly) return;
+      const nextMd = deleteCommentThread(activeDoc.content, threadId);
+      if (nextMd !== activeDoc.content) {
+        updateDocumentContent(activeDoc.id, nextMd);
+        if (mode === 'split') {
+          setSplitPreviewMarkdown(nextMd);
+        }
+        setActiveCommentId((cur) => (cur === threadId ? null : cur));
+        showToast(tr('已删除批注并清理标记', 'Comment deleted'));
+      }
+    },
+    [activeDoc.content, activeDoc.id, activeDoc.readOnly, mode, showToast, tr, updateDocumentContent]
+  );
+
   const handleSelectOutlineItem = useCallback(
     (item: OutlineNodeItem) => {
       if (activeDocKind === 'epub' && typeof item.chapterIndex === 'number') {
@@ -7229,8 +7365,27 @@ export default function App() {
             }}
             onOpenHistory={(doc) => setHistoryDocId(doc.id)}
             outlineOpen={Boolean(settings.outlineOpen)}
-            onToggleOutline={() =>
-              handleUpdateSettings({ outlineOpen: !settings.outlineOpen })
+            onToggleOutline={() => {
+              const nextOpen = !settings.outlineOpen;
+              handleUpdateSettings({ outlineOpen: nextOpen });
+              if (nextOpen) {
+                setCommentsOpen(false);
+              }
+            }}
+            commentsOpen={activeDocKind === 'markdown' && commentsOpen}
+            openCommentsCount={activeDocKind === 'markdown' ? openCommentsCount : 0}
+            onToggleComments={
+              activeDocKind === 'markdown'
+                ? () => {
+                    setCommentsOpen((prev) => {
+                      const next = !prev;
+                      if (next && settings.outlineOpen) {
+                        handleUpdateSettings({ outlineOpen: false });
+                      }
+                      return next;
+                    });
+                  }
+                : undefined
             }
             secondarySplitOpen={Boolean(
               secondaryDocId && documents.some((d) => d.id === secondaryDocId)
@@ -8135,6 +8290,15 @@ export default function App() {
                             searchQuery={findOpen ? findQuery : undefined}
                             searchCaseSensitive={findCaseSensitive}
                             activeSearchBlockId={activeSearchBlockId}
+                            commentStatusMap={activeCommentStatusMap}
+                            activeCommentId={activeCommentId}
+                            nextCommentId={nextCommentId}
+                            onCreateComment={
+                              !activeDoc.readOnly && activeDocKind === 'markdown'
+                                ? handleCreateInlineComment
+                                : undefined
+                            }
+                            onSelectComment={handleSelectCommentThread}
                           />
                         </div>
                       );
@@ -8285,6 +8449,17 @@ export default function App() {
                             enableRichDiagrams={settings.enableRichDiagrams !== false}
                             isSplitPane={true}
                             onScrollLine={handlePreviewScrollLine}
+                            commentStatusMap={activeCommentStatusMap}
+                            activeCommentId={activeCommentId}
+                            nextCommentId={nextCommentId}
+                            onCreateComment={
+                              !structuredLang &&
+                              !activeDoc.readOnly &&
+                              activeDocKind === 'markdown'
+                                ? handleCreateInlineComment
+                                : undefined
+                            }
+                            onSelectComment={handleSelectCommentThread}
                           />
                         </div>
                       </div>
@@ -8581,6 +8756,24 @@ export default function App() {
               void handleSelectBacklink(ref);
             }}
             onClose={() => handleUpdateSettings({ outlineOpen: false })}
+          />
+
+          <CommentsPanel
+            open={!zenMode && activeDocKind === 'markdown' && commentsOpen}
+            threads={activeDocComments}
+            activeCommentId={activeCommentId}
+            docTitle={activeDoc.title}
+            readOnly={Boolean(activeDoc.readOnly)}
+            onSelectThread={handleSelectCommentThread}
+            onReplyThread={handleReplyCommentThread}
+            onToggleThreadStatus={handleToggleCommentThreadStatus}
+            onDeleteThread={handleDeleteCommentThread}
+            onCopyChecklist={(md) => {
+              void navigator.clipboard.writeText(md).then(() => {
+                showToast(tr('已复制批注审阅清单', 'Copied comments review checklist'));
+              });
+            }}
+            onClose={() => setCommentsOpen(false)}
           />
         </div>
       </div>

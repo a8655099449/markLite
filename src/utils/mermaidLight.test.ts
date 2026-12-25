@@ -231,3 +231,65 @@ test('parseMermaidLight supports erDiagram, mindmap, timeline, and gitGraph diag
   assert.equal(gg.commits[2].tag, 'v1.0.0');
   assert.equal(gg.commits[2].parents.length, 2);
 });
+
+test('compound subgraphs with subgraph-targeted edges lay out in strict non-overlapping hierarchy with orthogonal routing', () => {
+  const arch = `flowchart TD
+    subgraph Touch["业主触达层（大华统一入口）"]
+      A["大华物业自有小程序 / App<br/>（业主统一入口与身份体系）"]
+      B["大华专属 SaaS 租户定制小程序 / 标准 H5<br/>（自有 AppID / 品牌门面 / 一键免密拉起）"]
+      A -->|跳转定制小程序 / 嵌入 H5（方案一）| B
+    end
+    subgraph Access["双模式接入层"]
+      C["方案二：云云开放接口对接<br/>/api/open/v1/**（S2S 签名鉴权 + 脱敏主体）"]
+      D["方案一（推荐）：SaaS 定制小程序 / H5 集成<br/>联合免密登录 (SSO) + 全功能开箱即用"]
+    end
+    subgraph SaaS["邺廷私享智慧会所 SaaS 平台（核心业务中台）"]
+      S1["社群活动与课程场次中心"]
+      S2["多租户 / 多项目隔离架构"]
+      S3["Web 运营管理后台与数据看板"]
+      S4["空间排期与预约规则引擎<br/>（独占型 / 并发限流 / 配额 / 冲突控制）"]
+      S5["会所增值服务（餐饮点单 / 反馈）"]
+      S6["动态通行码与核销签到中心"]
+    end
+    subgraph Hardware["现场硬件与外部协同"]
+      H1["会所门口电子屏 + 门禁一体<br/>（外网直连云端，免小区本地服务器）"]
+      H2["第三方 IoT 平台（如涂鸦）<br/>（按需云云接口协同）"]
+    end
+    A -->|后端或 IoT 转发调用（方案二）| C
+    B --> D
+    C --> SaaS
+    D --> SaaS
+    SaaS -->|外网加密长连 / 状态同步与核验开门| H1
+    SaaS -.->|云云协议按需对接| H2`;
+
+  const model = parseMermaidLight(arch);
+  assert.ok(model && model.kind === 'flowchart');
+  assert.equal(model.subgraphs.length, 4);
+  assert.equal(model.nodes.length, 12);
+
+  const sgTouch = model.subgraphs.find((s) => s.id === 'Touch')!;
+  const sgAccess = model.subgraphs.find((s) => s.id === 'Access')!;
+  const sgSaaS = model.subgraphs.find((s) => s.id === 'SaaS')!;
+  const sgHardware = model.subgraphs.find((s) => s.id === 'Hardware')!;
+
+  // Strict top-to-bottom vertical separation between all 4 architecture layers
+  assert.ok(sgTouch.y + sgTouch.height < sgAccess.y, 'Touch must sit strictly above Access');
+  assert.ok(sgAccess.y + sgAccess.height < sgSaaS.y, 'Access must sit strictly above SaaS');
+  assert.ok(sgSaaS.y + sgSaaS.height < sgHardware.y, 'SaaS must sit strictly above Hardware');
+
+  // Subgraph-level edges preserved intact with orthogonal waypoints
+  const toSaaS = model.edges.filter((e) => e.to === 'SaaS' && e.toIsSubgraph);
+  const fromSaaS = model.edges.filter((e) => e.from === 'SaaS' && e.fromIsSubgraph);
+  assert.equal(toSaaS.length, 2);
+  assert.equal(fromSaaS.length, 2);
+  for (const e of model.edges) {
+    assert.ok(e.waypoints && e.waypoints.length >= 2, 'every edge must have orthogonal waypoints');
+  }
+
+  // Zero orphaned closing parenthesis on any wrapped line
+  for (const n of model.nodes) {
+    for (const ln of n.lines) {
+      assert.ok(!/^[)）]+$/.test(ln.trim()), `Node ${n.id} must not orphan closing paren: ${JSON.stringify(n.lines)}`);
+    }
+  }
+});

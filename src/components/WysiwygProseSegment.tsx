@@ -13,6 +13,8 @@ import {
   Highlighter,
   Italic,
   Link2,
+  MessageSquarePlus,
+  Send,
   Strikethrough,
   X,
 } from './ThemedIcons';
@@ -98,6 +100,19 @@ interface WysiwygProseSegmentProps {
     nextSegmentMarkdown: string,
     isTrailingEmpty: boolean
   ) => void;
+  commentStatusMap?: Record<string, 'open' | 'resolved'>;
+  activeCommentId?: string | null;
+  nextCommentId?: string;
+  onCreateComment?: (payload: {
+    startLine: number;
+    endLine: number;
+    nextSegmentMarkdown: string;
+    isTrailingEmpty: boolean;
+    commentId: string;
+    quote: string;
+    content: string;
+  }) => void;
+  onSelectComment?: (commentId: string) => void;
   onEditorBlur?: () => void;
 }
 
@@ -117,6 +132,11 @@ export const WysiwygProseSegment: React.FC<WysiwygProseSegmentProps> = ({
   onOpenRelativeDoc,
   onZoomImage,
   onCommitSegment,
+  commentStatusMap,
+  activeCommentId,
+  nextCommentId,
+  onCreateComment,
+  onSelectComment,
   onEditorBlur,
 }) => {
   const { tr } = useI18n();
@@ -124,6 +144,7 @@ export const WysiwygProseSegment: React.FC<WysiwygProseSegmentProps> = ({
   const editorRef = useRef<HTMLDivElement>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
   const linkInputRef = useRef<HTMLInputElement>(null);
+  const commentInputRef = useRef<HTMLInputElement>(null);
 
   const lastEmittedMdRef = useRef<string>(raw);
   const isComposingRef = useRef<boolean>(false);
@@ -148,6 +169,8 @@ export const WysiwygProseSegment: React.FC<WysiwygProseSegmentProps> = ({
   const [bubble, setBubble] = useState<FloatingBubbleState | null>(null);
   const [linkEditOpen, setLinkEditOpen] = useState(false);
   const [linkUrlDraft, setLinkUrlDraft] = useState('https://');
+  const [commentEditOpen, setCommentEditOpen] = useState(false);
+  const [commentDraft, setCommentDraft] = useState('');
   const [slashMatch, setSlashMatch] = useState<DomSlashMatchState | null>(null);
   const [slashActiveIdx, setSlashActiveIdx] = useState(0);
 
@@ -181,6 +204,28 @@ export const WysiwygProseSegment: React.FC<WysiwygProseSegmentProps> = ({
     }
   }, [blocks, docFilePath, imageAssets, raw]);
 
+  // Synchronize comment highlight visual states (resolved / active) without resetting innerHTML
+  useEffect(() => {
+    const el = editorRef.current;
+    if (!el) return;
+    const marks = el.querySelectorAll<HTMLElement>('[data-md-comment-id]');
+    marks.forEach((mark) => {
+      const cid = mark.getAttribute('data-md-comment-id') || '';
+      const isResolved = commentStatusMap?.[cid] === 'resolved';
+      const isActive = Boolean(activeCommentId && activeCommentId === cid);
+      if (isResolved) {
+        mark.setAttribute('data-comment-resolved', 'true');
+      } else {
+        mark.removeAttribute('data-comment-resolved');
+      }
+      if (isActive) {
+        mark.setAttribute('data-comment-active', 'true');
+      } else {
+        mark.removeAttribute('data-comment-active');
+      }
+    });
+  }, [activeCommentId, commentStatusMap, raw]);
+
   const isSelectionInside = useCallback((sel: Selection | null): boolean => {
     const el = editorRef.current;
     if (!el || !sel || sel.rangeCount === 0) return false;
@@ -191,7 +236,7 @@ export const WysiwygProseSegment: React.FC<WysiwygProseSegmentProps> = ({
     const el = editorRef.current;
     const sel = window.getSelection();
     if (!el || !isSelectionInside(sel) || !sel) {
-      if (!linkEditOpen) {
+      if (!linkEditOpen && !commentEditOpen) {
         setBubble(null);
       }
       return;
@@ -201,7 +246,7 @@ export const WysiwygProseSegment: React.FC<WysiwygProseSegmentProps> = ({
     savedRangeRef.current = range.cloneRange();
 
     if (range.collapsed || !range.toString().trim()) {
-      if (!linkEditOpen) {
+      if (!linkEditOpen && !commentEditOpen) {
         setBubble(null);
       }
       return;
@@ -268,7 +313,7 @@ export const WysiwygProseSegment: React.FC<WysiwygProseSegmentProps> = ({
       headingLevel,
       existingHref,
     });
-  }, [isSelectionInside, linkEditOpen]);
+  }, [commentEditOpen, isSelectionInside, linkEditOpen]);
 
   const restoreSavedSelection = useCallback((): Range | null => {
     const el = editorRef.current;
@@ -513,6 +558,83 @@ export const WysiwygProseSegment: React.FC<WysiwygProseSegmentProps> = ({
     emitFromDom(false);
     setBubble(null);
   }, [emitFromDom, linkUrlDraft, restoreSavedSelection]);
+
+  const openCommentPopover = useCallback(() => {
+    setLinkEditOpen(false);
+    setCommentDraft('');
+    setCommentEditOpen(true);
+    requestAnimationFrame(() => {
+      commentInputRef.current?.focus();
+    });
+  }, []);
+
+  const commitCommentPopover = useCallback(() => {
+    const el = editorRef.current;
+    const content = commentDraft.trim();
+    setCommentEditOpen(false);
+    setCommentDraft('');
+    if (!el || !content || !onCreateComment) {
+      setBubble(null);
+      return;
+    }
+
+    const range = restoreSavedSelection();
+    if (!range || range.collapsed) {
+      setBubble(null);
+      return;
+    }
+
+    // Clamp cross-block selections to the starting block so inline comment anchors remain valid Markdown
+    const blockMatcher = (n: HTMLElement) =>
+      /^(P|H[1-6]|LI|BLOCKQUOTE|DIV)$/.test(n.tagName) &&
+      !n.classList.contains('wysiwyg-list-wrap');
+    const startBlock = findAncestorInside(range.startContainer, el, blockMatcher);
+    const endBlock = findAncestorInside(range.endContainer, el, blockMatcher);
+    if (startBlock && endBlock && startBlock !== endBlock) {
+      range.setEnd(startBlock, startBlock.childNodes.length);
+    }
+
+    const quote = range.toString().trim();
+    if (!quote) {
+      setBubble(null);
+      return;
+    }
+
+    const commentId = nextCommentId || `c${Date.now()}`;
+    const span = document.createElement('span');
+    span.className = 'ml-comment-mark';
+    span.setAttribute('data-md-comment-id', commentId);
+    span.setAttribute('data-comment-active', 'true');
+
+    const extracted = range.extractContents();
+    span.appendChild(extracted);
+    range.insertNode(span);
+
+    const sel = window.getSelection();
+    if (sel) {
+      sel.removeAllRanges();
+    }
+
+    const nextMd = wysiwygHtmlToMarkdown(el.innerHTML);
+    const {
+      startLine: sLine,
+      endLine: eLine,
+      isTrailingEmpty: trailing,
+    } = boundsRef.current;
+    lastEmittedMdRef.current = nextMd;
+    pendingEmptyFlushRef.current = false;
+    setBubble(null);
+
+    onCreateComment({
+      startLine: sLine,
+      endLine: eLine,
+      nextSegmentMarkdown: nextMd,
+      isTrailingEmpty: trailing,
+      commentId,
+      quote,
+      content,
+    });
+  }, [commentDraft, nextCommentId, onCreateComment, restoreSavedSelection]);
 
   const applySlashCommand = useCallback(
     (item: SlashCommandItem) => {
@@ -1212,6 +1334,18 @@ export const WysiwygProseSegment: React.FC<WysiwygProseSegmentProps> = ({
         return;
       }
 
+      // 1b. Clicking an embedded inline comment highlight opens/focuses its comment thread
+      const commentMarkEl = target.closest<HTMLElement>('[data-md-comment-id]');
+      if (commentMarkEl && el.contains(commentMarkEl) && onSelectComment) {
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed) {
+          const cid = commentMarkEl.getAttribute('data-md-comment-id');
+          if (cid) {
+            onSelectComment(cid);
+          }
+        }
+      }
+
       // 2. Footnote reference click or Mod+Click on Links
       const anchor = target.closest('a');
       if (anchor && el.contains(anchor)) {
@@ -1251,7 +1385,7 @@ export const WysiwygProseSegment: React.FC<WysiwygProseSegmentProps> = ({
         onZoomImage(target.src, target.alt || 'Markdown 插图');
       }
     },
-    [emitFromDom, onOpenRelativeDoc, onZoomImage]
+    [emitFromDom, onOpenRelativeDoc, onSelectComment, onZoomImage]
   );
 
   const handleDoubleClick = useCallback(
@@ -1275,14 +1409,14 @@ export const WysiwygProseSegment: React.FC<WysiwygProseSegmentProps> = ({
       const inside = el.contains(sel.getRangeAt(0).commonAncestorContainer);
       if (inside) {
         refreshSelectionUi();
-      } else if (!linkEditOpen) {
+      } else if (!linkEditOpen && !commentEditOpen) {
         setBubble((prev) => (prev ? null : prev));
       }
     };
     document.addEventListener('selectionchange', onSelectionChange);
     return () =>
       document.removeEventListener('selectionchange', onSelectionChange);
-  }, [linkEditOpen, refreshSelectionUi]);
+  }, [commentEditOpen, linkEditOpen, refreshSelectionUi]);
 
   // Dismiss floating selection bubble when clicking outside this prose segment and bubble
   useEffect(() => {
@@ -1297,6 +1431,7 @@ export const WysiwygProseSegment: React.FC<WysiwygProseSegmentProps> = ({
       }
       setBubble(null);
       setLinkEditOpen(false);
+      setCommentEditOpen(false);
       setSlashMatch(null);
     };
     window.addEventListener('pointerdown', onPointerDown);
@@ -1379,7 +1514,51 @@ export const WysiwygProseSegment: React.FC<WysiwygProseSegmentProps> = ({
           }}
           className="no-print fixed z-40 inline-flex items-center gap-0.5 rounded-xl border border-hairline bg-surface/95 backdrop-blur-xs px-1.5 py-1 shadow-lg text-ink-secondary"
         >
-          {linkEditOpen ? (
+          {commentEditOpen ? (
+            <div className="flex items-center gap-1 px-0.5">
+              <input
+                ref={commentInputRef}
+                type="text"
+                value={commentDraft}
+                onChange={(e) => setCommentDraft(e.target.value)}
+                placeholder={tr('输入批注内容，Enter 提交…', 'Add a comment, press Enter...')}
+                aria-label={tr('批注内容', 'Comment text')}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    commitCommentPopover();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setCommentEditOpen(false);
+                    setCommentDraft('');
+                    restoreSavedSelection();
+                  }
+                }}
+                className="w-56 h-6 px-2 rounded-md border border-hairline bg-canvas text-xs text-ink focus:outline-none focus:border-amber-500"
+              />
+              <button
+                type="button"
+                onClick={commitCommentPopover}
+                disabled={!commentDraft.trim()}
+                aria-label={tr('提交批注', 'Submit comment')}
+                className="w-6 h-6 rounded-md flex items-center justify-center bg-amber-500 text-white disabled:opacity-40 cursor-pointer"
+              >
+                <Send className="w-3 h-3" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCommentEditOpen(false);
+                  setCommentDraft('');
+                  restoreSavedSelection();
+                }}
+                aria-label={tr('取消批注', 'Cancel comment')}
+                className="w-6 h-6 rounded-md flex items-center justify-center text-ink-muted hover:text-ink hover:bg-subtle cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          ) : linkEditOpen ? (
             <div className="flex items-center gap-1 px-0.5">
               <input
                 ref={linkInputRef}
@@ -1522,6 +1701,22 @@ export const WysiwygProseSegment: React.FC<WysiwygProseSegmentProps> = ({
               >
                 <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
+
+              {onCreateComment && (
+                <>
+                  <span className="w-px h-3.5 bg-hairline mx-0.5" aria-hidden="true" />
+                  <button
+                    type="button"
+                    onClick={openCommentPopover}
+                    aria-label={tr('添加评论', 'Add comment')}
+                    title={tr('对选中文字添加内嵌评论', 'Add embedded comment on selection')}
+                    className="h-6 px-1.5 rounded-md inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-400 hover:bg-amber-500/15 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <MessageSquarePlus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>{tr('评论', 'Comment')}</span>
+                  </button>
+                </>
+              )}
             </>
           )}
         </div>

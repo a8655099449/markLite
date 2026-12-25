@@ -79,7 +79,8 @@ export function extractImageSources(markdown: string): string[] {
         tok.type === 'bold' ||
         tok.type === 'italic' ||
         tok.type === 'strike' ||
-        tok.type === 'highlight'
+        tok.type === 'highlight' ||
+        tok.type === 'commentMark'
       ) {
         collectTokens(tok.children);
       } else if (tok.type === 'link') {
@@ -184,6 +185,27 @@ export function parseInlineTokens(input: string): InlineToken[] {
       plainBuffer += input[i + 1];
       i += 2;
       continue;
+    }
+
+    // Embedded single-file inline comment anchor: <!--ml-c:id-->...<!--/ml-c:id-->
+    if (input[i] === '<' && input.startsWith('<!--ml-c:', i)) {
+      const openMatch = input.slice(i).match(/^<!--ml-c:([A-Za-z0-9_-]+)-->/);
+      if (openMatch) {
+        const cid = openMatch[1];
+        const closeTag = `<!--/ml-c:${cid}-->`;
+        const closeIdx = input.indexOf(closeTag, i + openMatch[0].length);
+        if (closeIdx !== -1) {
+          flushPlain();
+          const inner = input.slice(i + openMatch[0].length, closeIdx);
+          tokens.push({
+            type: 'commentMark',
+            id: cid,
+            children: parseInlineTokens(inner),
+          });
+          i = closeIdx + closeTag.length;
+          continue;
+        }
+      }
     }
 
     // Inline HTML line break `<br>`, `<br/>`, `<br />` (commonly used in GFM table cells)
@@ -669,6 +691,7 @@ function startsSpecialBlock(lines: string[], idx: number): boolean {
   if (trimmed === '') return true;
   if (isFenceStart(line)) return true;
   if (trimmed.startsWith('$$')) return true;
+  if (trimmed.startsWith('<!--marklite-comments')) return true;
   if (/^<details(?:\s+open)?\s*>/i.test(trimmed)) return true;
   if (/^\[\^[A-Za-z0-9_-]+\]:/.test(trimmed)) return true;
   if (matchHeadingLine(line)) return true;
@@ -745,6 +768,29 @@ function parseMarkdownBlocksInternal(
     // Skip blank lines
     if (line.trim() === '') {
       i += 1;
+      continue;
+    }
+
+    // 0b. Hidden embedded comment store block: <!--marklite-comments ... -->
+    if (depth === 0 && line.trim().startsWith('<!--marklite-comments')) {
+      const startLine = i;
+      if (!line.trim().endsWith('-->')) {
+        i += 1;
+        while (i < lines.length && !lines[i].trim().endsWith('-->')) {
+          i += 1;
+        }
+      }
+      const endLine = i < lines.length ? i : lines.length - 1;
+      if (i < lines.length) {
+        i += 1;
+      }
+      blocks.push({
+        id: `blk-${startLine}`,
+        type: 'commentStore',
+        raw: lines.slice(startLine, endLine + 1).join('\n'),
+        startLine,
+        endLine,
+      });
       continue;
     }
 
@@ -1201,10 +1247,13 @@ export function replaceBlockLines(
 
 export function calculateStats(markdown: string): DocumentStats {
   const normalized = markdown.replace(/\r\n/g, '\n');
-  const cjkMatches = normalized.match(/[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]/g);
+  const proseOnly = normalized
+    .replace(/\n*<!--marklite-comments\s*\n[\s\S]*?\n-->\s*$/, '')
+    .replace(/<!--\/?ml-c:[A-Za-z0-9_-]+-->/g, '');
+  const cjkMatches = proseOnly.match(/[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]/g);
   const cjkChars = cjkMatches ? cjkMatches.length : 0;
 
-  const withoutCjk = normalized
+  const withoutCjk = proseOnly
     .replace(/^\s*[-*+]\s+\[[ xX]\]\s+/gm, ' ')
     .replace(/[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]/g, ' ')
     .replace(/[`#*_\-[\]()>|~]/g, ' ');
@@ -1212,13 +1261,13 @@ export function calculateStats(markdown: string): DocumentStats {
   const latinWords = latinMatches ? latinMatches.length : 0;
 
   const totalUnits = cjkChars + latinWords;
-  const charCount = normalized.replace(/\s/g, '').length;
-  const lineCount = normalized === '' ? 1 : normalized.split('\n').length;
+  const charCount = proseOnly.replace(/\s/g, '').length;
+  const lineCount = proseOnly === '' ? 1 : proseOnly.split('\n').length;
   const readingMinutes = totalUnits === 0 ? 0 : Math.max(1, Math.ceil(totalUnits / 320));
   const byteSize = new TextEncoder().encode(normalized).length;
 
-  const openTasks = normalized.match(/^\s*[-*+]\s+\[ \]\s+/gm);
-  const doneTasks = normalized.match(/^\s*[-*+]\s+\[[xX]\]\s+/gm);
+  const openTasks = proseOnly.match(/^\s*[-*+]\s+\[ \]\s+/gm);
+  const doneTasks = proseOnly.match(/^\s*[-*+]\s+\[[xX]\]\s+/gm);
   const taskDone = doneTasks ? doneTasks.length : 0;
   const taskTotal = (openTasks ? openTasks.length : 0) + taskDone;
 
@@ -1712,6 +1761,8 @@ function inlineTokensToSafeHtml(
           return `<del>${inlineTokensToSafeHtml(tok.children, assets, docFilePath)}</del>`;
         case 'highlight':
           return `<mark>${inlineTokensToSafeHtml(tok.children, assets, docFilePath)}</mark>`;
+        case 'commentMark':
+          return inlineTokensToSafeHtml(tok.children, assets, docFilePath);
         case 'link':
           return `<a href="${escapeHtml(sanitizeUrl(tok.href))}" target="_blank" rel="noopener noreferrer">${inlineTokensToSafeHtml(tok.label, assets, docFilePath)}</a>`;
         case 'image': {
@@ -1825,6 +1876,7 @@ function renderMarkdownToBodyHtml(
       .map((blk) => {
         switch (blk.type) {
           case 'frontmatter':
+          case 'commentStore':
             return '';
           case 'heading': {
             const idAttr = inlineStyled ? '' : ` id="${escapeHtml(blk.headingId)}"`;
@@ -1998,7 +2050,8 @@ export function findPreviewBlockMatches(
         tok.type === 'bold' ||
         tok.type === 'italic' ||
         tok.type === 'strike' ||
-        tok.type === 'highlight'
+        tok.type === 'highlight' ||
+        tok.type === 'commentMark'
       ) {
         scanTokens(blockId, tok.children);
       } else if (tok.type === 'link') {
