@@ -47,19 +47,21 @@ test('FILE_TYPE_ICON_SPECS defines 14 unique icon categories and generated asset
       assert.equal(w, h);
       assert.ok(imgOff + imgSize <= icoBuf.length);
       sizes.push(w);
-      if (w === 256) {
-        assert.deepEqual(
-          icoBuf.subarray(imgOff, imgOff + 8),
-          PNG_SIG,
-          `${spec.id}.ico 256px image must be PNG`
-        );
-      } else {
-        assert.equal(
-          icoBuf.readUInt32LE(imgOff),
-          40,
-          `${spec.id}.ico ${w}px image must be 40-byte BITMAPINFOHEADER`
-        );
-      }
+      assert.deepEqual(
+        icoBuf.subarray(imgOff, imgOff + 8),
+        PNG_SIG,
+        `${spec.id}.ico ${w}px image must be PNG`
+      );
+      assert.equal(
+        icoBuf.readUInt32BE(imgOff + 16),
+        w,
+        `${spec.id}.ico ${w}px PNG IHDR width mismatch`
+      );
+      assert.equal(
+        icoBuf.readUInt32BE(imgOff + 20),
+        h,
+        `${spec.id}.ico ${h}px PNG IHDR height mismatch`
+      );
     }
     assert.deepEqual(sizes, [16, 32, 48, 256]);
     icoHashes.add(crypto.createHash('sha256').update(icoBuf).digest('hex'));

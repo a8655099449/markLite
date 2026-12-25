@@ -12,6 +12,9 @@ ManifestDPIAwareness PerMonitorV2
 !else
   ; Set the compression algorithm. We default to LZMA.
   SetCompressor /SOLID "{{compression}}"
+  !if "{{compression}}" == "lzma"
+    SetCompressorDictSize 32
+  !endif
 !endif
 
 ; Keep above !include to stay ahead of any plugin command

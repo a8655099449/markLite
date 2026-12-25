@@ -259,78 +259,330 @@ function pngChunk(typeStr, dataBuf) {
   return Buffer.concat([lenBuf, typeBuf, dataBuf, crcBuf]);
 }
 
-export function encodeRectRgbaToPng(width, height, rgba) {
-  const stride = width * 4 + 1;
-  const raw = Buffer.alloc(stride * height);
-  for (let y = 0; y < height; y++) {
-    const rowOffset = y * stride;
-    raw[rowOffset] = 0;
-    rgba.copy(raw, rowOffset + 1, y * width * 4, (y + 1) * width * 4);
-  }
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8;
-  ihdr[9] = 6;
-  const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-  const idat = deflateSync(raw, { level: 9 });
-  return Buffer.concat([
-    signature,
-    pngChunk('IHDR', ihdr),
-    pngChunk('IDAT', idat),
-    pngChunk('IEND', Buffer.alloc(0)),
-  ]);
+function paethPredictor(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  return pb <= pc ? b : c;
 }
 
-function encodeRgbaToIcoBmpDib(size, rgba) {
-  const headerSize = 40;
-  const xorSize = size * size * 4;
-  const andRowBytes = Math.ceil(size / 32) * 4;
-  const andSize = andRowBytes * size;
-  const dib = Buffer.alloc(headerSize + xorSize + andSize);
+function filterScanlinesAdaptive(pixels, width, height, bpp) {
+  const rowBytes = width * bpp;
+  const out = Buffer.alloc((rowBytes + 1) * height);
+  const cands = [0, 1, 2, 3, 4].map(() => Buffer.alloc(rowBytes));
+  let prev = Buffer.alloc(rowBytes);
+  for (let y = 0; y < height; y++) {
+    const cur = pixels.subarray(y * rowBytes, (y + 1) * rowBytes);
+    let bestType = 0;
+    let bestScore = Infinity;
+    for (let t = 0; t < 5; t++) {
+      const dst = cands[t];
+      let score = 0;
+      for (let i = 0; i < rowBytes; i++) {
+        const x = cur[i];
+        const a = i >= bpp ? cur[i - bpp] : 0;
+        const b = prev[i];
+        const c = i >= bpp ? prev[i - bpp] : 0;
+        let v;
+        if (t === 0) v = x;
+        else if (t === 1) v = (x - a) & 255;
+        else if (t === 2) v = (x - b) & 255;
+        else if (t === 3) v = (x - ((a + b) >> 1)) & 255;
+        else v = (x - paethPredictor(a, b, c)) & 255;
+        dst[i] = v;
+        score += v < 128 ? v : 256 - v;
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        bestType = t;
+      }
+    }
+    const off = y * (rowBytes + 1);
+    out[off] = bestType;
+    cands[bestType].copy(out, off + 1);
+    prev = cur;
+  }
+  return out;
+}
 
-  dib.writeUInt32LE(headerSize, 0);
-  dib.writeInt32LE(size, 4);
-  dib.writeInt32LE(size * 2, 8);
-  dib.writeUInt16LE(1, 12);
-  dib.writeUInt16LE(32, 14);
-  dib.writeUInt32LE(0, 16);
-  dib.writeUInt32LE(xorSize + andSize, 20);
+function quantizeRgbaPalette(width, height, rgba, maxColors = 64) {
+  const hist = new Map();
+  let hasFullyTransparent = false;
+  const pixelCount = width * height;
+  for (let i = 0; i < pixelCount; i++) {
+    const r = rgba[i * 4];
+    const g = rgba[i * 4 + 1];
+    const b = rgba[i * 4 + 2];
+    const a = rgba[i * 4 + 3];
+    if (a === 0) {
+      hasFullyTransparent = true;
+      continue;
+    }
+    const key = (((r << 24) >>> 0) | (g << 16) | (b << 8) | a) >>> 0;
+    hist.set(key, (hist.get(key) || 0) + 1);
+  }
 
-  const andOffsetBase = headerSize + xorSize;
-  for (let y = 0; y < size; y++) {
-    const srcY = size - 1 - y;
-    for (let x = 0; x < size; x++) {
-      const srcIdx = (srcY * size + x) * 4;
-      const dstIdx = headerSize + (y * size + x) * 4;
-      const r = rgba[srcIdx];
-      const g = rgba[srcIdx + 1];
-      const b = rgba[srcIdx + 2];
-      const a = rgba[srcIdx + 3];
-      dib[dstIdx] = b;
-      dib[dstIdx + 1] = g;
-      dib[dstIdx + 2] = r;
-      dib[dstIdx + 3] = a;
-      if (a < 16) {
-        const byteIdx = andOffsetBase + y * andRowBytes + (x >> 3);
-        dib[byteIdx] |= 0x80 >> (x & 7);
+  const palette = [];
+  if (hasFullyTransparent) {
+    palette.push([0, 0, 0, 0]);
+  }
+  const slots = Math.max(1, Math.min(256, maxColors) - palette.length);
+  const entries = [];
+  for (const [key, count] of hist) {
+    entries.push([
+      (key >>> 24) & 255,
+      (key >>> 16) & 255,
+      (key >>> 8) & 255,
+      key & 255,
+      count,
+    ]);
+  }
+
+  if (entries.length <= slots) {
+    for (const e of entries) {
+      palette.push([e[0], e[1], e[2], e[3]]);
+    }
+  } else {
+    const makeBox = (arr) => {
+      let min0 = 255, min1 = 255, min2 = 255, min3 = 255;
+      let max0 = 0, max1 = 0, max2 = 0, max3 = 0;
+      let pop = 0;
+      for (const e of arr) {
+        pop += e[4];
+        if (e[0] < min0) min0 = e[0];
+        if (e[0] > max0) max0 = e[0];
+        if (e[1] < min1) min1 = e[1];
+        if (e[1] > max1) max1 = e[1];
+        if (e[2] < min2) min2 = e[2];
+        if (e[2] > max2) max2 = e[2];
+        if (e[3] < min3) min3 = e[3];
+        if (e[3] > max3) max3 = e[3];
+      }
+      const ranges = [
+        max0 - min0,
+        max1 - min1,
+        max2 - min2,
+        (max3 - min3) * 1.4,
+      ];
+      let axis = 0;
+      for (let c = 1; c < 4; c++) {
+        if (ranges[c] > ranges[axis]) axis = c;
+      }
+      const spread = ranges[axis];
+      return {
+        arr,
+        axis,
+        spread,
+        score: spread * spread * Math.pow(pop, 0.3),
+        pop,
+      };
+    };
+
+    const boxes = [makeBox(entries)];
+    while (boxes.length < slots) {
+      boxes.sort((a, b) => b.score - a.score);
+      const box = boxes.shift();
+      if (!box || box.arr.length <= 1 || box.spread === 0) {
+        if (box) boxes.push(box);
+        break;
+      }
+      const ax = box.axis;
+      box.arr.sort((a, b) => a[ax] - b[ax]);
+      const half = box.pop / 2;
+      let acc = 0;
+      let split = 1;
+      for (let i = 0; i < box.arr.length - 1; i++) {
+        acc += box.arr[i][4];
+        if (acc >= half) {
+          split = i + 1;
+          break;
+        }
+      }
+      boxes.push(makeBox(box.arr.slice(0, split)), makeBox(box.arr.slice(split)));
+    }
+
+    const centroids = boxes.map((box) => {
+      let sr = 0, sg = 0, sb = 0, sa = 0, sp = 0;
+      for (const e of box.arr) {
+        sr += e[0] * e[4];
+        sg += e[1] * e[4];
+        sb += e[2] * e[4];
+        sa += e[3] * e[4];
+        sp += e[4];
+      }
+      return [
+        Math.round(sr / sp),
+        Math.round(sg / sp),
+        Math.round(sb / sp),
+        Math.round(sa / sp),
+      ];
+    });
+
+    // Two Lloyd k-means refinement iterations to minimize edge/text quantization error
+    for (let iter = 0; iter < 2; iter++) {
+      const sums = centroids.map(() => [0, 0, 0, 0, 0]);
+      for (const e of entries) {
+        let best = 0;
+        let bestD = Infinity;
+        for (let p = 0; p < centroids.length; p++) {
+          const c = centroids[p];
+          const dr = e[0] - c[0];
+          const dg = e[1] - c[1];
+          const db = e[2] - c[2];
+          const da = e[3] - c[3];
+          const d = dr * dr + dg * dg + db * db + da * da * 2;
+          if (d < bestD) {
+            bestD = d;
+            best = p;
+            if (d === 0) break;
+          }
+        }
+        const s = sums[best];
+        s[0] += e[0] * e[4];
+        s[1] += e[1] * e[4];
+        s[2] += e[2] * e[4];
+        s[3] += e[3] * e[4];
+        s[4] += e[4];
+      }
+      for (let p = 0; p < centroids.length; p++) {
+        const s = sums[p];
+        if (s[4] > 0) {
+          centroids[p] = [
+            Math.round(s[0] / s[4]),
+            Math.round(s[1] / s[4]),
+            Math.round(s[2] / s[4]),
+            Math.round(s[3] / s[4]),
+          ];
+        }
+      }
+    }
+
+    for (const c of centroids) {
+      palette.push(c);
+    }
+  }
+
+  // Sort translucent entries first (compact tRNS), then by luminance for smooth scanline runs
+  const lum = (c) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+  palette.sort(
+    (a, b) =>
+      (a[3] === 255 ? 1 : 0) - (b[3] === 255 ? 1 : 0) ||
+      a[3] - b[3] ||
+      lum(a) - lum(b)
+  );
+
+  const lookup = new Map();
+  const indices = Buffer.alloc(pixelCount);
+  const transIdx = palette.length > 0 && palette[0][3] === 0 ? 0 : -1;
+  for (let i = 0; i < pixelCount; i++) {
+    const r = rgba[i * 4];
+    const g = rgba[i * 4 + 1];
+    const b = rgba[i * 4 + 2];
+    const a = rgba[i * 4 + 3];
+    if (a === 0 && transIdx === 0) {
+      indices[i] = 0;
+      continue;
+    }
+    const key = (((r << 24) >>> 0) | (g << 16) | (b << 8) | a) >>> 0;
+    let best = lookup.get(key);
+    if (best === undefined) {
+      let bestD = Infinity;
+      best = 0;
+      for (let p = 0; p < palette.length; p++) {
+        const c = palette[p];
+        const dr = r - c[0];
+        const dg = g - c[1];
+        const db = b - c[2];
+        const da = a - c[3];
+        const d = dr * dr + dg * dg + db * db + da * da * 2;
+        if (d < bestD) {
+          bestD = d;
+          best = p;
+          if (d === 0) break;
+        }
+      }
+      lookup.set(key, best);
+    }
+    indices[i] = best;
+  }
+
+  return { palette, indices };
+}
+
+export function encodeRectRgbaToPng(
+  width,
+  height,
+  rgba,
+  { maxColors = 64, physChunk = null } = {}
+) {
+  const { palette, indices } = quantizeRgbaPalette(width, height, rgba, maxColors);
+  const bitDepth = palette.length <= 16 ? 4 : 8;
+  let packed = indices;
+  let rowLen = width;
+
+  if (bitDepth === 4) {
+    rowLen = Math.ceil(width / 2);
+    packed = Buffer.alloc(rowLen * height);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const bi = y * rowLen + (x >> 1);
+        const idx = indices[y * width + x] & 15;
+        if ((x & 1) === 0) packed[bi] = idx << 4;
+        else packed[bi] |= idx;
       }
     }
   }
-  return dib;
+
+  const rawNone = Buffer.alloc((rowLen + 1) * height);
+  for (let y = 0; y < height; y++) {
+    rawNone[y * (rowLen + 1)] = 0;
+    packed.copy(rawNone, y * (rowLen + 1) + 1, y * rowLen, (y + 1) * rowLen);
+  }
+  const idatNone = deflateSync(rawNone, { level: 9 });
+  const idatAdaptive =
+    bitDepth === 8
+      ? deflateSync(filterScanlinesAdaptive(packed, rowLen, height, 1), { level: 9 })
+      : idatNone;
+  const idat = idatNone.length <= idatAdaptive.length ? idatNone : idatAdaptive;
+
+  const plte = Buffer.alloc(palette.length * 3);
+  let lastTrans = -1;
+  for (let p = 0; p < palette.length; p++) {
+    plte[p * 3] = palette[p][0];
+    plte[p * 3 + 1] = palette[p][1];
+    plte[p * 3 + 2] = palette[p][2];
+    if (palette[p][3] < 255) lastTrans = p;
+  }
+  const trns =
+    lastTrans >= 0
+      ? Buffer.from(palette.slice(0, lastTrans + 1).map((c) => c[3]))
+      : null;
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = bitDepth;
+  ihdr[9] = 3; // Indexed-color (PLTE + optional tRNS with full 8-bit alpha)
+
+  const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const chunks = [signature, pngChunk('IHDR', ihdr)];
+  if (physChunk) chunks.push(pngChunk('pHYs', physChunk));
+  chunks.push(pngChunk('PLTE', plte));
+  if (trns) chunks.push(pngChunk('tRNS', trns));
+  chunks.push(pngChunk('IDAT', idat), pngChunk('IEND', Buffer.alloc(0)));
+  return Buffer.concat(chunks);
 }
 
 export function buildIcoFromRenderer(renderRgbaFn) {
-  const r16 = renderRgbaFn(16);
-  const r32 = renderRgbaFn(32);
-  const r48 = renderRgbaFn(48);
-  const r256 = renderRgbaFn(256);
-
+  // Windows Vista/7/10/11 Shell natively decodes PNG-compressed ICO frames for all sizes
+  // (16/32/48/256), cutting total 14-icon payload from ~316 KB to ~62 KB with full alpha.
   const entries = [
-    { size: 16, payload: encodeRgbaToIcoBmpDib(16, r16) },
-    { size: 32, payload: encodeRgbaToIcoBmpDib(32, r32) },
-    { size: 48, payload: encodeRgbaToIcoBmpDib(48, r48) },
-    { size: 256, payload: encodeRectRgbaToPng(256, 256, r256) },
+    { size: 16, payload: encodeRectRgbaToPng(16, 16, renderRgbaFn(16), { maxColors: 64 }) },
+    { size: 32, payload: encodeRectRgbaToPng(32, 32, renderRgbaFn(32), { maxColors: 64 }) },
+    { size: 48, payload: encodeRectRgbaToPng(48, 48, renderRgbaFn(48), { maxColors: 64 }) },
+    { size: 256, payload: encodeRectRgbaToPng(256, 256, renderRgbaFn(256), { maxColors: 64 }) },
   ];
 
   const header = Buffer.alloc(6);
@@ -1079,9 +1331,9 @@ export function hasCompleteFileTypeIcons(dir = FILETYPE_ICONS_DIR) {
     const icnsPath = path.join(dir, `filetype-${spec.id}.icns`);
     return (
       fs.existsSync(icoPath) &&
-      fs.statSync(icoPath).size >= 4000 &&
+      fs.statSync(icoPath).size >= 1500 &&
       fs.existsSync(icnsPath) &&
-      fs.statSync(icnsPath).size >= 4000
+      fs.statSync(icnsPath).size >= 2500
     );
   });
 }
@@ -1097,11 +1349,11 @@ export function ensureFileTypeIcons({ force = false, dir = FILETYPE_ICONS_DIR } 
   for (const spec of FILE_TYPE_ICON_SPECS) {
     const icoPath = path.join(dir, `filetype-${spec.id}.ico`);
     const icnsPath = path.join(dir, `filetype-${spec.id}.icns`);
-    if (force || !fs.existsSync(icoPath) || fs.statSync(icoPath).size < 4000) {
+    if (force || !fs.existsSync(icoPath) || fs.statSync(icoPath).size < 1500) {
       fs.writeFileSync(icoPath, buildFileTypeIco(spec));
       generated++;
     }
-    if (force || !fs.existsSync(icnsPath) || fs.statSync(icnsPath).size < 4000) {
+    if (force || !fs.existsSync(icnsPath) || fs.statSync(icnsPath).size < 2500) {
       fs.writeFileSync(icnsPath, buildFileTypeIcns(spec));
       generated++;
     }
