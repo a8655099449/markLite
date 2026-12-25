@@ -13,11 +13,11 @@ on:
   workflow_dispatch:
     inputs:
       version_override:
-        description: '版本号（填 auto 则按逢 10 进 1 自动递增；也可手动指定如 v1.0.0）'
+        description: '版本号（填 auto 则按逢 10 进 1 自动递增；也可手动指定如 v0.7.1 单端补发）'
         required: true
         default: 'auto'
       platforms:
-        description: '构建平台（Windows + macOS 双端或单端）'
+        description: '构建平台（Windows + macOS 双端独立发布，或单端补发）'
         required: true
         default: 'windows-and-macos'
         type: choice
@@ -133,6 +133,116 @@ jobs:
           name: marklite-packages-windows
           path: release/*
 
+  # Independent Windows publish job: zero dependency on macOS runner availability or build status
+  publish-windows:
+    needs: [prepare, build-windows]
+    if: >-
+      needs.prepare.result == 'success' &&
+      needs.build-windows.result == 'success'
+    timeout-minutes: 35
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: marklite-packages-windows
+          path: collected-releases
+
+      - name: Generate / merge unified SHA256SUMS.txt
+        id: check_files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ needs.prepare.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p collected-releases
+          rm -f collected-releases/MarkLite_*_portable.html
+          COUNT=$(find collected-releases -maxdepth 1 -type f | wc -l | tr -d ' ')
+          echo "count=$COUNT" >> "$GITHUB_OUTPUT"
+          if [ "$COUNT" -gt 0 ]; then
+            gh release download "${TAG_NAME}" --repo "${REPO}" -p SHA256SUMS.txt -O prev-SHA256SUMS.txt 2>/dev/null || true
+            node scripts/publish-selfhost-release.mjs \
+              --merge-sha256sums \
+              --dir="collected-releases" \
+              --existing="prev-SHA256SUMS.txt"
+            ls -lh collected-releases
+          fi
+
+      - name: Compose release notes body from version doc
+        env:
+          TAG_NAME: ${{ needs.prepare.outputs.tag }}
+          PREV_TAG: ${{ needs.prepare.outputs.previous_tag }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          node scripts/compose-release-body.mjs \
+            --tag="${TAG_NAME}" \
+            --prev-tag="${PREV_TAG}" \
+            --repo="${REPO}" \
+            --run-id="${RUN_ID}" \
+            --output="release-body.md"
+
+      - name: Publish Windows assets to GitHub Releases
+        if: steps.check_files.outputs.count != '0'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: MarkLite ${{ needs.prepare.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          body_path: release-body.md
+          files: collected-releases/*
+
+      - name: Sync Windows installers & merged manifests to self-hosted mirror
+        if: steps.check_files.outputs.count != '0'
+        env:
+          ASSETS_SSH_HOST: ${{ secrets.ASSETS_SSH_HOST }}
+          ASSETS_SSH_USER: ${{ secrets.ASSETS_SSH_USER || 'liteupload' }}
+          ASSETS_SSH_KEY: ${{ secrets.ASSETS_SSH_KEY }}
+          ASSETS_REMOTE_DIR: ${{ secrets.ASSETS_REMOTE_DIR || '/lite-releases' }}
+          RELEASES_BASE_URL: https://releases.kkjss.top
+        run: |
+          node scripts/publish-selfhost-release.mjs \
+            --app=marklite \
+            --tag="${{ needs.prepare.outputs.tag }}" \
+            --dir="collected-releases" \
+            --repo="${{ github.repository }}" \
+            --notes-file="release-body.md"
+
+      - name: Archive release doc & advance workspace to next version ([skip ci])
+        if: steps.check_files.outputs.count != '0' && github.ref == 'refs/heads/main'
+        env:
+          RELEASED_TAG: ${{ needs.prepare.outputs.tag }}
+          PREV_TAG: ${{ needs.prepare.outputs.previous_tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+          node scripts/bump-version.mjs --advance-after-release="${RELEASED_TAG}" --prev-tag="${PREV_TAG}" --github-output
+          NEXT_TAG=$(node -e "const pkg = JSON.parse(require('fs').readFileSync('package.json','utf8')); console.log('v' + pkg.version)")
+          git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src/constants/version.ts docs/releases/ CHANGELOG.md CHANGELOG.en.md 2>/dev/null || true
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): 归档 ${RELEASED_TAG} 中英文更新记录并开启下一版本 ${NEXT_TAG} [skip ci]"
+            git push origin HEAD:main || true
+          fi
+
+      - name: Write Windows publish summary
+        if: steps.check_files.outputs.count != '0'
+        run: |
+          echo "### ✅ Windows 发布完成 (${{ needs.prepare.outputs.tag }})" >> "$GITHUB_STEP_SUMMARY"
+          echo "- GitHub Release: https://github.com/${{ github.repository }}/releases/tag/${{ needs.prepare.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 自建高速镜像: https://releases.kkjss.top/marklite/latest.json" >> "$GITHUB_STEP_SUMMARY"
+
   # Primary macOS Apple Silicon (aarch64) build via macos-15-intel cross-compilation to avoid GitHub arm64 pool queue timeouts
   build-macos:
     needs: prepare
@@ -205,16 +315,17 @@ jobs:
           name: marklite-packages-macos
           path: release/*
 
-  # Automatic native arm64 fallback if macos-15-intel encounters runner acquisition failure ('failure' or 'cancelled') or build issues
+  # Automatic native arm64 fallback if macos-15-intel fails or is cancelled
   build-macos-fallback:
     needs: [prepare, build-macos]
     if: >-
       always() &&
+      !cancelled() &&
       needs.prepare.result == 'success' &&
       (needs.prepare.outputs.platforms == 'windows-and-macos' ||
        needs.prepare.outputs.platforms == 'macos-only') &&
-      (needs.build-macos.result == 'failure' ||
-       needs.build-macos.result == 'cancelled')
+      needs.build-macos.result != 'success' &&
+      needs.build-macos.result != 'skipped'
     timeout-minutes: 35
     runs-on: macos-15
     steps:
@@ -278,15 +389,16 @@ jobs:
           name: marklite-packages-macos
           path: release/*
 
-  publish-release:
-    needs: [prepare, build-windows, build-macos, build-macos-fallback]
+  # Serialized after publish-windows to guarantee zero race conditions when merging assets & manifests
+  publish-macos:
+    needs: [prepare, publish-windows, build-macos, build-macos-fallback]
     if: >-
       always() &&
+      !cancelled() &&
       needs.prepare.result == 'success' &&
-      (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped') &&
       (needs.build-macos.result == 'success' ||
-       needs.build-macos-fallback.result == 'success' ||
-       (needs.build-macos.result == 'skipped' && needs.build-macos-fallback.result == 'skipped'))
+       needs.build-macos-fallback.result == 'success')
+    timeout-minutes: 35
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository with full history
@@ -299,25 +411,30 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Download all platform artifacts
+      - name: Download macOS artifacts
         uses: actions/download-artifact@v4
         with:
+          name: marklite-packages-macos
           path: collected-releases
-          merge-multiple: true
 
-      - name: Generate unified SHA256SUMS.txt
+      - name: Generate / merge unified SHA256SUMS.txt
         id: check_files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ needs.prepare.outputs.tag }}
+          REPO: ${{ github.repository }}
         run: |
           mkdir -p collected-releases
-          cd collected-releases
-          rm -f MarkLite_*_portable.html
-          COUNT=$(find . -maxdepth 1 -type f | wc -l | tr -d ' ')
+          rm -f collected-releases/MarkLite_*_portable.html
+          COUNT=$(find collected-releases -maxdepth 1 -type f | wc -l | tr -d ' ')
           echo "count=$COUNT" >> "$GITHUB_OUTPUT"
           if [ "$COUNT" -gt 0 ]; then
-            for f in *; do
-              [ -f "$f" ] && sha256sum "$f"
-            done > SHA256SUMS.txt
-            ls -lh
+            gh release download "${TAG_NAME}" --repo "${REPO}" -p SHA256SUMS.txt -O prev-SHA256SUMS.txt 2>/dev/null || true
+            node scripts/publish-selfhost-release.mjs \
+              --merge-sha256sums \
+              --dir="collected-releases" \
+              --existing="prev-SHA256SUMS.txt"
+            ls -lh collected-releases
           fi
 
       - name: Compose release notes body from version doc
@@ -327,54 +444,14 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
         run: |
-          node scripts/bump-version.mjs --finalize-doc="${TAG_NAME}" --prev-tag="${PREV_TAG}" --output-body="release-body.md"
+          node scripts/compose-release-body.mjs \
+            --tag="${TAG_NAME}" \
+            --prev-tag="${PREV_TAG}" \
+            --repo="${REPO}" \
+            --run-id="${RUN_ID}" \
+            --output="release-body.md"
 
-          cat << EOF >> release-body.md
-
-          ---
-
-          ### macOS 极简安装方式（免费开源版免弹窗指南）
-          因开源项目未付费购买 Apple 公证（\$99/年），从浏览器直接下载 \`.dmg\` 可能会被 macOS 安全机制拦截。推荐两种最简单的打开方式：
-          - **方式一（推荐 · 终端一行全自动安装，免拖拽免弹窗、自动清理临时 DMG）**：打开 Mac「终端（Terminal）」，复制粘贴运行：
-            \`\`\`bash
-            curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install-mac.sh | bash
-            \`\`\`
-          - **方式二（手动拖入安装后放行）**：双击 \`MarkLite_*_aarch64_lite.dmg\` 后，**务必先拖入 \`Applications\` 文件夹**，再打开；如遇“已损坏 / 无法验证”，可去「系统设置 → 隐私与安全性」底部点 **“仍要打开”**，或在终端执行一次 \`xattr -cr /Applications/MarkLite.app\`。
-
-          ### 产物说明（Windows & macOS < 2MB Lite 原生引擎）
-          - \`MarkLite_*_x64-setup.exe\`：Windows 轻量安装向导（约 1.3 MB，支持直接无损覆盖安装）
-          - \`MarkLite_*_x64_zh-CN.msi\`：Windows MSI 安装包（约 1.7 MB）
-          - \`MarkLite_*_x64_portable.exe\`：Windows 免安装绿色单文件版（下载即用）
-          - \`MarkLite_*_aarch64_lite.dmg\`：macOS Apple Silicon 安装镜像（内附图形引导与安装说明）
-          - \`MarkLite_pdf_runtime.zip\`：PDF 阅读按需扩展包（普通用户无需手动下载，首次打开 \`.pdf\` 时自动获取并缓存本地）
-          - \`SHA256SUMS.txt\`：所有构建产物 SHA-256 完整性校验清单
-
-          ### 开源透明构建与安全提示说明
-          本项目采用 **MIT 开源协议**，所有二进制产物均由本仓库 [GitHub Actions 工作流](https://github.com/${REPO}/actions/runs/${RUN_ID}) 从公开源码直接编译生成。首次下载运行如遇系统安全提示，可核对 \`SHA256SUMS.txt\` 后放行（Windows 点击 **“更多信息” → “仍要运行”**）。
-
-          ---
-
-          ### macOS Quick Installation (Gatekeeper-Friendly Guide)
-          Because this free open-source project does not carry a paid Apple Developer notarization certificate (\$99/yr), downloading \`.dmg\` directly via a browser may trigger macOS Gatekeeper. Choose either method below:
-          - **Option 1 (Recommended · One-line Terminal installer, auto-cleans temporary DMG)**:
-            \`\`\`bash
-            curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install-mac.sh | bash
-            \`\`\`
-          - **Option 2 (Manual drag-and-drop)**: Double-click \`MarkLite_*_aarch64_lite.dmg\`, drag **MarkLite** into \`Applications\` first, and if Gatekeeper prompts "damaged / cannot be verified", click **"Open Anyway"** under *System Settings → Privacy & Security* or run \`xattr -cr /Applications/MarkLite.app\` once.
-
-          ### Build Artifacts (Windows & macOS < 2MB Lite Native Engine)
-          - \`MarkLite_*_x64-setup.exe\`: Windows NSIS lightweight installer (~1.3 MB, supports seamless in-place upgrade)
-          - \`MarkLite_*_x64_zh-CN.msi\`: Windows MSI installer (~1.7 MB)
-          - \`MarkLite_*_x64_portable.exe\`: Windows standalone single-file portable executable
-          - \`MarkLite_*_aarch64_lite.dmg\`: macOS Apple Silicon disk image installer
-          - \`MarkLite_pdf_runtime.zip\`: On-demand PDF runtime bundle (automatically fetched and cached locally on first \`.pdf\` open)
-          - \`SHA256SUMS.txt\`: SHA-256 checksums for all release artifacts
-
-          ### Open-Source Reproducible Build & Verification
-          Licensed under **MIT**. Every binary artifact is compiled directly from public source code via [GitHub Actions Run #${RUN_ID}](https://github.com/${REPO}/actions/runs/${RUN_ID}). Verify checksums against \`SHA256SUMS.txt\` (on Windows SmartScreen, click **"More info" → "Run anyway"**).
-          EOF
-
-      - name: Publish to GitHub Releases
+      - name: Publish / append macOS assets to GitHub Releases
         if: steps.check_files.outputs.count != '0'
         uses: softprops/action-gh-release@v2
         with:
@@ -384,7 +461,7 @@ jobs:
           body_path: release-body.md
           files: collected-releases/*
 
-      - name: Sync installers & latest.json to self-hosted mirror (keep 5 versions)
+      - name: Sync macOS installers & merged manifests to self-hosted mirror
         if: steps.check_files.outputs.count != '0'
         env:
           ASSETS_SSH_HOST: ${{ secrets.ASSETS_SSH_HOST }}
@@ -417,3 +494,10 @@ jobs:
             git commit -m "chore(release): 归档 ${RELEASED_TAG} 中英文更新记录并开启下一版本 ${NEXT_TAG} [skip ci]"
             git push origin HEAD:main || true
           fi
+
+      - name: Write macOS publish summary
+        if: steps.check_files.outputs.count != '0'
+        run: |
+          echo "### ✅ macOS 发布/合并完成 (${{ needs.prepare.outputs.tag }})" >> "$GITHUB_STEP_SUMMARY"
+          echo "- GitHub Release: https://github.com/${{ github.repository }}/releases/tag/${{ needs.prepare.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 自建高速镜像: https://releases.kkjss.top/marklite/latest.json" >> "$GITHUB_STEP_SUMMARY"

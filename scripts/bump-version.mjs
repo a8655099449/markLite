@@ -535,8 +535,23 @@ export function advanceWorkspaceAfterRelease(
 
   const nextVersion = bumpVersionBase10(normalizedReleased);
   const nextTag = `v${nextVersion}`;
-  const updatedVersionFiles = syncVersionToFiles(rootDir, nextVersion);
-  const nextDoc = ensureReleaseDoc(rootDir, nextTag);
+  const currentWorkspaceVersion = readPackageVersion(rootDir);
+  const parsedCurrent = parseSemverTriplet(currentWorkspaceVersion);
+  const parsedNext = parseSemverTriplet(nextVersion);
+  const shouldAdvanceVersion =
+    !parsedCurrent || !parsedNext || compareTriplet(parsedNext, parsedCurrent) > 0;
+
+  const updatedVersionFiles = shouldAdvanceVersion
+    ? syncVersionToFiles(rootDir, nextVersion)
+    : [];
+  const nextDoc = shouldAdvanceVersion
+    ? ensureReleaseDoc(rootDir, nextTag)
+    : {
+        path: path.join('docs', 'releases', `${nextTag}.md`),
+        created: false,
+        enPath: path.join('docs', 'releases', `${nextTag}.en.md`),
+        enCreated: false,
+      };
 
   return {
     releasedTag: normalizedReleased,
@@ -546,8 +561,9 @@ export function advanceWorkspaceAfterRelease(
     archivedEnSource: archived.enSource,
     changelogUpdated: changelog.updated,
     enChangelogUpdated: enChangelog.updated,
-    nextVersion,
-    nextTag,
+    versionAdvanced: shouldAdvanceVersion,
+    nextVersion: shouldAdvanceVersion ? nextVersion : currentWorkspaceVersion,
+    nextTag: shouldAdvanceVersion ? nextTag : `v${currentWorkspaceVersion.replace(/^[vV]/, '')}`,
     updatedVersionFiles,
     nextDoc: nextDoc.path,
     nextEnDoc: nextDoc.enPath,

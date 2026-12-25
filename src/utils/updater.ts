@@ -240,6 +240,13 @@ export function selectMatchingReleaseAsset(
   );
   if (installers.length === 0) return null;
 
+  // Never recommend another OS's installer when the client OS is known
+  const osFiltered =
+    os === 'unknown'
+      ? installers
+      : installers.filter((a) => matchesOsAsset(a.name.toLowerCase(), os));
+  if (osFiltered.length === 0) return null;
+
   const isLiteTagged = (name: string) =>
     /lite|tauri|\.msi$/i.test(name) &&
     !/compat|electron/i.test(name) &&
@@ -249,7 +256,7 @@ export function selectMatchingReleaseAsset(
   const engineMatchFn =
     preferredEngine === 'lite' ? isLiteTagged : isCompatTagged;
 
-  const sorted = [...installers].sort((a, b) => {
+  const sorted = [...osFiltered].sort((a, b) => {
     const score = (name: string) => {
       const lower = name.toLowerCase();
       if (os === 'windows') {
@@ -271,7 +278,7 @@ export function selectMatchingReleaseAsset(
   );
   if (exact) return exact;
 
-  // 2. Engine match on any OS
+  // 2. Engine match within the OS-filtered candidates
   const engineOnly = sorted.find((a) => engineMatchFn(a.name));
   if (engineOnly) return engineOnly;
 
@@ -300,19 +307,80 @@ export interface CheckReleaseOptions {
   selfHostedUrl?: string;
 }
 
-interface SelfHostedManifest {
+interface SelfHostedAssetEntry {
+  name?: unknown;
+  download_url?: unknown;
+  size?: unknown;
+  sha256?: unknown;
+}
+
+interface SelfHostedPlatformEntry {
   tag_name?: unknown;
   version?: unknown;
   name?: unknown;
   published_at?: unknown;
   release_url?: unknown;
   notes?: unknown;
+  assets?: SelfHostedAssetEntry[];
+}
+
+interface SelfHostedManifest extends SelfHostedPlatformEntry {
+  platforms?: Partial<Record<Exclude<OsPlatform, 'unknown'>, SelfHostedPlatformEntry>>;
+}
+
+interface GitHubReleaseApiItem {
+  tag_name?: unknown;
+  name?: unknown;
+  body?: unknown;
+  draft?: unknown;
+  prerelease?: unknown;
+  published_at?: unknown;
+  html_url?: unknown;
   assets?: Array<{
     name?: unknown;
-    download_url?: unknown;
     size?: unknown;
-    sha256?: unknown;
+    state?: unknown;
+    digest?: unknown;
+    browser_download_url?: unknown;
   }>;
+}
+
+function parseSelfHostedAssets(rawAssets: unknown): GitHubReleaseAsset[] {
+  const safeAssets: GitHubReleaseAsset[] = [];
+  for (const item of Array.isArray(rawAssets) ? (rawAssets as SelfHostedAssetEntry[]) : []) {
+    const name = typeof item?.name === 'string' ? item.name : '';
+    const safeUrl = sanitizeGitHubHttpsUrl(item?.download_url);
+    const size = typeof item?.size === 'number' && item.size >= 0 ? item.size : 0;
+    const sha256 =
+      typeof item?.sha256 === 'string' && SHA256_HEX_RE.test(item.sha256.trim())
+        ? item.sha256.trim().toLowerCase()
+        : undefined;
+    if (name && safeUrl) {
+      safeAssets.push({ name, size, browserDownloadUrl: safeUrl, sha256, state: 'uploaded' });
+    }
+  }
+  return safeAssets;
+}
+
+function parseGitHubReleaseApiAssets(rawAssets: unknown): GitHubReleaseAsset[] {
+  const safeAssets: GitHubReleaseAsset[] = [];
+  for (const item of Array.isArray(rawAssets) ? rawAssets : []) {
+    const name = typeof item?.name === 'string' ? item.name : '';
+    const safeUrl = sanitizeGitHubHttpsUrl(item?.browser_download_url);
+    const size = typeof item?.size === 'number' && item.size >= 0 ? item.size : 0;
+    const state = typeof item?.state === 'string' ? item.state : undefined;
+    const sha256 = extractSha256Digest(item?.digest);
+    if (name && safeUrl) {
+      safeAssets.push({
+        name,
+        size,
+        browserDownloadUrl: safeUrl,
+        sha256,
+        state,
+      });
+    }
+  }
+  return safeAssets;
 }
 
 /**
@@ -395,64 +463,77 @@ export async function checkGitHubLatestRelease(
 
         if (mRes.ok) {
           const m = (await mRes.json()) as SelfHostedManifest;
+          // Prefer per-platform manifest entry when available so a single-OS release never nags other OS users
+          const platformEntry =
+            os !== 'unknown' && m.platforms && typeof m.platforms === 'object'
+              ? m.platforms[os]
+              : undefined;
+          const activeSource: SelfHostedPlatformEntry =
+            platformEntry &&
+            (typeof platformEntry.tag_name === 'string' || typeof platformEntry.version === 'string') &&
+            Array.isArray(platformEntry.assets) &&
+            platformEntry.assets.length > 0
+              ? platformEntry
+              : m;
+
           const rawTag =
-            typeof m.tag_name === 'string' && m.tag_name.trim()
-              ? m.tag_name
-              : typeof m.version === 'string'
-                ? m.version
+            typeof activeSource.tag_name === 'string' && activeSource.tag_name.trim()
+              ? activeSource.tag_name
+              : typeof activeSource.version === 'string'
+                ? activeSource.version
                 : '';
           if (rawTag) {
-            const safeAssets: GitHubReleaseAsset[] = [];
-            for (const item of Array.isArray(m.assets) ? m.assets : []) {
-              const name = typeof item.name === 'string' ? item.name : '';
-              const safeUrl = sanitizeGitHubHttpsUrl(item.download_url);
-              const size = typeof item.size === 'number' && item.size >= 0 ? item.size : 0;
-              const sha256 =
-                typeof item.sha256 === 'string' && SHA256_HEX_RE.test(item.sha256.trim())
-                  ? item.sha256.trim().toLowerCase()
-                  : undefined;
-              if (name && safeUrl) {
-                safeAssets.push({ name, size, browserDownloadUrl: safeUrl, sha256, state: 'uploaded' });
-              }
-            }
+            const safeAssets = parseSelfHostedAssets(activeSource.assets);
             const latestClean = normalizeVersionDisplay(rawTag);
             const currentClean = normalizeVersionDisplay(currentVersion);
             const cmp = compareSemver(latestClean, currentClean);
             const htmlUrl =
+              sanitizeGitHubHttpsUrl(activeSource.release_url) ||
               sanitizeGitHubHttpsUrl(m.release_url) ||
               `https://github.com/${parsedRepo.slug}/releases/tag/${encodeURIComponent(rawTag)}`;
-            const notes = typeof m.notes === 'string' ? m.notes.slice(0, 8000) : '';
+            const notes =
+              typeof activeSource.notes === 'string' && activeSource.notes
+                ? activeSource.notes.slice(0, 8000)
+                : typeof m.notes === 'string'
+                  ? m.notes.slice(0, 8000)
+                  : '';
             const publishedAt =
-              typeof m.published_at === 'string' ? m.published_at : undefined;
+              typeof activeSource.published_at === 'string'
+                ? activeSource.published_at
+                : typeof m.published_at === 'string'
+                  ? m.published_at
+                  : undefined;
             const releaseName =
-              typeof m.name === 'string' && m.name.trim() ? m.name : `MarkLite ${rawTag}`;
+              typeof activeSource.name === 'string' && activeSource.name.trim()
+                ? activeSource.name
+                : `MarkLite ${rawTag}`;
             const matchedAsset = selectMatchingReleaseAsset(safeAssets, preferredEngine, os);
+            const hasInstallableUpdate = cmp > 0 && (os === 'unknown' || matchedAsset !== null);
 
-            const result: ReleaseUpdateResult =
-              cmp > 0
-                ? {
-                    status: 'update-available',
-                    currentVersion,
-                    latestVersion: latestClean,
-                    releaseName,
-                    publishedAt,
-                    notes,
-                    htmlUrl,
-                    matchedAsset,
-                    allAssets: safeAssets,
-                    message: `发现新版本 v${latestClean}`,
-                    checkedAt,
-                  }
-                : {
-                    status: 'up-to-date',
-                    currentVersion,
-                    latestVersion: latestClean,
-                    releaseName,
-                    publishedAt,
-                    htmlUrl,
-                    message: `当前已是最新版本（v${currentClean}）`,
-                    checkedAt,
-                  };
+            const result: ReleaseUpdateResult = hasInstallableUpdate
+              ? {
+                  status: 'update-available',
+                  currentVersion,
+                  latestVersion: latestClean,
+                  releaseName,
+                  publishedAt,
+                  notes,
+                  htmlUrl,
+                  matchedAsset,
+                  allAssets: safeAssets,
+                  message: `发现新版本 v${latestClean}`,
+                  checkedAt,
+                }
+              : {
+                  status: 'up-to-date',
+                  currentVersion,
+                  latestVersion: os !== 'unknown' && matchedAsset === null ? currentClean : latestClean,
+                  releaseName,
+                  publishedAt,
+                  htmlUrl,
+                  message: `当前已是最新版本（v${currentClean}）`,
+                  checkedAt,
+                };
             if (!useCustomFetch) {
               releaseCache = { key: cacheKey, checkedAt, result };
             }
@@ -515,22 +596,7 @@ export async function checkGitHubLatestRelease(
         };
       }
 
-      const data = (await res.json()) as {
-        tag_name?: unknown;
-        name?: unknown;
-        body?: unknown;
-        draft?: unknown;
-        prerelease?: unknown;
-        published_at?: unknown;
-        html_url?: unknown;
-        assets?: Array<{
-          name?: unknown;
-          size?: unknown;
-          state?: unknown;
-          digest?: unknown;
-          browser_download_url?: unknown;
-        }>;
-      };
+      const data = (await res.json()) as GitHubReleaseApiItem;
 
       if (data.draft === true || data.prerelease === true) {
         const result: ReleaseUpdateResult = {
@@ -546,7 +612,8 @@ export async function checkGitHubLatestRelease(
         return result;
       }
 
-      const tagName = typeof data.tag_name === 'string' ? data.tag_name : '';
+      let activeRelease: GitHubReleaseApiItem = data;
+      let tagName = typeof activeRelease.tag_name === 'string' ? activeRelease.tag_name : '';
       if (!tagName) {
         return {
           status: 'error',
@@ -556,23 +623,43 @@ export async function checkGitHubLatestRelease(
         };
       }
 
-      const rawAssets = Array.isArray(data.assets) ? data.assets : [];
-      const safeAssets: GitHubReleaseAsset[] = [];
+      let safeAssets = parseGitHubReleaseApiAssets(activeRelease.assets);
+      let matchedAsset = selectMatchingReleaseAsset(safeAssets, preferredEngine, os);
 
-      for (const item of rawAssets) {
-        const name = typeof item.name === 'string' ? item.name : '';
-        const safeUrl = sanitizeGitHubHttpsUrl(item.browser_download_url);
-        const size = typeof item.size === 'number' && item.size >= 0 ? item.size : 0;
-        const state = typeof item.state === 'string' ? item.state : undefined;
-        const sha256 = extractSha256Digest(item.digest);
-        if (name && safeUrl) {
-          safeAssets.push({
-            name,
-            size,
-            browserDownloadUrl: safeUrl,
-            sha256,
-            state,
-          });
+      // If the latest release does not contain an installer for this OS (e.g. single-platform release),
+      // scan recent published releases for the newest one that actually carries a matching OS binary.
+      if (os !== 'unknown' && matchedAsset === null) {
+        try {
+          const listRes = await fetchFn(
+            `https://api.github.com/repos/${parsedRepo.slug}/releases?per_page=8`,
+            {
+              method: 'GET',
+              headers: { Accept: 'application/vnd.github+json' },
+            }
+          );
+          if (listRes.ok) {
+            const listData = (await listRes.json()) as unknown;
+            if (Array.isArray(listData)) {
+              for (const candidate of listData as GitHubReleaseApiItem[]) {
+                if (!candidate || candidate.draft === true || candidate.prerelease === true) {
+                  continue;
+                }
+                const candTag = typeof candidate.tag_name === 'string' ? candidate.tag_name : '';
+                if (!candTag) continue;
+                const candAssets = parseGitHubReleaseApiAssets(candidate.assets);
+                const candMatch = selectMatchingReleaseAsset(candAssets, preferredEngine, os);
+                if (candMatch) {
+                  activeRelease = candidate;
+                  tagName = candTag;
+                  safeAssets = candAssets;
+                  matchedAsset = candMatch;
+                  break;
+                }
+              }
+            }
+          }
+        } catch {
+          // Best-effort scan; fall through cleanly
         }
       }
 
@@ -580,23 +667,21 @@ export async function checkGitHubLatestRelease(
       const currentClean = normalizeVersionDisplay(currentVersion);
       const cmp = compareSemver(latestClean, currentClean);
       const htmlUrl =
-        sanitizeGitHubHttpsUrl(data.html_url) ||
+        sanitizeGitHubHttpsUrl(activeRelease.html_url) ||
         `https://github.com/${parsedRepo.slug}/releases/tag/${encodeURIComponent(tagName)}`;
       const notes =
-        typeof data.body === 'string' ? data.body.slice(0, 8000) : '';
+        typeof activeRelease.body === 'string' ? activeRelease.body.slice(0, 8000) : '';
       const publishedAt =
-        typeof data.published_at === 'string' ? data.published_at : undefined;
+        typeof activeRelease.published_at === 'string' ? activeRelease.published_at : undefined;
       const releaseName =
-        typeof data.name === 'string' && data.name.trim() ? data.name : tagName;
+        typeof activeRelease.name === 'string' && activeRelease.name.trim()
+          ? activeRelease.name
+          : tagName;
 
-      const matchedAsset = selectMatchingReleaseAsset(
-        safeAssets,
-        preferredEngine,
-        os
-      );
+      const hasInstallableUpdate = cmp > 0 && (os === 'unknown' || matchedAsset !== null);
 
       // Fallback to SHA256SUMS.txt if GitHub asset.digest wasn't populated
-      if (cmp > 0 && matchedAsset && !matchedAsset.sha256) {
+      if (hasInstallableUpdate && matchedAsset && !matchedAsset.sha256) {
         const sumsAsset = safeAssets.find(
           (a) => /^SHA256SUMS\.txt$/i.test(a.name) && (!a.state || a.state === 'uploaded')
         );
@@ -617,31 +702,30 @@ export async function checkGitHubLatestRelease(
         }
       }
 
-      const result: ReleaseUpdateResult =
-        cmp > 0
-          ? {
-              status: 'update-available',
-              currentVersion,
-              latestVersion: latestClean,
-              releaseName,
-              publishedAt,
-              notes,
-              htmlUrl,
-              matchedAsset,
-              allAssets: safeAssets,
-              message: `发现新版本 v${latestClean}`,
-              checkedAt,
-            }
-          : {
-              status: 'up-to-date',
-              currentVersion,
-              latestVersion: latestClean,
-              releaseName,
-              publishedAt,
-              htmlUrl,
-              message: `当前已是最新版本（v${currentClean}）`,
-              checkedAt,
-            };
+      const result: ReleaseUpdateResult = hasInstallableUpdate
+        ? {
+            status: 'update-available',
+            currentVersion,
+            latestVersion: latestClean,
+            releaseName,
+            publishedAt,
+            notes,
+            htmlUrl,
+            matchedAsset,
+            allAssets: safeAssets,
+            message: `发现新版本 v${latestClean}`,
+            checkedAt,
+          }
+        : {
+            status: 'up-to-date',
+            currentVersion,
+            latestVersion: os !== 'unknown' && matchedAsset === null ? currentClean : latestClean,
+            releaseName,
+            publishedAt,
+            htmlUrl,
+            message: `当前已是最新版本（v${currentClean}）`,
+            checkedAt,
+          };
 
       if (!useCustomFetch) {
         releaseCache = { key: cacheKey, checkedAt, result };

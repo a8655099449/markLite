@@ -236,9 +236,22 @@ test('版本文档溯源闭环：预创建模板、保留 AI 实写记录、空�
       dateStr: '2026-12-22',
     });
     assert.equal(rolledBilingual.enChangelogUpdated, true);
+    assert.equal(rolledBilingual.versionAdvanced, true);
     const enChangelogText = fs.readFileSync(path.join(tmpDir, 'CHANGELOG.en.md'), 'utf8');
     assert.match(enChangelogText, /## v0\.5\.0 \(2026-12-22\)/);
     assert.match(enChangelogText, /Accurate Memory Telemetry/);
+
+    // 7. 补发旧版本（例如工作区已是 0.5.1 时回填 v0.4.9）绝不倒退工作区版本号
+    const backfillOld = advanceWorkspaceAfterRelease(tmpDir, 'v0.4.9', {
+      dateStr: '2026-12-25',
+    });
+    assert.equal(backfillOld.versionAdvanced, false);
+    assert.deepEqual(backfillOld.updatedVersionFiles, []);
+    assert.equal(backfillOld.nextVersion, '0.5.1');
+    assert.match(
+      fs.readFileSync(path.join(tmpDir, 'package.json'), 'utf8'),
+      /"version": "0\.5\.1"/
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

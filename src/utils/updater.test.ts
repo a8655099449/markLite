@@ -223,3 +223,155 @@ test('selectMatchingReleaseAsset prefers setup installer over portable exe and e
 test('DESKTOP_UPDATE_CHECK_COOLDOWN_MS enforces at least a 24-hour auto-check cooldown', () => {
   assert.equal(DESKTOP_UPDATE_CHECK_COOLDOWN_MS, 24 * 60 * 60_000);
 });
+
+test('selectMatchingReleaseAsset never cross-matches Windows binaries to macOS clients', () => {
+  const winOnlyAssets: GitHubReleaseAsset[] = [
+    {
+      name: 'MarkLite_0.7.1_x64-setup.exe',
+      size: 2040000,
+      browserDownloadUrl: 'https://releases.kkjss.top/marklite/MarkLite_0.7.1_x64-setup.exe',
+      state: 'uploaded',
+    },
+    {
+      name: 'MarkLite_0.7.1_x64_zh-CN.msi',
+      size: 2510000,
+      browserDownloadUrl: 'https://releases.kkjss.top/marklite/MarkLite_0.7.1_x64_zh-CN.msi',
+      state: 'uploaded',
+    },
+  ];
+  assert.equal(selectMatchingReleaseAsset(winOnlyAssets, 'lite', 'macos'), null);
+  assert.equal(
+    selectMatchingReleaseAsset(winOnlyAssets, 'lite', 'windows')?.name,
+    'MarkLite_0.7.1_x64-setup.exe'
+  );
+});
+
+test('checkGitHubLatestRelease respects per-platform self-hosted manifest and GitHub fallback scan', async () => {
+  const manifestFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        tag_name: 'v0.7.1',
+        version: '0.7.1',
+        assets: [
+          {
+            name: 'MarkLite_0.7.1_x64-setup.exe',
+            download_url: 'https://releases.kkjss.top/marklite/MarkLite_0.7.1_x64-setup.exe',
+            size: 2040000,
+          },
+        ],
+        platforms: {
+          windows: {
+            tag_name: 'v0.7.1',
+            version: '0.7.1',
+            assets: [
+              {
+                name: 'MarkLite_0.7.1_x64-setup.exe',
+                download_url: 'https://releases.kkjss.top/marklite/MarkLite_0.7.1_x64-setup.exe',
+                size: 2040000,
+              },
+            ],
+          },
+          macos: {
+            tag_name: 'v0.7.0',
+            version: '0.7.0',
+            assets: [
+              {
+                name: 'MarkLite_0.7.0_aarch64_lite.dmg',
+                download_url: 'https://releases.kkjss.top/marklite/MarkLite_0.7.0_aarch64_lite.dmg',
+                size: 3255000,
+              },
+            ],
+          },
+        },
+      }),
+      { status: 200 }
+    )) as unknown as typeof fetch;
+
+  const winRes = await checkGitHubLatestRelease('a8655099449/markLite', '0.7.0', 'lite', {
+    fetchImpl: manifestFetch,
+    selfHostedUrl: 'https://releases.kkjss.top/marklite/latest.json',
+    os: 'windows',
+  });
+  assert.equal(winRes.status, 'update-available');
+  assert.equal(winRes.latestVersion, '0.7.1');
+  assert.equal(winRes.matchedAsset?.name, 'MarkLite_0.7.1_x64-setup.exe');
+
+  const macUpToDate = await checkGitHubLatestRelease('a8655099449/markLite', '0.7.0', 'lite', {
+    fetchImpl: manifestFetch,
+    selfHostedUrl: 'https://releases.kkjss.top/marklite/latest.json',
+    os: 'macos',
+  });
+  assert.equal(macUpToDate.status, 'up-to-date');
+  assert.equal(macUpToDate.latestVersion, '0.7.0');
+
+  const macUpgrade = await checkGitHubLatestRelease('a8655099449/markLite', '0.6.9', 'lite', {
+    fetchImpl: manifestFetch,
+    selfHostedUrl: 'https://releases.kkjss.top/marklite/latest.json',
+    os: 'macos',
+  });
+  assert.equal(macUpgrade.status, 'update-available');
+  assert.equal(macUpgrade.latestVersion, '0.7.0');
+  assert.equal(macUpgrade.matchedAsset?.name, 'MarkLite_0.7.0_aarch64_lite.dmg');
+
+  // GitHub API fallback: /releases/latest is Windows-only v0.7.1, scan /releases?per_page=8 for macOS v0.7.0
+  const ghFallbackFetch = (async (url: string | URL) => {
+    const u = String(url);
+    if (u.includes('/releases/latest')) {
+      return new Response(
+        JSON.stringify({
+          tag_name: 'v0.7.1',
+          assets: [
+            {
+              name: 'MarkLite_0.7.1_x64-setup.exe',
+              size: 2040000,
+              browser_download_url:
+                'https://github.com/demo/marklite/releases/download/v0.7.1/MarkLite_0.7.1_x64-setup.exe',
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response(
+      JSON.stringify([
+        {
+          tag_name: 'v0.7.1',
+          assets: [
+            {
+              name: 'MarkLite_0.7.1_x64-setup.exe',
+              size: 2040000,
+              browser_download_url:
+                'https://github.com/demo/marklite/releases/download/v0.7.1/MarkLite_0.7.1_x64-setup.exe',
+            },
+          ],
+        },
+        {
+          tag_name: 'v0.7.0',
+          assets: [
+            {
+              name: 'MarkLite_0.7.0_aarch64_lite.dmg',
+              size: 3255000,
+              browser_download_url:
+                'https://github.com/demo/marklite/releases/download/v0.7.0/MarkLite_0.7.0_aarch64_lite.dmg',
+            },
+          ],
+        },
+      ]),
+      { status: 200 }
+    );
+  }) as unknown as typeof fetch;
+
+  const ghMacUpToDate = await checkGitHubLatestRelease('demo/marklite', '0.7.0', 'lite', {
+    fetchImpl: ghFallbackFetch,
+    os: 'macos',
+  });
+  assert.equal(ghMacUpToDate.status, 'up-to-date');
+
+  const ghMacUpgrade = await checkGitHubLatestRelease('demo/marklite', '0.6.9', 'lite', {
+    fetchImpl: ghFallbackFetch,
+    os: 'macos',
+  });
+  assert.equal(ghMacUpgrade.status, 'update-available');
+  assert.equal(ghMacUpgrade.latestVersion, '0.7.0');
+  assert.equal(ghMacUpgrade.matchedAsset?.name, 'MarkLite_0.7.0_aarch64_lite.dmg');
+});

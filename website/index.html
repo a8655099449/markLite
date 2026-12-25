@@ -1270,6 +1270,8 @@
           lang: (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en',
           tab: 'md',
           version: '0.7.0',
+          winVersion: '0.7.0',
+          macVersion: '0.7.0',
           assets: {
             winSetup: { url: 'https://releases.kkjss.top/marklite/MarkLite_0.7.0_x64-setup.exe', size: 2041665 },
             winPortable: { url: 'https://releases.kkjss.top/marklite/MarkLite_0.7.0_x64_portable.exe', size: 4612096 },
@@ -1530,26 +1532,32 @@
             winPortableLink.textContent = state.lang === 'zh' ? '绿色便携版' : 'Portable .exe';
           }
           if (macDmgLink) {
+            const macSuffix =
+              state.macVersion && state.macVersion !== v ? ` · v${state.macVersion}` : '';
             macDmgLink.href = state.assets.macDmg.url;
             macDmgLink.textContent =
-              state.lang === 'zh' ? `⬇ 下载 DMG (${macMB})` : `⬇ Download DMG (${macMB})`;
+              state.lang === 'zh'
+                ? `⬇ 下载 DMG (${macMB}${macSuffix})`
+                : `⬇ Download DMG (${macMB}${macSuffix})`;
           }
 
           if (primaryBtn) {
             if (isMac) {
+              const mv = state.macVersion || v;
               primaryBtn.href = state.assets.macDmg.url;
               primaryBtn.textContent =
                 state.lang === 'zh'
-                  ? `⬇ 下载 macOS 版 (v${v} · ${macMB})`
-                  : `⬇ Download for macOS (v${v} · ${macMB})`;
+                  ? `⬇ 下载 macOS 版 (v${mv} · ${macMB})`
+                  : `⬇ Download for macOS (v${mv} · ${macMB})`;
               if (macCard) macCard.classList.add('recommended');
               if (winCard) winCard.classList.remove('recommended');
             } else {
+              const wv = state.winVersion || v;
               primaryBtn.href = state.assets.winSetup.url;
               primaryBtn.textContent =
                 state.lang === 'zh'
-                  ? `⬇ 下载 Windows 版 (v${v} · ${winMB})`
-                  : `⬇ Download for Windows (v${v} · ${winMB})`;
+                  ? `⬇ 下载 Windows 版 (v${wv} · ${winMB})`
+                  : `⬇ Download for Windows (v${wv} · ${winMB})`;
               if (winCard) winCard.classList.add('recommended');
               if (macCard) macCard.classList.remove('recommended');
             }
@@ -1651,18 +1659,54 @@
         });
 
         // Hydrate live release manifest (self-hosted fast mirror -> GitHub API fallback)
-        function applyManifest(version, assets, isMirror) {
-          if (version) state.version = version.replace(/^v/i, '');
-          state.isMirror = isMirror;
+        function applyAssetsList(assets, versionClean, opts) {
+          let foundWin = false;
+          let foundMac = false;
           for (const item of assets || []) {
             const name = (item.name || '').toLowerCase();
             const url = item.download_url || item.browser_download_url;
             if (!url) continue;
-            if (name.endsWith('-setup.exe')) state.assets.winSetup = { url, size: item.size };
-            else if (name.endsWith('_portable.exe')) state.assets.winPortable = { url, size: item.size };
-            else if (name.endsWith('.dmg')) state.assets.macDmg = { url, size: item.size };
+            if (name.endsWith('-setup.exe') && (!opts || opts.win !== false)) {
+              state.assets.winSetup = { url, size: item.size };
+              foundWin = true;
+            } else if (name.endsWith('_portable.exe') && (!opts || opts.win !== false)) {
+              state.assets.winPortable = { url, size: item.size };
+              foundWin = true;
+            } else if (name.endsWith('.dmg') && (!opts || opts.mac !== false)) {
+              state.assets.macDmg = { url, size: item.size };
+              foundMac = true;
+            }
           }
+          if (foundWin && versionClean) state.winVersion = versionClean;
+          if (foundMac && versionClean) state.macVersion = versionClean;
+          return { foundWin, foundMac };
+        }
+
+        function applyManifest(data, isMirror) {
+          const topVer = (data.version || data.tag_name || '').replace(/^v/i, '');
+          if (topVer) state.version = topVer;
+          state.isMirror = isMirror;
+
+          const platforms = data && typeof data.platforms === 'object' ? data.platforms : null;
+          let foundWin = false;
+          let foundMac = false;
+          if (platforms && platforms.windows && Array.isArray(platforms.windows.assets)) {
+            const wv = (platforms.windows.version || platforms.windows.tag_name || topVer).replace(/^v/i, '');
+            foundWin = applyAssetsList(platforms.windows.assets, wv, { win: true, mac: false }).foundWin;
+          }
+          if (platforms && platforms.macos && Array.isArray(platforms.macos.assets)) {
+            const mv = (platforms.macos.version || platforms.macos.tag_name || topVer).replace(/^v/i, '');
+            foundMac = applyAssetsList(platforms.macos.assets, mv, { win: false, mac: true }).foundMac;
+          }
+          const topApplied = applyAssetsList(data.assets, topVer, {
+            win: !foundWin,
+            mac: !foundMac
+          });
           updateDownloadUI();
+          return {
+            foundWin: foundWin || topApplied.foundWin,
+            foundMac: foundMac || topApplied.foundMac
+          };
         }
 
         async function loadLatestRelease() {
@@ -1670,8 +1714,8 @@
             const res = await fetch(SELF_HOST_MANIFEST, { cache: 'no-store' });
             if (res.ok) {
               const data = await res.json();
-              if (data && Array.isArray(data.assets) && data.assets.length > 0) {
-                applyManifest(data.version || data.tag_name, data.assets, true);
+              if (data && ((Array.isArray(data.assets) && data.assets.length > 0) || data.platforms)) {
+                applyManifest(data, true);
                 return;
               }
             }
@@ -1683,7 +1727,28 @@
             if (res.ok) {
               const data = await res.json();
               if (data && Array.isArray(data.assets)) {
-                applyManifest(data.tag_name, data.assets, false);
+                const status = applyManifest(data, false);
+                // If latest release is single-platform, backfill the other platform from recent releases
+                if (!status.foundWin || !status.foundMac) {
+                  const listRes = await fetch(
+                    'https://api.github.com/repos/a8655099449/markLite/releases?per_page=5',
+                    { cache: 'no-store' }
+                  );
+                  if (listRes.ok) {
+                    const list = await listRes.json();
+                    let needWin = !status.foundWin;
+                    let needMac = !status.foundMac;
+                    for (const rel of Array.isArray(list) ? list : []) {
+                      if (!rel || rel.draft || rel.prerelease) continue;
+                      const rv = (rel.tag_name || '').replace(/^v/i, '');
+                      const r = applyAssetsList(rel.assets, rv, { win: needWin, mac: needMac });
+                      if (r.foundWin) needWin = false;
+                      if (r.foundMac) needMac = false;
+                      if (!needWin && !needMac) break;
+                    }
+                    updateDownloadUI();
+                  }
+                }
               }
             }
           } catch {
