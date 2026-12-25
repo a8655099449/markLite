@@ -2,6 +2,12 @@
 
 Key feature iterations, performance optimizations, and bug fixes across MarkLite Desktop and Web releases.
 
+## v0.7.2 (2026-12-25)
+
+### Added & Improved
+- **Expanded Zero-Dependency Mermaid Diagram Engine**: Added native offline SVG rendering for **Class Diagrams (`classDiagram`)**, **Pie Charts (`pie`)**, **Gantt Charts (`gantt`)**, **User Journey Diagrams (`journey`)**, **Entity Relationship Diagrams (`erDiagram`)**, **Mindmaps (`mindmap`)**, **Timelines (`timeline`)**, and **Git Graphs (`gitGraph`)** alongside flowcharts, sequence diagrams, and state diagrams—complete with zoom, drag-to-pan, and fullscreen preview while keeping the ultra-light footprint.
+- **Fixed Nested Blockquotes Rendering & WYSIWYG Round-Trip Editing**: Enabled recursive parsing of two-level and multi-level nested blockquotes (`> >`, `>>`) as well as nested headings, lists, code blocks, and callouts inside quotes; updated the WYSIWYG codec, Direct Preview, HTML/WeChat exports, and nested blockquote visual hierarchy for lossless inline editing.
+
 ## v0.7.1 (2026-12-25)
 
 ### Added & Improved
