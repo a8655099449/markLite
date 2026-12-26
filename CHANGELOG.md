@@ -2,6 +2,16 @@
 
 记录 MarkLite 桌面端与网页版各版本的重点功能迭代与问题修复。
 
+## v0.7.5 (2026-12-26)
+
+### 新增与优化
+- **本地图片保存目录支持 Typora 风格路径模板**：
+  - 在「设置 → 本地图片保存目录」新增可编辑路径模板输入框与一键快捷预设（`同级 /images`、`同名目录 ./${filename}`、`Typora 资产 ./${filename}.assets`），并实时展示路径落盘示例（如 `aaa.md → ./aaa/image.png`）。
+  - 支持 `${filename}`（当前文档去扩展名文件名）与 `${dirname}`（所在目录名）变量以及任意相对路径模板（如 `./assets/${filename}`、`../images/${filename}`），同步覆盖粘贴存图、草稿首次保存落盘及跨级相对路径计算，同时保持固定绝对目录与未保存草稿完全兼容。
+- **自研 Mermaid 引擎补齐官方全系 23 类图表支持**：
+  - 在原有 11 类核心图表基础上，一次性新增补齐剩余 12 类 Mermaid 官方图表：`quadrantChart`（四象限图）、`xychart-beta`（折线/柱状图）、`sankey-beta`（桑基图）、`requirementDiagram`（需求图）、`C4Context` / `C4Container` / `C4Component` / `C4Dynamic` / `C4Deployment`（C4 架构图全家族）、`block-beta`（块图）、`kanban`（看板图）、`architecture-beta`（云/系统架构图）、`packet-beta`（网络报文位图）、`radar-beta`（雷达图）、`treemap-beta`（矩形树图）与 `zenuml`（ZenUML 时序图）。
+  - 全程 100% 纯 TypeScript 自研零外部依赖 SVG 渲染，适配全部浅色/暗色主题，所有新增能力仅增加约 **+11.6 KB** 桌面包体。
+
 ## v0.7.4 (2026-12-25)
 
 ### 新增与优化

@@ -2,6 +2,16 @@
 
 Key feature iterations, performance optimizations, and bug fixes across MarkLite Desktop and Web releases.
 
+## v0.7.5 (2026-12-26)
+
+### Added & Improved
+- **Typora-Style Image Directory Templates**:
+  - Upgraded **Settings → Local Image Save Directory** with an editable template input, one-click presets (`Sibling /images`, `Same-name ./${filename}`, `Typora ./${filename}.assets`), and a live path preview (`aaa.md → ./aaa/image.png`).
+  - Supports `${filename}` and `${dirname}` variables plus custom relative paths (e.g. `./assets/${filename}`, `../images/${filename}`) across image paste, first-time draft materialization, and cross-directory relative Markdown links, while keeping fixed absolute paths and unsaved drafts fully compatible.
+- **Full Official Mermaid Diagram Coverage (23 Diagram Types, Zero External Dependencies)**:
+  - Added native SVG parsers and renderers for all 12 remaining official Mermaid diagram families: `quadrantChart`, `xychart-beta`, `sankey-beta`, `requirementDiagram`, `C4Context` / `C4Container` / `C4Component` / `C4Dynamic` / `C4Deployment`, `block-beta`, `kanban`, `architecture-beta`, `packet-beta`, `radar-beta`, `treemap-beta`, and `zenuml`.
+  - Automatically adapts to all light/dark themes while adding only **+11.6 KB** to the desktop bundle.
+
 ## v0.7.4 (2026-12-25)
 
 ### Added & Improved
