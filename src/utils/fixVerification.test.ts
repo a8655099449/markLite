@@ -22,6 +22,9 @@ import {
   resolveEditorContextMenuStates,
 } from './editorContextMenuHelpers';
 import {
+  computeRelativeImagePathFromDoc,
+  isRelativeOrTemplateImageDir,
+  previewImageDirExample,
   resolveDesktopImageSaveTarget,
   resolveDesktopMarkdownImageSrc,
 } from './localFileBridge';
@@ -346,6 +349,102 @@ test('resolveDesktopMarkdownImageSrc always resolves full local disk path in abs
       true
     ),
     './images/img-abc.webp'
+  );
+
+  // Relative path computation across sibling/parent directories when Rust returns absolute fallback
+  assert.equal(
+    resolveDesktopMarkdownImageSrc(
+      {
+        filePath: 'D:\\Notes\\assets\\aaa\\img-abc.webp',
+        markdownSrc: 'D:/Notes/assets/aaa/img-abc.webp',
+      },
+      true,
+      'D:\\Notes\\sub\\aaa.md'
+    ),
+    '../assets/aaa/img-abc.webp'
+  );
+});
+
+test('Typora-style image directory templates (${filename}, ${filename}.assets, relative paths) resolve accurately on Windows and macOS', () => {
+  assert.equal(isRelativeOrTemplateImageDir('./${filename}'), true);
+  assert.equal(isRelativeOrTemplateImageDir('./${filename}.assets'), true);
+  assert.equal(isRelativeOrTemplateImageDir('D:\\ImgStore'), false);
+  assert.equal(isRelativeOrTemplateImageDir('D:\\ImgStore\\${filename}'), true);
+  assert.equal(previewImageDirExample('./${filename}'), 'aaa.md → ./aaa/image.png');
+  assert.equal(
+    previewImageDirExample('./${filename}.assets'),
+    'aaa.md → ./aaa.assets/image.png'
+  );
+
+  // Windows Typora same-name folder: aaa.md -> D:\Notes\aaa
+  assert.deepEqual(
+    resolveDesktopImageSaveTarget({
+      docFilePath: 'D:\\Notes\\aaa.md',
+      customImageDir: './${filename}',
+      imagePathStyle: 'relative',
+    }),
+    {
+      docFilePath: 'D:\\Notes\\aaa.md',
+      customImageDir: 'D:\\Notes\\aaa',
+      storageKind: 'doc-template',
+      preferRelativePath: true,
+    }
+  );
+
+  // macOS Typora .assets folder: /Users/alice/notes/架构设计.md -> /Users/alice/notes/架构设计.assets
+  assert.deepEqual(
+    resolveDesktopImageSaveTarget({
+      docFilePath: '/Users/alice/notes/架构设计.md',
+      customImageDir: './${filename}.assets',
+      imagePathStyle: 'relative',
+    }),
+    {
+      docFilePath: '/Users/alice/notes/架构设计.md',
+      customImageDir: '/Users/alice/notes/架构设计.assets',
+      storageKind: 'doc-template',
+      preferRelativePath: true,
+    }
+  );
+
+  // Parent-level relative template with ${dirname} and ${filename}
+  assert.deepEqual(
+    resolveDesktopImageSaveTarget({
+      docFilePath: 'D:\\Vault\\Blog\\post-1.md',
+      customImageDir: '../assets/${dirname}/${filename}',
+      imagePathStyle: 'relative',
+    }),
+    {
+      docFilePath: 'D:\\Vault\\Blog\\post-1.md',
+      customImageDir: 'D:\\Vault\\assets\\Blog\\post-1',
+      storageKind: 'doc-template',
+      preferRelativePath: true,
+    }
+  );
+
+  // Unsaved draft with template falls back safely to defaultDocDir without relative link
+  assert.deepEqual(
+    resolveDesktopImageSaveTarget({
+      docFilePath: undefined,
+      docTitle: '未命名文稿',
+      customImageDir: './${filename}',
+      defaultDocDir: 'D:\\DefaultDocs',
+      imagePathStyle: 'relative',
+    }),
+    {
+      docFilePath: 'D:\\DefaultDocs\\_draft.md',
+      customImageDir: 'D:\\DefaultDocs\\images',
+      storageKind: 'default-doc-sibling',
+      preferRelativePath: false,
+    }
+  );
+
+  assert.equal(
+    computeRelativeImagePathFromDoc('D:\\Notes\\aaa.md', 'D:\\Notes\\aaa\\pic.png'),
+    './aaa/pic.png'
+  );
+  assert.equal(
+    computeRelativeImagePathFromDoc('C:\\Notes\\aaa.md', 'D:\\Other\\pic.png'),
+    null
   );
 });
 

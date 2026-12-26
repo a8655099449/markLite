@@ -515,8 +515,10 @@ export async function pickCustomImageDirectory(
 ): Promise<string | null> {
   const invoke = getTauriInvoke();
   if (invoke) {
+    const safeDefaultDir =
+      currentDir && !isRelativeOrTemplateImageDir(currentDir) ? currentDir.trim() : null;
     const selected = await invoke<string | null>('pick_image_directory', {
-      defaultDir: currentDir || null,
+      defaultDir: safeDefaultDir,
     });
     return selected || null;
   }
@@ -814,7 +816,11 @@ async function materializePendingAssetImagesForDesktop(
   let nextContent = content;
   const migratedPreviewMap: Record<string, string> = {};
   let dbFallbackMap: Record<string, string> | null = null;
-  const preferRelativePath = imagePathStyle === 'relative';
+  const target = resolveDesktopImageSaveTarget({
+    docFilePath,
+    customImageDir,
+    imagePathStyle,
+  });
 
   for (const assetId of assetIds) {
     let dataUrl = imageAssets[assetId];
@@ -828,13 +834,17 @@ async function materializePendingAssetImagesForDesktop(
 
     const ext = inferExtFromDataUrl(dataUrl);
     const saved = await invoke<TauriSavedImageResult>('save_local_image', {
-      docFilePath,
-      customImageDir: customImageDir.trim() || null,
+      docFilePath: target.docFilePath,
+      customImageDir: target.customImageDir,
       fileName: `${assetId}.${ext}`,
       base64Data: dataUrl,
-      preferRelativePath,
+      preferRelativePath: target.preferRelativePath,
     });
-    const finalSrc = resolveDesktopMarkdownImageSrc(saved, preferRelativePath);
+    const finalSrc = resolveDesktopMarkdownImageSrc(
+      saved,
+      target.preferRelativePath,
+      docFilePath
+    );
     const oldUri = `asset://${assetId}`;
     nextContent = nextContent.split(oldUri).join(finalSrc);
     migratedPreviewMap[`${docFilePath}::${finalSrc}`] = dataUrl;
@@ -1339,6 +1349,7 @@ async function ensureDirectoryWritePermission(
 
 export type DesktopImageStorageKind =
   | 'custom'
+  | 'doc-template'
   | 'doc-sibling'
   | 'default-doc-sibling'
   | 'app-default';
@@ -1350,8 +1361,199 @@ export interface DesktopImageSaveTarget {
   preferRelativePath: boolean;
 }
 
+const IMAGE_DIR_FILENAME_VAR_RE = /\$\{\s*(?:filename|fileName|notename|noteName)\s*\}/gi;
+const IMAGE_DIR_DIRNAME_VAR_RE = /\$\{\s*(?:dirname|dirName)\s*\}/gi;
+
+function isAbsoluteDiskPath(raw: string): boolean {
+  const trimmed = raw.trim();
+  return (
+    /^[a-zA-Z]:[\\/]/.test(trimmed) ||
+    trimmed.startsWith('\\\\') ||
+    trimmed.startsWith('/')
+  );
+}
+
+export function hasImageDirTemplateVar(raw: string): boolean {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return false;
+  return (
+    /\$\{\s*(?:filename|fileName|notename|noteName|dirname|dirName)\s*\}/i.test(
+      trimmed
+    )
+  );
+}
+
+export function isRelativeOrTemplateImageDir(raw: string): boolean {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return false;
+  return hasImageDirTemplateVar(trimmed) || !isAbsoluteDiskPath(trimmed);
+}
+
+function sanitizeImageDirSegment(raw: string, fallback = 'images'): string {
+  const cleaned = (raw || '')
+    .trim()
+    .replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '_')
+    .replace(/[. ]+$/g, '')
+    .trim();
+  if (!cleaned || cleaned === '.' || cleaned === '..') {
+    return fallback;
+  }
+  return cleaned;
+}
+
+function splitDiskPathInfo(filePath: string): {
+  dir: string;
+  dirName: string;
+  fileStem: string;
+  sep: '\\' | '/';
+} {
+  const trimmed = filePath.trim();
+  const sep: '\\' | '/' =
+    trimmed.includes('\\') || /^[a-zA-Z]:/.test(trimmed) ? '\\' : '/';
+  const normalized = trimmed.replace(/[\\/]+/g, '/');
+  const lastSlash = normalized.lastIndexOf('/');
+  const rawDir = lastSlash > 0 ? normalized.slice(0, lastSlash) : lastSlash === 0 ? '/' : '';
+  const baseName = lastSlash >= 0 ? normalized.slice(lastSlash + 1) : normalized;
+  const dotIdx = baseName.lastIndexOf('.');
+  const fileStem = dotIdx > 0 ? baseName.slice(0, dotIdx) : baseName;
+  const dirParts = rawDir.split('/').filter(Boolean);
+  const dirName = dirParts.length > 0 ? dirParts[dirParts.length - 1] : '';
+  const dir =
+    sep === '\\'
+      ? /^[a-zA-Z]:$/.test(rawDir)
+        ? `${rawDir}\\`
+        : rawDir.replace(/\//g, '\\')
+      : rawDir;
+  return { dir, dirName, fileStem, sep };
+}
+
+function resolveLexicalDiskPath(baseDir: string, relPath: string): string {
+  const sep: '\\' | '/' =
+    baseDir.includes('\\') || /^[a-zA-Z]:/.test(baseDir) ? '\\' : '/';
+  const normBase = baseDir.trim().replace(/[\\/]+/g, '/');
+  const driveMatch = normBase.match(/^([a-zA-Z]:)(?:\/(.*))?$/);
+  const uncMatch = normBase.match(/^\/\/([^/]+)\/([^/]+)(?:\/(.*))?$/);
+
+  let rootPrefix = '';
+  let stack: string[] = [];
+
+  if (driveMatch) {
+    rootPrefix = `${driveMatch[1]}/`;
+    stack = (driveMatch[2] || '').split('/').filter(Boolean);
+  } else if (uncMatch) {
+    rootPrefix = `//${uncMatch[1]}/${uncMatch[2]}/`;
+    stack = (uncMatch[3] || '').split('/').filter(Boolean);
+  } else if (normBase.startsWith('/')) {
+    rootPrefix = '/';
+    stack = normBase.slice(1).split('/').filter(Boolean);
+  } else {
+    stack = normBase.split('/').filter(Boolean);
+  }
+
+  for (const part of relPath.replace(/[\\/]+/g, '/').split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (stack.length > 0) stack.pop();
+    } else {
+      stack.push(part);
+    }
+  }
+
+  const joined = `${rootPrefix}${stack.join('/')}`.replace(/\/+$/, '') || rootPrefix;
+  return sep === '\\' ? joined.replace(/\//g, '\\') : joined;
+}
+
+export function resolveImageDirTemplatePath(
+  template: string,
+  baseDir: string,
+  docFileStem: string,
+  docDirName?: string
+): string {
+  const safeStem = sanitizeImageDirSegment(docFileStem, 'images');
+  const safeDirName = sanitizeImageDirSegment(docDirName || '', 'notes');
+  const expanded = template
+    .trim()
+    .replace(IMAGE_DIR_FILENAME_VAR_RE, safeStem)
+    .replace(IMAGE_DIR_DIRNAME_VAR_RE, safeDirName);
+
+  if (isAbsoluteDiskPath(expanded)) {
+    const sep: '\\' | '/' =
+      expanded.includes('\\') || /^[a-zA-Z]:/.test(expanded) ? '\\' : '/';
+    const cleaned = expanded.replace(/[\\/]+/g, sep).replace(/[\\/]+$/, '');
+    return /^[a-zA-Z]:$/.test(cleaned) ? `${cleaned}\\` : cleaned || expanded;
+  }
+
+  return resolveLexicalDiskPath(baseDir, expanded);
+}
+
+export function previewImageDirExample(
+  customImageDir: string,
+  sampleFileName = 'aaa.md'
+): string {
+  const stem = sampleFileName.replace(/\.[^.]+$/, '') || 'aaa';
+  const trimmed = (customImageDir || '').trim();
+  if (!trimmed) {
+    return `${sampleFileName} → ./images/image.png`;
+  }
+  const expanded = trimmed
+    .replace(IMAGE_DIR_FILENAME_VAR_RE, stem)
+    .replace(IMAGE_DIR_DIRNAME_VAR_RE, 'notes')
+    .replace(/\\/g, '/')
+    .replace(/\/+$/, '');
+  if (isAbsoluteDiskPath(trimmed)) {
+    return `${sampleFileName} → ${expanded}/image.png`;
+  }
+  const rel = expanded.startsWith('./') || expanded.startsWith('../')
+    ? expanded
+    : `./${expanded}`;
+  return `${sampleFileName} → ${rel}/image.png`;
+}
+
+export function computeRelativeImagePathFromDoc(
+  docFilePath: string,
+  savedImagePath: string
+): string | null {
+  const normDoc = docFilePath.trim().replace(/[\\/]+/g, '/');
+  const normImg = savedImagePath.trim().replace(/[\\/]+/g, '/');
+  const lastSlash = normDoc.lastIndexOf('/');
+  if (lastSlash < 0) return null;
+  const docDir = normDoc.slice(0, lastSlash);
+
+  const docDrive = docDir.match(/^([a-zA-Z]:)/)?.[1]?.toLowerCase() || '';
+  const imgDrive = normImg.match(/^([a-zA-Z]:)/)?.[1]?.toLowerCase() || '';
+  if (docDrive !== imgDrive) return null;
+
+  const docIsRooted = docDir.startsWith('/') || Boolean(docDrive);
+  const imgIsRooted = normImg.startsWith('/') || Boolean(imgDrive);
+  if (docIsRooted !== imgIsRooted) return null;
+
+  const docParts = docDir.slice(docDrive.length).split('/').filter(Boolean);
+  const imgParts = normImg.slice(imgDrive.length).split('/').filter(Boolean);
+  if (imgParts.length === 0) return null;
+
+  const isWin = Boolean(docDrive);
+  let common = 0;
+  while (
+    common < docParts.length &&
+    common < imgParts.length - 1 &&
+    (isWin
+      ? docParts[common].toLowerCase() === imgParts[common].toLowerCase()
+      : docParts[common] === imgParts[common])
+  ) {
+    common++;
+  }
+
+  const upCount = docParts.length - common;
+  const rest = imgParts.slice(common);
+  if (upCount === 0) {
+    return `./${rest.join('/')}`;
+  }
+  return `${'../'.repeat(upCount)}${rest.join('/')}`;
+}
+
 export function resolveDesktopImageSaveTarget(params: {
   docFilePath?: string;
+  docTitle?: string;
   customImageDir?: string;
   defaultDocDir?: string;
   imagePathStyle?: 'absolute' | 'relative';
@@ -1362,6 +1564,62 @@ export function resolveDesktopImageSaveTarget(params: {
   const preferRelativePath = Boolean(docPath) && params.imagePathStyle === 'relative';
 
   if (custom) {
+    if (isRelativeOrTemplateImageDir(custom)) {
+      if (docPath) {
+        const info = splitDiskPathInfo(docPath);
+        const resolved = resolveImageDirTemplatePath(
+          custom,
+          info.dir,
+          info.fileStem,
+          info.dirName
+        );
+        return {
+          docFilePath: docPath,
+          customImageDir: resolved,
+          storageKind: 'doc-template',
+          preferRelativePath,
+        };
+      }
+
+      const rawTitle = (params.docTitle || '').trim();
+      const isGenericDraft =
+        !rawTitle || /^(?:未命名文稿|新建文稿|untitled(?:\s+\d+)?)$/i.test(rawTitle);
+      const fallbackStem = isGenericDraft ? 'images' : rawTitle;
+
+      if (defaultDir) {
+        const defaultInfo = splitDiskPathInfo(joinDirPath(defaultDir, '_draft.md'));
+        const resolved = resolveImageDirTemplatePath(
+          custom,
+          defaultDir,
+          fallbackStem,
+          defaultInfo.dirName
+        );
+        return {
+          docFilePath: joinDirPath(defaultDir, '_draft.md'),
+          customImageDir: resolved,
+          storageKind: 'default-doc-sibling',
+          preferRelativePath: false,
+        };
+      }
+
+      if (isAbsoluteDiskPath(custom)) {
+        const resolved = resolveImageDirTemplatePath(custom, '', fallbackStem, '');
+        return {
+          docFilePath: null,
+          customImageDir: resolved,
+          storageKind: 'custom',
+          preferRelativePath: false,
+        };
+      }
+
+      return {
+        docFilePath: null,
+        customImageDir: null,
+        storageKind: 'app-default',
+        preferRelativePath: false,
+      };
+    }
+
     return {
       docFilePath: docPath || null,
       customImageDir: custom,
@@ -1395,12 +1653,20 @@ export function resolveDesktopImageSaveTarget(params: {
 
 export function resolveDesktopMarkdownImageSrc(
   saved: { filePath?: string; markdownSrc?: string },
-  preferRelativePath: boolean
+  preferRelativePath: boolean,
+  docFilePath?: string
 ): string {
   const normalizedDiskPath = (saved.filePath || '').trim().replace(/\\/g, '/');
   const rawMarkdownSrc = (saved.markdownSrc || '').trim().replace(/\\/g, '/');
   if (!preferRelativePath) {
     return normalizedDiskPath || rawMarkdownSrc;
+  }
+  if (rawMarkdownSrc && !isAbsoluteDiskPath(rawMarkdownSrc)) {
+    return rawMarkdownSrc;
+  }
+  if (docFilePath && normalizedDiskPath) {
+    const computed = computeRelativeImagePathFromDoc(docFilePath, normalizedDiskPath);
+    if (computed) return computed;
   }
   return rawMarkdownSrc || normalizedDiskPath;
 }
@@ -1419,6 +1685,7 @@ export async function persistImageForDocument(params: {
   if (invoke) {
     const target = resolveDesktopImageSaveTarget({
       docFilePath: doc.filePath,
+      docTitle: doc.title,
       customImageDir,
       defaultDocDir,
       imagePathStyle,
@@ -1432,7 +1699,8 @@ export async function persistImageForDocument(params: {
     });
     const finalMarkdownSrc = resolveDesktopMarkdownImageSrc(
       saved,
-      target.preferRelativePath
+      target.preferRelativePath,
+      doc.filePath
     );
 
     return {

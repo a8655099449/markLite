@@ -2,6 +2,10 @@ import {
   parseMermaidExtended,
   type MermaidExtendedModel,
 } from './mermaidExtended';
+import {
+  parseMermaidOfficialExtra,
+  type MermaidOfficialExtraModel,
+} from './mermaidOfficialExtra';
 
 export type {
   ClassDiagramEdge,
@@ -34,6 +38,41 @@ export type {
   TimelineColumn,
   TimelineSectionSpan,
 } from './mermaidExtended';
+export type {
+  ArchEdgeLayout,
+  ArchGroupLayout,
+  ArchNodeLayout,
+  BlockEdgeLayout,
+  BlockItemLayout,
+  C4BoundaryBox,
+  C4ElementKind,
+  C4NodeLayout,
+  C4RelationEdge,
+  KanbanCardLayout,
+  KanbanColumnLayout,
+  MermaidArchitectureModel,
+  MermaidBlockModel,
+  MermaidC4Model,
+  MermaidKanbanModel,
+  MermaidOfficialExtraModel,
+  MermaidPacketModel,
+  MermaidQuadrantModel,
+  MermaidRadarModel,
+  MermaidRequirementModel,
+  MermaidSankeyModel,
+  MermaidTreemapModel,
+  MermaidXYChartModel,
+  PacketCellLayout,
+  QuadrantPoint,
+  RadarAxisItem,
+  RadarCurveSeries,
+  RequirementCardNode,
+  RequirementRelationEdge,
+  SankeyLinkLayout,
+  SankeyNodeLayout,
+  TreemapRectItem,
+  XYChartSeries,
+} from './mermaidOfficialExtra';
 
 export type FlowchartNodeShape =
   | 'rect'
@@ -118,7 +157,8 @@ export type MermaidModel =
       actors: SequenceActor[];
       messages: SequenceMessage[];
     }
-  | MermaidExtendedModel;
+  | MermaidExtendedModel
+  | MermaidOfficialExtraModel;
 
 export function decodeMermaidLabelText(raw: string): string {
   let s = raw.trim();
@@ -1488,5 +1528,8 @@ export function parseMermaidLight(source: string): MermaidModel | null {
     };
   }
 
-  return parseMermaidExtended(source, lines, header, frontmatterTitle);
+  return (
+    parseMermaidExtended(source, lines, header, frontmatterTitle) ??
+    parseMermaidOfficialExtra(source, lines, header, frontmatterTitle)
+  );
 }

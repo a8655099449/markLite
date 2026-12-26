@@ -81,8 +81,10 @@ import {
   installPdfRuntime,
   isImageContextMenuRegistered,
   isMarkdownContextMenuRegistered,
+  isRelativeOrTemplateImageDir,
   isTauriNativeClient,
   openWindowsDefaultApps,
+  previewImageDirExample,
   refreshWindowsFileTypeIconsNative,
   removePdfRuntime,
   restoreWindowsDefaultPreviews,
@@ -1505,33 +1507,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
 
                   {/* Image Save Directory */}
-                  <div className="space-y-1.5">
+                  <div className="space-y-2">
                     <div className="flex items-baseline justify-between gap-2">
                       <span className="text-xs font-medium text-ink">
                         {tr('本地图片保存目录', 'Local Image Save Directory')}
                       </span>
                       <span className="text-[11px] text-ink-muted">
-                        {settings.customImageDir
-                          ? tr('自定义目录', 'Custom folder')
-                          : tr('默认同级 /images', 'Default sibling /images')}
+                        {!settings.customImageDir.trim()
+                          ? tr('默认同级 /images', 'Default sibling /images')
+                          : isRelativeOrTemplateImageDir(settings.customImageDir)
+                            ? tr('按文档路径模板解析', 'Per-document path template')
+                            : tr('固定自定义目录', 'Fixed custom folder')}
                       </span>
                     </div>
                     <div className="flex items-center gap-2">
-                      <div
-                        title={
-                          settings.customImageDir ||
-                          tr(
-                            '默认：保存在当前文档同级 /images 目录',
-                            'Default: saved in sibling /images folder next to the document'
-                          )
-                        }
-                        className="flex-1 min-w-0 px-3 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink-secondary truncate"
-                      >
-                        {settings.customImageDir ||
-                          (isNative
-                            ? tr('默认：文档同级 /images 目录', 'Default: sibling /images folder')
-                            : tr('默认：浏览器本地安全存储', 'Default: local browser storage'))}
-                      </div>
+                      {isNative ? (
+                        <input
+                          type="text"
+                          value={settings.customImageDir}
+                          onChange={(e) =>
+                            onUpdateSettings({ customImageDir: e.target.value })
+                          }
+                          placeholder={tr(
+                            '默认：文档同级 /images（支持 ./${filename} 等模板）',
+                            'Default: sibling /images (supports ./${filename} templates)'
+                          )}
+                          aria-label={tr('本地图片保存目录或路径模板', 'Local image directory or path template')}
+                          className="flex-1 min-w-0 px-3 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink placeholder:text-ink-muted focus:outline-none focus:border-accent"
+                        />
+                      ) : (
+                        <div
+                          title={
+                            settings.customImageDir ||
+                            tr(
+                              '默认：浏览器本地安全存储',
+                              'Default: local browser storage'
+                            )
+                          }
+                          className="flex-1 min-w-0 px-3 py-1.5 text-xs font-code rounded-lg bg-canvas border border-hairline text-ink-secondary truncate"
+                        >
+                          {settings.customImageDir ||
+                            tr('默认：浏览器本地安全存储', 'Default: local browser storage')}
+                        </div>
+                      )}
 
                       {(isNative || hasBrowserDirectoryPicker()) && (
                         <button
@@ -1560,6 +1578,59 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         </button>
                       )}
                     </div>
+
+                    {isNative && (
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {(
+                            [
+                              {
+                                value: '',
+                                label: tr('同级 /images', 'Sibling /images'),
+                              },
+                              {
+                                value: './${filename}',
+                                label: tr('同名目录 ./${filename}', 'Same-name ./${filename}'),
+                              },
+                              {
+                                value: './${filename}.assets',
+                                label: tr('Typora 资产 ./${filename}.assets', 'Typora ./${filename}.assets'),
+                              },
+                            ] as const
+                          ).map((preset) => {
+                            const normalizedCurrent = settings.customImageDir.trim();
+                            const isActive =
+                              preset.value === ''
+                                ? !normalizedCurrent
+                                : normalizedCurrent.toLowerCase() ===
+                                  preset.value.toLowerCase();
+                            return (
+                              <button
+                                key={preset.value || 'default-images'}
+                                type="button"
+                                aria-pressed={isActive}
+                                onClick={() =>
+                                  onUpdateSettings({ customImageDir: preset.value })
+                                }
+                                className={`px-2 py-0.5 rounded-md text-[11px] font-code border transition-colors cursor-pointer ${
+                                  isActive
+                                    ? 'bg-accent/10 border-accent/40 text-accent font-medium'
+                                    : 'bg-canvas border-hairline text-ink-secondary hover:text-ink hover:bg-subtle'
+                                }`}
+                              >
+                                {preset.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <p className="text-[11px] text-ink-muted font-code truncate">
+                          {tr('示例：', 'Example: ')}
+                          {previewImageDirExample(settings.customImageDir)}
+                          {' · '}
+                          {tr('支持变量 ${filename}、${dirname}', 'Vars: ${filename}, ${dirname}')}
+                        </p>
+                      </div>
+                    )}
                   </div>
 
                   {isNative && (
@@ -1570,7 +1641,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         </span>
                         <span className="text-[11px] text-ink-muted">
                           {(settings.imagePathStyle || 'absolute') === 'relative'
-                            ? tr('仅已保存文档生效（./images/...）', 'Applies to saved files (./images/...)')
+                            ? tr(
+                                `仅已保存文档生效（${previewImageDirExample(settings.customImageDir).split('→ ')[1] || './images/image.png'}）`,
+                                `Applies to saved files (${previewImageDirExample(settings.customImageDir).split('→ ')[1] || './images/image.png'})`
+                              )
                             : tr('默认写入完整本地路径，跨位置不丢图', 'Writes full local path so images never break')}
                         </span>
                       </div>
@@ -1582,7 +1656,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         {(
                           [
                             { id: 'absolute', label: tr('完整本地路径', 'Full Local Path') },
-                            { id: 'relative', label: tr('相对路径 (./images)', 'Relative (./images)') },
+                            {
+                              id: 'relative',
+                              label: tr('相对路径（推荐协作/迁移）', 'Relative Path'),
+                            },
                           ] as const
                         ).map((opt) => {
                           const active =

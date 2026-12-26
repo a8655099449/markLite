@@ -2306,9 +2306,12 @@ export default function App() {
       if (uploadedToHostCount > 0 && savedLocalCount === 0) {
         showToast(`已上传 ${uploadedToHostCount} 张图片至图床`);
       } else if (savedLocalCount > 0) {
+        const trimmedImageDir = settings.customImageDir?.trim() || '';
         showToast(
-          settings.customImageDir?.trim()
-            ? '图片已保存至指定本地目录'
+          trimmedImageDir
+            ? /\$\{\s*(?:filename|fileName|notename|noteName)\s*\}/i.test(trimmedImageDir)
+              ? '图片已保存至文档同名图片目录'
+              : '图片已保存至指定本地目录'
             : targetDoc.filePath
               ? '图片已保存至本地同级 /images 目录'
               : settings.defaultDocDir?.trim()

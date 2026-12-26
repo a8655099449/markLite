@@ -293,3 +293,155 @@ test('compound subgraphs with subgraph-targeted edges lay out in strict non-over
     }
   }
 });
+
+test('parseMermaidLight supports all remaining official Mermaid diagram types', () => {
+  // 1. Quadrant Chart
+  const quad = parseMermaidLight(`quadrantChart
+    title Reach and engagement of campaigns
+    x-axis Low Reach --> High Reach
+    y-axis Low Engagement --> High Engagement
+    quadrant-1 We should expand
+    quadrant-2 Need to promote
+    quadrant-3 Re-evaluate
+    quadrant-4 May be improved
+    Campaign A: [0.3, 0.6]
+    Campaign B: [0.45, 0.23] radius: 8, color: #ff3300`);
+  assert.ok(quad && quad.kind === 'quadrantChart');
+  assert.equal(quad.points.length, 2);
+  assert.equal(quad.quadrants[0], 'We should expand');
+
+  // 2. XY Chart
+  const xy = parseMermaidLight(`xychart-beta
+    title "Sales Revenue"
+    x-axis [jan, feb, mar, apr]
+    y-axis "Revenue (in $)" 4000 --> 11000
+    bar [5000, 6000, 7500, 8200]
+    line [5200, 6300, 7900, 9100]`);
+  assert.ok(xy && xy.kind === 'xychart');
+  assert.equal(xy.xLabels.length, 4);
+  assert.equal(xy.series.length, 2);
+
+  // 3. Sankey
+  const sankey = parseMermaidLight(`sankey-beta
+    Bio-conversion,Losses,26.862
+    Bio-conversion,Solid,280.322
+    "Agricultural 'waste'",Bio-conversion,124.729`);
+  assert.ok(sankey && sankey.kind === 'sankey');
+  assert.equal(sankey.nodes.length, 4);
+  assert.equal(sankey.links.length, 3);
+
+  // 4. Requirement Diagram
+  const req = parseMermaidLight(`requirementDiagram
+    requirement test_req {
+      id: 1
+      text: the test text.
+      risk: high
+      verifymethod: test
+    }
+    element test_entity {
+      type: simulation
+    }
+    test_entity - satisfies -> test_req`);
+  assert.ok(req && req.kind === 'requirement');
+  assert.equal(req.nodes.length, 2);
+  assert.equal(req.edges.length, 1);
+  assert.equal(req.edges[0].relation, 'satisfies');
+
+  // 5. C4 Architecture (Context / Container / Dynamic)
+  const c4 = parseMermaidLight(`C4Context
+    title System Context diagram for Internet Banking System
+    Person(customerA, "Banking Customer", "A customer of the bank.")
+    System_Boundary(b1, "Bank System") {
+      System(SystemAA, "Internet Banking", "Allows customers to view accounts.")
+      SystemDb(db, "Core DB", "Stores ledger")
+    }
+    Rel(customerA, SystemAA, "Uses", "HTTPS")
+    Rel(SystemAA, db, "Reads/Writes", "SQL")`);
+  assert.ok(c4 && c4.kind === 'c4');
+  assert.equal(c4.nodes.length, 3);
+  assert.equal(c4.boundaries.length, 1);
+  assert.equal(c4.edges.length, 2);
+
+  // 6. Block Diagram
+  const blk = parseMermaidLight(`block-beta
+    columns 3
+    a["Frontend"] space b["Gateway"]
+    block:backend:3
+      columns 2
+      s1["Auth"] s2[("MySQL")]
+    end
+    a --> b`);
+  assert.ok(blk && blk.kind === 'block');
+  assert.ok(blk.items.length >= 5);
+  assert.equal(blk.edges.length, 1);
+
+  // 7. Kanban Board
+  const kb = parseMermaidLight(`kanban
+    todo[待办]
+      t1[支持 Typora 同名图片目录]@{ assigned: 'Alice', ticket: 'ML-101', priority: 'High' }
+    done[已完成]
+      t2[安装包体积压至 1.86MB]@{ priority: 'Low' }`);
+  assert.ok(kb && kb.kind === 'kanban');
+  assert.equal(kb.columns.length, 2);
+  assert.equal(kb.columns[0].cards[0].assigned, 'Alice');
+  assert.equal(kb.columns[0].cards[0].ticket, 'ML-101');
+
+  // 8. Architecture Diagram
+  const arch = parseMermaidLight(`architecture-beta
+    group api(cloud)[API Layer]
+    service db(database)[Database] in api
+    service server(server)[App Server] in api
+    server:R --> L:db`);
+  assert.ok(arch && arch.kind === 'architecture');
+  assert.equal(arch.groups.length, 1);
+  assert.equal(arch.nodes.length, 2);
+  assert.equal(arch.edges.length, 1);
+
+  // 9. Packet Diagram (including 32-bit row boundary wrap & +span syntax)
+  const pkt = parseMermaidLight(`packet-beta
+    title TCP Header
+    0-15: "Source Port"
+    16-31: "Destination Port"
+    +32: "Sequence Number"
+    +8: "Flags"`);
+  assert.ok(pkt && pkt.kind === 'packet');
+  assert.equal(pkt.rowCount, 3);
+  assert.equal(pkt.cells.length, 4);
+
+  // 10. Radar Chart
+  const radar = parseMermaidLight(`radar-beta
+    title Skill Matrix
+    axis a["Speed"], b["Size"], c["UX"], d["Diagrams"]
+    curve m["MarkLite"]{95, 98, 92, 96}
+    curve o["Other"]{70, 45, 85, 90}
+    max 100
+    min 0`);
+  assert.ok(radar && radar.kind === 'radar');
+  assert.equal(radar.axes.length, 4);
+  assert.equal(radar.curves.length, 2);
+
+  // 11. Treemap
+  const tm = parseMermaidLight(`treemap-beta
+    "Desktop Bundle"
+      "Icons": 62
+      "Frontend": 418
+    "Runtime"
+      "Rust Core": 1150`);
+  assert.ok(tm && tm.kind === 'treemap');
+  assert.equal(tm.items.length, 5);
+
+  // 12. ZenUML -> native Sequence Diagram
+  const zen = parseMermaidLight(`zenuml
+    title Order Flow
+    @Actor User
+    @Control OrderService
+    @Database DB
+    User->OrderService.createOrder() {
+      DB.insert(order)
+      return ok
+    }`);
+  assert.ok(zen && zen.kind === 'sequence');
+  assert.equal(zen.actors.length, 3);
+  assert.equal(zen.messages.length, 3);
+  assert.equal(zen.messages[2].dashed, true);
+});

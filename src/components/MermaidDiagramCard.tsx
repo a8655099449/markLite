@@ -21,6 +21,7 @@ import {
   type MermaidModel,
 } from '../utils/mermaidLight';
 import { MermaidExtendedCanvas } from './MermaidExtendedCanvas';
+import { MermaidExtraCanvas } from './MermaidExtraCanvas';
 
 interface MermaidDiagramCardProps {
   block: Extract<ParsedBlock, { type: 'code' }>;
@@ -608,8 +609,29 @@ const MermaidSvgCanvas: React.FC<{
         </>
       )}
 
-      {model.kind !== 'flowchart' && model.kind !== 'sequence' && (
+      {(model.kind === 'pie' ||
+        model.kind === 'classDiagram' ||
+        model.kind === 'gantt' ||
+        model.kind === 'journey' ||
+        model.kind === 'erDiagram' ||
+        model.kind === 'mindmap' ||
+        model.kind === 'timeline' ||
+        model.kind === 'gitGraph') && (
         <MermaidExtendedCanvas model={model} markerPrefix={markerPrefix} />
+      )}
+
+      {(model.kind === 'quadrantChart' ||
+        model.kind === 'xychart' ||
+        model.kind === 'sankey' ||
+        model.kind === 'requirement' ||
+        model.kind === 'c4' ||
+        model.kind === 'block' ||
+        model.kind === 'kanban' ||
+        model.kind === 'architecture' ||
+        model.kind === 'packet' ||
+        model.kind === 'radar' ||
+        model.kind === 'treemap') && (
+        <MermaidExtraCanvas model={model} markerPrefix={markerPrefix} />
       )}
     </svg>
   );
@@ -665,7 +687,16 @@ export const MermaidDiagramCard: React.FC<MermaidDiagramCardProps> = ({
     if (!model) return 1;
     const rawFit = containerWidth / Math.max(1, model.width);
     const minFloor =
-      model.kind === 'flowchart' && model.subgraphs.length > 0 ? 0.36 : 0.72;
+      model.kind === 'flowchart' && model.subgraphs.length > 0
+        ? 0.36
+        : model.kind === 'c4' ||
+            model.kind === 'kanban' ||
+            model.kind === 'sankey' ||
+            model.kind === 'packet' ||
+            model.kind === 'architecture' ||
+            model.kind === 'block'
+          ? 0.5
+          : 0.72;
     return Math.max(minFloor, Math.min(1, Number(rawFit.toFixed(2))));
   }, [containerWidth, model]);
 
@@ -792,6 +823,28 @@ export const MermaidDiagramCard: React.FC<MermaidDiagramCardProps> = ({
         return tr('时间线', 'Timeline');
       case 'gitGraph':
         return tr('Git 分支图', 'Git Graph');
+      case 'quadrantChart':
+        return tr('象限图', 'Quadrant Chart');
+      case 'xychart':
+        return tr('XY 图表', 'XY Chart');
+      case 'sankey':
+        return tr('桑基图', 'Sankey Diagram');
+      case 'requirement':
+        return tr('需求图', 'Requirement Diagram');
+      case 'c4':
+        return tr('C4 架构图', model.c4Variant);
+      case 'block':
+        return tr('块图', 'Block Diagram');
+      case 'kanban':
+        return tr('看板图', 'Kanban Board');
+      case 'architecture':
+        return tr('系统架构图', 'Architecture');
+      case 'packet':
+        return tr('报文结构图', 'Packet Diagram');
+      case 'radar':
+        return tr('雷达图', 'Radar Chart');
+      case 'treemap':
+        return tr('矩形树图', 'Treemap');
     }
   })();
 
