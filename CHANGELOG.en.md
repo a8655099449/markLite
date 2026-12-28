@@ -2,6 +2,11 @@
 
 Key feature iterations, performance optimizations, and bug fixes across MarkLite Desktop and Web releases.
 
+## v0.8.2 (2026-12-28)
+
+### Added & Improved
+- feat(daily,launch): [L3] 新增 .daily 工作日报三视图总面板，并为 .launch 启动台新增 Git 分支展示与安全切换 (a624f99)
+
 ## v0.8.1 (2026-12-28)
 
 ### Added & Improved
