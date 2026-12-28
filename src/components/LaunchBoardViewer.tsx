@@ -15,11 +15,13 @@ import {
   Code2,
   Copy,
   ExternalLink,
+  FileCode,
   FolderOpen,
   Pencil,
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
   Square,
   Terminal,
   Trash2,
@@ -27,17 +29,24 @@ import {
 } from './ThemedIcons';
 import {
   buildServiceRuntimeKey,
+  buildWechatDevToolsActions,
   formatUptimeLabel,
   normalizeLaunchId,
   parseLaunchConfig,
+  resolveEffectiveServiceConfig,
   resolveEffectiveServiceUrl,
   resolveServiceCwd,
+  saveLaunchQuickIndex,
   serializeLaunchConfig,
+  sortServicesByDependencies,
   type LaunchConfig,
   type LaunchLogLine,
+  type LaunchPresetConfig,
   type LaunchProjectConfig,
   type LaunchRuntimeStatus,
+  type LaunchServiceAction,
   type LaunchServiceConfig,
+  type LaunchServiceProfile,
   type LaunchServiceRuntimeState,
 } from '../utils/launchCodec';
 import {
@@ -45,7 +54,11 @@ import {
   launchClearLogsNative,
   launchGetLogsNative,
   launchGetSnapshotNative,
+  launchOpenInEditorNative,
+  launchOpenInTerminalNative,
   launchRestartServiceNative,
+  launchRunActionNative,
+  launchScanProjectDirNative,
   launchStartServiceNative,
   launchStopServiceNative,
   openExternalUrlNative,
@@ -53,6 +66,7 @@ import {
   revealLocalFileInFolder,
   subscribeLaunchLogEvents,
   subscribeLaunchStateEvents,
+  type LaunchScannedProjectNative,
 } from '../utils/localFileBridge';
 
 export interface LaunchBoardViewerProps {
@@ -69,8 +83,14 @@ export interface LaunchBoardViewerProps {
 type StatusFilter = 'all' | 'running' | 'stopped';
 
 interface FlattenedService {
+  refKey: string; // `${project.id}/${service.id}`
   project: LaunchProjectConfig;
   service: LaunchServiceConfig;
+  effectiveCommand: string;
+  effectivePort?: number;
+  effectiveUrl?: string;
+  effectiveEnv?: Record<string, string>;
+  activeProfile: LaunchServiceProfile | null;
   serviceKey: string;
   cwd: string;
 }
@@ -108,7 +128,7 @@ function saveTrustedDoc(docKey: string): void {
     set.add(docKey);
     localStorage.setItem(TRUST_STORAGE_KEY, JSON.stringify(Array.from(set)));
   } catch {
-    // ignore storage quota errors
+    // ignore
   }
 }
 
@@ -124,6 +144,10 @@ function isServiceActiveStatus(status: LaunchRuntimeStatus | undefined): boolean
     status === 'external-running' ||
     status === 'stopping'
   );
+}
+
+function isServiceReadyStatus(status: LaunchRuntimeStatus | undefined): boolean {
+  return status === 'running' || status === 'external-running';
 }
 
 function getStatusMeta(status: LaunchRuntimeStatus | undefined): {
@@ -240,8 +264,10 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [runtimeMap, setRuntimeMap] = useState<Record<string, LaunchServiceRuntimeState>>({});
   const [refreshing, setRefreshing] = useState(false);
+  const [scanning, setScanning] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [collapsedProjectIds, setCollapsedProjectIds] = useState<Record<string, boolean>>({});
+  const [runningActionKeys, setRunningActionKeys] = useState<Record<string, boolean>>({});
 
   // Live logs drawer state
   const [logDrawerOpen, setLogDrawerOpen] = useState(false);
@@ -259,6 +285,7 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
   );
   const [pendingTrustAction, setPendingTrustAction] = useState<{
     items: FlattenedService[];
+    actionItem?: { item: FlattenedService; action: LaunchServiceAction };
     reason?: string;
   } | null>(null);
   const [pendingExternalStop, setPendingExternalStop] = useState<FlattenedService | null>(null);
@@ -270,7 +297,14 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
     setTitleDraft(config.title);
   }, [config.title]);
 
-  // Project / Service modal editing
+  // Sync quick index to localStorage so Global Super Panel can start/stop services anywhere
+  useEffect(() => {
+    if (!parseError && trustKey) {
+      saveLaunchQuickIndex(trustKey, docFilePath, config);
+    }
+  }, [config, docFilePath, parseError, trustKey]);
+
+  // Modals: Project / Service / Scan Preview / Preset
   const [projectModal, setProjectModal] = useState<{
     mode: 'create' | 'edit';
     projectId?: string;
@@ -289,16 +323,43 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
     url: string;
     autoOpen: boolean;
     envText: string;
+    dependsOn: string[];
+    profiles: LaunchServiceProfile[];
+    actions: LaunchServiceAction[];
+  } | null>(null);
+
+  const [scanModal, setScanModal] = useState<{
+    project: LaunchScannedProjectNative;
+    selectedIndices: Record<number, boolean>;
+    linkFrontendToBackend: boolean;
+  } | null>(null);
+
+  const [presetModal, setPresetModal] = useState<{
+    mode: 'create' | 'edit';
+    presetId?: string;
+    name: string;
+    serviceRefs: string[];
   } | null>(null);
 
   const allServices = useMemo<FlattenedService[]>(() => {
     const out: FlattenedService[] = [];
     for (const project of config.projects) {
       for (const service of project.services) {
+        const eff = resolveEffectiveServiceConfig(service);
         out.push({
+          refKey: `${project.id}/${service.id}`,
           project,
           service,
-          serviceKey: buildServiceRuntimeKey(project, service, docFilePath),
+          effectiveCommand: eff.command,
+          effectivePort: eff.port,
+          effectiveUrl: eff.url,
+          effectiveEnv: eff.env,
+          activeProfile: eff.activeProfile,
+          serviceKey: buildServiceRuntimeKey(
+            project,
+            { cwd: service.cwd, command: eff.command },
+            docFilePath
+          ),
           cwd: resolveServiceCwd(project, service, docFilePath),
         });
       }
@@ -314,8 +375,19 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
     return map;
   }, [allServices]);
 
+  const serviceByRef = useMemo(() => {
+    const map = new Map<string, FlattenedService>();
+    for (const item of allServices) {
+      map.set(item.refKey, item);
+    }
+    return map;
+  }, [allServices]);
+
   const queriesRef = useRef(allServices);
   queriesRef.current = allServices;
+
+  const runtimeMapRef = useRef(runtimeMap);
+  runtimeMapRef.current = runtimeMap;
 
   const autoOpenedKeysRef = useRef<Set<string>>(new Set());
 
@@ -337,7 +409,7 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
         const list = await launchGetSnapshotNative(
           items.map((item) => ({
             serviceKey: item.serviceKey,
-            port: item.service.port ?? null,
+            port: item.effectivePort ?? null,
           }))
         );
         if (list.length > 0) {
@@ -356,7 +428,6 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
     [isNative]
   );
 
-  // Subscribe to Tauri runtime state & log events
   useEffect(() => {
     if (!isNative) return;
     void refreshSnapshots(true);
@@ -372,7 +443,10 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
           item?.service.autoOpen &&
           !autoOpenedKeysRef.current.has(st.serviceKey)
         ) {
-          const url = resolveEffectiveServiceUrl(item.service, st);
+          const url = resolveEffectiveServiceUrl(
+            { url: item.effectiveUrl, port: item.effectivePort },
+            st
+          );
           if (url) {
             autoOpenedKeysRef.current.add(st.serviceKey);
             void openExternalUrlNative(url);
@@ -412,7 +486,7 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
   const queryFingerprint = useMemo(
     () =>
       allServices
-        .map((s) => `${s.serviceKey}@${s.service.port ?? ''}`)
+        .map((s) => `${s.serviceKey}@${s.effectivePort ?? ''}`)
         .join('|'),
     [allServices]
   );
@@ -460,14 +534,136 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
     [isNative]
   );
 
+  const executeServiceAction = useCallback(
+    async (item: FlattenedService, action: LaunchServiceAction, silentToast = false) => {
+      if (!isNative) {
+        onNotify?.('当前处于网页预览模式，执行快捷动作需在桌面客户端运行');
+        return;
+      }
+      const actionRunKey = `${item.serviceKey}::${action.id}`;
+      setRunningActionKeys((prev) => ({ ...prev, [actionRunKey]: true }));
+      const actionCwd = action.cwd?.trim()
+        ? resolveServiceCwd(item.project, { cwd: action.cwd }, docFilePath)
+        : item.cwd;
+      try {
+        const res = await launchRunActionNative({
+          serviceKey: item.serviceKey,
+          actionLabel: action.label,
+          cwd: actionCwd,
+          command: action.command,
+          env: item.effectiveEnv,
+        });
+        if (!res.ok) {
+          onNotify?.(`「${action.label}」执行失败：${res.error || '请查看日志'}`);
+          setActiveLogKey(item.serviceKey);
+          setLogDrawerOpen(true);
+        } else if (!silentToast) {
+          onNotify?.(
+            res.result?.timedOut
+              ? `已触发「${action.label}」（后台继续执行中）`
+              : `已执行「${action.label}」`
+          );
+        }
+      } finally {
+        setRunningActionKeys((prev) => {
+          const next = { ...prev };
+          delete next[actionRunKey];
+          return next;
+        });
+      }
+    },
+    [docFilePath, isNative, onNotify]
+  );
+
+  const requestActionWithTrust = useCallback(
+    (item: FlattenedService, action: LaunchServiceAction) => {
+      if (!isNative) {
+        onNotify?.('当前处于网页预览模式，执行快捷动作需在桌面客户端运行');
+        return;
+      }
+      const trusted = loadTrustedDocs();
+      if (trustKey && trusted.has(trustKey)) {
+        void executeServiceAction(item, action);
+        return;
+      }
+      setPendingTrustAction({
+        items: [
+          {
+            ...item,
+            service: {
+              ...item.service,
+              name: `${item.service.name} · ${action.label}`,
+              command: action.command,
+            },
+            effectiveCommand: action.command,
+            cwd: action.cwd?.trim()
+              ? resolveServiceCwd(item.project, { cwd: action.cwd }, docFilePath)
+              : item.cwd,
+          },
+        ],
+        actionItem: { item, action },
+        reason: `快捷动作「${action.label}」`,
+      });
+    },
+    [docFilePath, executeServiceAction, isNative, onNotify, trustKey]
+  );
+
+  const waitForDependenciesReady = useCallback(
+    async (deps: FlattenedService[], dependentName: string) => {
+      if (deps.length === 0) return;
+      const pending = deps.filter(
+        (d) => !isServiceReadyStatus(runtimeMapRef.current[d.serviceKey]?.status)
+      );
+      if (pending.length === 0) return;
+
+      onNotify?.(
+        `等待「${pending.map((p) => p.service.name).join('、')}」就绪后再启动「${dependentName}」…`
+      );
+      const deadline = Date.now() + 25000;
+      while (Date.now() < deadline) {
+        const list = await launchGetSnapshotNative(
+          pending.map((d) => ({
+            serviceKey: d.serviceKey,
+            port: d.effectivePort ?? null,
+          }))
+        );
+        const byKey = new Map(list.map((s) => [s.serviceKey, s]));
+        if (list.length > 0) {
+          setRuntimeMap((prev) => {
+            const next = { ...prev };
+            for (const st of list) next[st.serviceKey] = st;
+            return next;
+          });
+        }
+        const allReady = pending.every((d) => {
+          const st = byKey.get(d.serviceKey)?.status ?? runtimeMapRef.current[d.serviceKey]?.status;
+          return isServiceReadyStatus(st) || st === 'failed';
+        });
+        if (allReady) break;
+        await new Promise((r) => window.setTimeout(r, 450));
+      }
+    },
+    [onNotify]
+  );
+
   const runStartBatch = useCallback(
-    async (items: FlattenedService[]) => {
+    async (rawItems: FlattenedService[]) => {
       if (!isNative) {
         onNotify?.('当前处于网页预览模式，请在桌面客户端中启动服务');
         return;
       }
-      const toLaunch = items.filter((item) => {
-        const st = runtimeMap[item.serviceKey]?.status;
+      // Order by dependsOn within each project (preserving cross-project order)
+      const wrapped = rawItems.map((item) => ({
+        id: item.refKey,
+        dependsOn: (item.service.dependsOn || []).map((depId) =>
+          depId.includes('/') ? depId : `${item.project.id}/${depId}`
+        ),
+        item,
+      }));
+      const ordered = sortServicesByDependencies(wrapped).map((w) => w.item);
+
+      const toLaunch = ordered.filter((item) => {
+        const st = runtimeMapRef.current[item.serviceKey]?.status;
         return !isServiceActiveStatus(st);
       });
       if (toLaunch.length === 0) {
@@ -478,13 +674,26 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
         setActiveLogKey(toLaunch[0].serviceKey);
         setLogDrawerOpen(true);
       }
+
+      const batchByRef = new Map(ordered.map((x) => [x.refKey, x]));
+
       for (const item of toLaunch) {
+        const depRefs = (item.service.dependsOn || []).map((depId) =>
+          depId.includes('/') ? depId : `${item.project.id}/${depId}`
+        );
+        const depItems = depRefs
+          .map((ref) => batchByRef.get(ref) || serviceByRef.get(ref))
+          .filter((x): x is FlattenedService => Boolean(x));
+        if (depItems.length > 0) {
+          await waitForDependenciesReady(depItems, item.service.name);
+        }
+
         const res = await launchStartServiceNative({
           serviceKey: item.serviceKey,
           cwd: item.cwd,
-          command: item.service.command,
-          port: item.service.port ?? null,
-          env: item.service.env,
+          command: item.effectiveCommand,
+          port: item.effectivePort ?? null,
+          env: item.effectiveEnv,
         });
         if (!res.ok) {
           onNotify?.(`启动「${item.service.name}」失败：${res.error || '未知错误'}`);
@@ -494,7 +703,7 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
               serviceKey: item.serviceKey,
               status: 'failed',
               pid: null,
-              port: item.service.port ?? null,
+              port: item.effectivePort ?? null,
               detectedUrl: null,
               startedAt: null,
               exitCode: null,
@@ -509,12 +718,21 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
             [res.state!.serviceKey]: res.state!,
           }));
           if (res.state.status === 'external-running') {
-            onNotify?.(`「${item.service.name}」端口 ${res.state.port} 已在外部运行，已跳过重复启动`);
+            onNotify?.(
+              `「${item.service.name}」端口 ${res.state.port} 已在外部运行，已跳过重复启动`
+            );
+          } else {
+            const autoActions = (item.service.actions || []).filter((a) => a.runOnStart);
+            for (const act of autoActions) {
+              window.setTimeout(() => {
+                void executeServiceAction(item, act, true);
+              }, 800);
+            }
           }
         }
       }
     },
-    [isNative, onNotify, runtimeMap]
+    [executeServiceAction, isNative, onNotify, serviceByRef, waitForDependenciesReady]
   );
 
   const requestStartWithTrust = useCallback(
@@ -543,17 +761,22 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
   const confirmTrustAndStart = useCallback(() => {
     if (!pendingTrustAction) return;
     if (trustKey) saveTrustedDoc(trustKey);
+    const actionItem = pendingTrustAction.actionItem;
     const items = pendingTrustAction.items;
     setPendingTrustAction(null);
+    if (actionItem) {
+      void executeServiceAction(actionItem.item, actionItem.action);
+      return;
+    }
     void runStartBatch(items);
-  }, [pendingTrustAction, runStartBatch, trustKey]);
+  }, [executeServiceAction, pendingTrustAction, runStartBatch, trustKey]);
 
   const performStop = useCallback(
     async (item: FlattenedService) => {
       if (!isNative) return;
       const res = await launchStopServiceNative(
         item.serviceKey,
-        item.service.port ?? null
+        item.effectivePort ?? null
       );
       if (!res.ok) {
         onNotify?.(`停止「${item.service.name}」失败：${res.error || '未知错误'}`);
@@ -613,9 +836,9 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
       const res = await launchRestartServiceNative({
         serviceKey: item.serviceKey,
         cwd: item.cwd,
-        command: item.service.command,
-        port: item.service.port ?? null,
-        env: item.service.env,
+        command: item.effectiveCommand,
+        port: item.effectivePort ?? null,
+        env: item.effectiveEnv,
       });
       if (!res.ok) {
         onNotify?.(`重启「${item.service.name}」失败：${res.error || '未知错误'}`);
@@ -632,6 +855,174 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
       onNotify?.(`已重启「${item.service.name}」`);
     },
     [isNative, onNotify]
+  );
+
+  const handleSwitchServiceProfile = useCallback(
+    (projectId: string, serviceId: string, profileId: string) => {
+      if (readOnly) return;
+      commitConfig({
+        ...config,
+        projects: config.projects.map((p) =>
+          p.id !== projectId
+            ? p
+            : {
+                ...p,
+                services: p.services.map((s) =>
+                  s.id === serviceId ? { ...s, activeProfileId: profileId } : s
+                ),
+              }
+        ),
+      });
+    },
+    [commitConfig, config, readOnly]
+  );
+
+  const handleScanDirectory = useCallback(async () => {
+    if (!isNative) {
+      onNotify?.('目录自动扫描需在 MarkLite 桌面客户端中使用');
+      return;
+    }
+    const dir = await pickLaunchDirectoryNative('选择要自动扫描的项目目录');
+    if (!dir) return;
+    setScanning(true);
+    try {
+      const res = await launchScanProjectDirNative(dir);
+      if (!res.ok || !res.project) {
+        onNotify?.(`扫描失败：${res.error || '未知错误'}`);
+        return;
+      }
+      if (res.project.services.length === 0) {
+        onNotify?.(`在「${res.project.name}」中未识别到常见前后端或小程序配置`);
+        return;
+      }
+      const selected: Record<number, boolean> = {};
+      res.project.services.forEach((_, idx) => {
+        selected[idx] = true;
+      });
+      setScanModal({
+        project: res.project,
+        selectedIndices: selected,
+        linkFrontendToBackend: true,
+      });
+    } finally {
+      setScanning(false);
+    }
+  }, [isNative, onNotify]);
+
+  const handleConfirmImportScanned = useCallback(() => {
+    if (!scanModal) return;
+    const { project: scanned, selectedIndices, linkFrontendToBackend } = scanModal;
+    const picked = scanned.services.filter((_, idx) => selectedIndices[idx]);
+    if (picked.length === 0) {
+      setScanModal(null);
+      return;
+    }
+
+    const existingProjIds = new Set(config.projects.map((p) => p.id));
+    const projIdBase = normalizeLaunchId(scanned.name, 'proj');
+    let projId = projIdBase;
+    let pIdx = 2;
+    while (existingProjIds.has(projId)) projId = `${projIdBase}-${pIdx++}`;
+
+    const usedSvcIds = new Set<string>();
+    const builtServices: LaunchServiceConfig[] = picked.map((s, idx) => {
+      const sBase = normalizeLaunchId(s.name, `svc-${idx + 1}`);
+      let sId = sBase;
+      let n = 2;
+      while (usedSvcIds.has(sId)) sId = `${sBase}-${n++}`;
+      usedSvcIds.add(sId);
+
+      const profiles: LaunchServiceProfile[] = (s.profiles || []).map((pf) => ({
+        id: pf.id,
+        label: pf.label,
+        command: pf.command,
+        ...(pf.port ? { port: pf.port } : {}),
+      }));
+      const actions =
+        s.kind === 'miniapp' ? buildWechatDevToolsActions(s.absCwd) : undefined;
+
+      return {
+        id: sId,
+        name: s.name,
+        ...(s.cwd ? { cwd: s.cwd } : {}),
+        command: s.command,
+        ...(s.port ? { port: s.port } : {}),
+        ...(s.url ? { url: s.url } : {}),
+        ...(s.autoOpen ? { autoOpen: true } : {}),
+        ...(profiles.length > 0
+          ? { profiles, activeProfileId: profiles[0].id }
+          : {}),
+        ...(actions ? { actions } : {}),
+      };
+    });
+
+    if (linkFrontendToBackend) {
+      const backendIdx = picked.findIndex((s) => s.kind === 'backend');
+      if (backendIdx >= 0) {
+        const backendId = builtServices[backendIdx].id;
+        picked.forEach((s, idx) => {
+          if (idx !== backendIdx && (s.kind === 'frontend' || s.kind === 'miniapp')) {
+            builtServices[idx].dependsOn = [backendId];
+          }
+        });
+      }
+    }
+
+    commitConfig({
+      ...config,
+      projects: [
+        ...config.projects,
+        {
+          id: projId,
+          name: scanned.name,
+          rootDir: scanned.rootDir,
+          services: builtServices,
+        },
+      ],
+    });
+    setScanModal(null);
+    onNotify?.(`已导入项目「${scanned.name}」（共 ${builtServices.length} 个服务）`);
+  }, [commitConfig, config, onNotify, scanModal]);
+
+  const handleSavePresetModal = useCallback(() => {
+    if (!presetModal) return;
+    const name = presetModal.name.trim();
+    if (!name || presetModal.serviceRefs.length === 0) return;
+    const existing = config.presets || [];
+    if (presetModal.mode === 'create') {
+      const base = normalizeLaunchId(name, 'preset');
+      const used = new Set(existing.map((p) => p.id));
+      let id = base;
+      let idx = 2;
+      while (used.has(id)) id = `${base}-${idx++}`;
+      commitConfig({
+        ...config,
+        presets: [...existing, { id, name, serviceRefs: presetModal.serviceRefs }],
+      });
+    } else {
+      commitConfig({
+        ...config,
+        presets: existing.map((p) =>
+          p.id === presetModal.presetId
+            ? { ...p, name, serviceRefs: presetModal.serviceRefs }
+            : p
+        ),
+      });
+    }
+    setPresetModal(null);
+  }, [commitConfig, config, presetModal]);
+
+  const handleDeletePreset = useCallback(
+    (preset: LaunchPresetConfig) => {
+      if (readOnly) return;
+      commitConfig({
+        ...config,
+        presets: (config.presets || []).filter((p) => p.id !== preset.id),
+      });
+      setPresetModal(null);
+      onNotify?.(`已移除场景「${preset.name}」`);
+    },
+    [commitConfig, config, onNotify, readOnly]
   );
 
   const counts = useMemo(() => {
@@ -653,26 +1044,24 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
           !q ||
           project.name.toLowerCase().includes(q) ||
           project.rootDir.toLowerCase().includes(q);
-        const items = project.services
-          .map((service) => {
-            const serviceKey = buildServiceRuntimeKey(project, service, docFilePath);
-            const cwd = resolveServiceCwd(project, service, docFilePath);
-            const st = runtimeMap[serviceKey]?.status;
+        const items = allServices
+          .filter((s) => s.project.id === project.id)
+          .filter((item) => {
+            const st = runtimeMap[item.serviceKey]?.status;
             const isActive =
               st === 'running' || st === 'external-running' || st === 'starting';
-            if (statusFilter === 'running' && !isActive) return null;
-            if (statusFilter === 'stopped' && isActive) return null;
+            if (statusFilter === 'running' && !isActive) return false;
+            if (statusFilter === 'stopped' && isActive) return false;
             if (q && !projectMatchesQuery) {
               const hit =
-                service.name.toLowerCase().includes(q) ||
-                service.command.toLowerCase().includes(q) ||
-                cwd.toLowerCase().includes(q) ||
-                String(service.port || '').includes(q);
-              if (!hit) return null;
+                item.service.name.toLowerCase().includes(q) ||
+                item.effectiveCommand.toLowerCase().includes(q) ||
+                item.cwd.toLowerCase().includes(q) ||
+                String(item.effectivePort || '').includes(q);
+              if (!hit) return false;
             }
-            return { project, service, serviceKey, cwd };
-          })
-          .filter((x): x is FlattenedService => x !== null);
+            return true;
+          });
 
         if (statusFilter !== 'all' && items.length === 0) return null;
         if (q && !projectMatchesQuery && items.length === 0) return null;
@@ -682,7 +1071,7 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
         (x): x is { project: LaunchProjectConfig; items: FlattenedService[] } =>
           x !== null
       );
-  }, [config.projects, docFilePath, runtimeMap, searchQuery, statusFilter]);
+  }, [allServices, config.projects, runtimeMap, searchQuery, statusFilter]);
 
   const handleSaveTitle = useCallback(() => {
     setEditingTitle(false);
@@ -744,6 +1133,25 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
     const cwd = serviceModal.cwd.trim() || undefined;
     const url = serviceModal.url.trim() || undefined;
     const env = parseEnvText(serviceModal.envText);
+    const dependsOn = serviceModal.dependsOn.filter(Boolean);
+    const profiles = serviceModal.profiles
+      .filter((pf) => pf.label.trim() && pf.command.trim())
+      .map((pf) => ({
+        id: pf.id || normalizeLaunchId(pf.label, 'env'),
+        label: pf.label.trim(),
+        command: pf.command.trim(),
+        ...(pf.port && pf.port >= 1 && pf.port <= 65535 ? { port: pf.port } : {}),
+        ...(pf.url?.trim() ? { url: pf.url.trim() } : {}),
+      }));
+    const actions = serviceModal.actions
+      .filter((a) => a.label.trim() && a.command.trim())
+      .map((a) => ({
+        id: a.id || normalizeLaunchId(a.label, 'act'),
+        label: a.label.trim(),
+        command: a.command.trim(),
+        ...(a.cwd?.trim() ? { cwd: a.cwd.trim() } : {}),
+        ...(a.runOnStart ? { runOnStart: true } : {}),
+      }));
 
     commitConfig({
       ...config,
@@ -766,6 +1174,11 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
             ...(url ? { url } : {}),
             ...(serviceModal.autoOpen ? { autoOpen: true } : {}),
             ...(env ? { env } : {}),
+            ...(dependsOn.length > 0 ? { dependsOn } : {}),
+            ...(profiles.length > 0
+              ? { profiles, activeProfileId: profiles[0].id }
+              : {}),
+            ...(actions.length > 0 ? { actions } : {}),
           };
           return { ...p, services: [...p.services, nextSvc] };
         }
@@ -773,6 +1186,10 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
           ...p,
           services: p.services.map((s) => {
             if (s.id !== serviceModal.serviceId) return s;
+            const keepProfileId =
+              s.activeProfileId && profiles.some((pf) => pf.id === s.activeProfileId)
+                ? s.activeProfileId
+                : profiles[0]?.id;
             return {
               id: s.id,
               name,
@@ -782,6 +1199,11 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
               ...(url ? { url } : {}),
               ...(serviceModal.autoOpen ? { autoOpen: true } : {}),
               ...(env ? { env } : {}),
+              ...(dependsOn.length > 0 ? { dependsOn } : {}),
+              ...(profiles.length > 0
+                ? { profiles, ...(keepProfileId ? { activeProfileId: keepProfileId } : {}) }
+                : {}),
+              ...(actions.length > 0 ? { actions } : {}),
             };
           }),
         };
@@ -832,6 +1254,7 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
   }, [activeLogKey]);
 
   const activeLogItem = activeLogKey ? serviceByKey.get(activeLogKey) : undefined;
+  const presets = config.presets || [];
 
   return (
     <div className="flex-1 w-full h-full min-w-0 min-h-0 flex flex-col bg-canvas text-ink overflow-hidden">
@@ -917,7 +1340,7 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="筛选项目 / 命令 / 端口"
-                className="w-40 sm:w-48 h-8 pl-8 pr-7 text-xs rounded-lg bg-subtle/70 border border-hairline text-ink placeholder:text-ink-muted/75 outline-none focus:bg-surface focus:border-accent transition-colors"
+                className="w-36 sm:w-44 h-8 pl-8 pr-7 text-xs rounded-lg bg-subtle/70 border border-hairline text-ink placeholder:text-ink-muted/75 outline-none focus:bg-surface focus:border-accent transition-colors"
               />
               {searchQuery && (
                 <button
@@ -939,7 +1362,20 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
                 title="刷新端口与进程状态"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-                <span className="hidden sm:inline">刷新</span>
+                <span className="hidden md:inline">刷新</span>
+              </button>
+            )}
+
+            {!readOnly && isNative && (
+              <button
+                type="button"
+                onClick={() => void handleScanDirectory()}
+                disabled={scanning}
+                className="h-8 inline-flex items-center gap-1.5 px-2.5 text-xs rounded-lg bg-surface border border-hairline text-ink-secondary hover:text-accent hover:border-accent/50 hover:bg-accent-soft/40 transition-colors disabled:opacity-50 cursor-pointer"
+                title="选择项目根目录，自动识别前后端/小程序并生成卡片"
+              >
+                <Sparkles className={`w-3.5 h-3.5 ${scanning ? 'animate-pulse' : ''}`} />
+                <span className="hidden sm:inline">扫描目录</span>
               </button>
             )}
 
@@ -951,7 +1387,7 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
                 title="切换至 JSON 源码"
               >
                 <Code2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">源码</span>
+                <span className="hidden md:inline">源码</span>
               </button>
             )}
 
@@ -973,6 +1409,79 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
             )}
           </div>
         </div>
+
+        {/* Presets Bar (One-click dependency-ordered multi-service launch scenarios) */}
+        {(presets.length > 0 || (!readOnly && allServices.length >= 2)) && (
+          <div className="max-w-6xl mx-auto mt-2.5 pt-2.5 border-t border-hairline/60 flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-medium text-ink-muted mr-1">
+              场景组合:
+            </span>
+            {presets.map((preset) => {
+              const targetItems = preset.serviceRefs
+                .map((ref) => serviceByRef.get(ref))
+                .filter((x): x is FlattenedService => Boolean(x));
+              const runningInPreset = targetItems.filter((it) =>
+                isServiceActiveStatus(runtimeMap[it.serviceKey]?.status)
+              ).length;
+              return (
+                <div
+                  key={preset.id}
+                  className="group/preset inline-flex items-center rounded-lg border border-hairline bg-subtle/70 hover:border-accent/50 overflow-hidden transition-colors"
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      targetItems.length > 0
+                        ? requestStartWithTrust(targetItems, `场景「${preset.name}」`)
+                        : onNotify?.(`场景「${preset.name}」未关联有效服务`)
+                    }
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-ink hover:text-accent cursor-pointer"
+                    title={`按依赖顺序依次启动：${targetItems.map((i) => i.service.name).join(' → ')}`}
+                  >
+                    <PlayGlyph className="w-2.5 h-2.5 text-accent" />
+                    <span>{preset.name}</span>
+                    <span className="text-[10px] font-mono text-ink-muted">
+                      {runningInPreset}/{targetItems.length}
+                    </span>
+                  </button>
+                  {!readOnly && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPresetModal({
+                          mode: 'edit',
+                          presetId: preset.id,
+                          name: preset.name,
+                          serviceRefs: [...preset.serviceRefs],
+                        })
+                      }
+                      className="px-1.5 py-1 text-ink-muted hover:text-ink hover:bg-hover border-l border-hairline/60 cursor-pointer"
+                      title="编辑场景"
+                    >
+                      <Pencil className="w-2.5 h-2.5" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            {!readOnly && allServices.length >= 2 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setPresetModal({
+                    mode: 'create',
+                    name: '',
+                    serviceRefs: [],
+                  })
+                }
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-dashed border-hairline text-[11px] text-ink-muted hover:text-accent hover:border-accent/50 transition-colors cursor-pointer"
+              >
+                <Plus className="w-3 h-3" />
+                <span>新建场景</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {!isNative && (
           <div className="max-w-6xl mx-auto mt-2.5 flex items-center gap-2 px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-700 dark:text-amber-300">
@@ -1013,20 +1522,32 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
               </p>
               <p className="text-xs text-ink-muted mt-1">
                 {config.projects.length === 0
-                  ? '添加一个本地前后端项目目录，即可在这里以卡片网格一键启停并查看实时日志。'
+                  ? '直接扫描一个本地代码目录，3 秒自动生成前后端与小程序卡片。'
                   : '试试切换状态筛选或清空搜索关键词。'}
               </p>
               {!readOnly && config.projects.length === 0 && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setProjectModal({ mode: 'create', name: '', rootDir: '' })
-                  }
-                  className="mt-4 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-accent text-accent-fg hover:opacity-92 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  添加第一个项目
-                </button>
+                <div className="mt-4 flex items-center justify-center gap-2">
+                  {isNative && (
+                    <button
+                      type="button"
+                      onClick={() => void handleScanDirectory()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-accent text-accent-fg hover:opacity-92 cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      扫描目录自动导入
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setProjectModal({ mode: 'create', name: '', rootDir: '' })
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-hairline bg-surface text-ink hover:bg-hover cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    手动新建项目
+                  </button>
+                </div>
               )}
             </div>
           ) : (
@@ -1040,7 +1561,7 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
 
               return (
                 <section key={project.id} className="space-y-3">
-                  {/* Clean Project Section Header (No heavy wireframe box) */}
+                  {/* Project Section Header */}
                   <div className="flex flex-wrap items-center justify-between gap-2 px-1">
                     <div className="flex items-center gap-2 min-w-0 flex-1">
                       <button
@@ -1145,8 +1666,11 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
                         const meta = getStatusMeta(status);
                         const isActive = isServiceActiveStatus(status);
                         const isBusy = status === 'starting' || status === 'stopping';
-                        const effectiveUrl = resolveEffectiveServiceUrl(item.service, rt);
-                        const port = rt?.port || item.service.port;
+                        const effectiveUrl = resolveEffectiveServiceUrl(
+                          { url: item.effectiveUrl, port: item.effectivePort },
+                          rt
+                        );
+                        const port = rt?.port || item.effectivePort;
                         const logCount =
                           logsByKey[item.serviceKey]?.length || rt?.logCount || 0;
                         const uptime =
@@ -1155,18 +1679,19 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
                           (status === 'running' || status === 'starting')
                             ? formatUptimeLabel(rt.startedAt, nowMs)
                             : '';
+                        const hasProfiles =
+                          Boolean(item.service.profiles && item.service.profiles.length > 0);
 
                         return (
                           <article
                             key={`${project.id}:${item.service.id}`}
                             className={`group relative flex flex-col justify-between gap-3 rounded-xl bg-surface border overflow-hidden p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:shadow-[0_4px_14px_rgba(0,0,0,0.06)] transition-all ${meta.cardClass}`}
                           >
-                            {/* Subtle top status accent line */}
                             <div
                               className={`absolute top-0 inset-x-0 h-[2px] ${meta.barClass}`}
                             />
 
-                            {/* Card Header: Status dot + Name + Badge */}
+                            {/* Card Header */}
                             <div className="space-y-2.5 min-w-0">
                               <div className="flex items-start justify-between gap-2">
                                 <div className="flex items-center gap-2 min-w-0">
@@ -1183,13 +1708,20 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
                                 </div>
                                 <span
                                   className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-medium border ${meta.badgeClass}`}
+                                  title={
+                                    rt?.external && rt?.processName
+                                      ? `占用进程：${rt.processName}${rt.pid ? ` (PID ${rt.pid})` : ''}`
+                                      : meta.label
+                                  }
                                 >
-                                  {meta.label}
+                                  {rt?.external && rt?.processName
+                                    ? `${meta.label} · ${rt.processName}`
+                                    : meta.label}
                                 </span>
                               </div>
 
-                              {/* Port / PID / Uptime meta row */}
-                              <div className="flex flex-wrap items-center gap-1.5 min-h-[20px]">
+                              {/* Port / Profile / PID / Uptime meta row */}
+                              <div className="flex flex-wrap items-center gap-1.5 min-h-[22px]">
                                 {port ? (
                                   <button
                                     type="button"
@@ -1212,6 +1744,33 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
                                     无端口
                                   </span>
                                 )}
+
+                                {hasProfiles && item.activeProfile && (
+                                  <select
+                                    value={item.activeProfile.id}
+                                    disabled={readOnly || isActive}
+                                    onChange={(e) =>
+                                      handleSwitchServiceProfile(
+                                        project.id,
+                                        item.service.id,
+                                        e.target.value
+                                      )
+                                    }
+                                    title={
+                                      isActive
+                                        ? '请先停止服务再切换环境'
+                                        : '切换运行环境'
+                                    }
+                                    className="px-1.5 py-0.5 rounded-md text-[10.5px] font-medium bg-accent-soft/75 text-accent border border-accent/25 outline-none cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                                  >
+                                    {(item.service.profiles || []).map((pf) => (
+                                      <option key={pf.id} value={pf.id}>
+                                        env: {pf.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                )}
+
                                 {rt?.pid && (
                                   <span className="text-[10.5px] font-mono text-ink-muted">
                                     PID {rt.pid}
@@ -1223,6 +1782,15 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
                                     {uptime}
                                   </span>
                                 )}
+                                {item.service.dependsOn &&
+                                  item.service.dependsOn.length > 0 && (
+                                    <span
+                                      className="text-[10px] px-1.5 py-0.5 rounded bg-subtle text-ink-muted"
+                                      title={`依赖前置服务：${item.service.dependsOn.join(', ')}`}
+                                    >
+                                      依赖 {item.service.dependsOn.length}
+                                    </span>
+                                  )}
                                 {item.service.cwd && item.service.cwd !== '.' && (
                                   <span
                                     className="text-[10.5px] font-mono text-ink-muted/85 truncate max-w-full"
@@ -1236,12 +1804,12 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
                               {/* Command preview chip */}
                               <div
                                 className="rounded-lg bg-subtle/85 border border-hairline/70 px-2.5 py-1.5 font-mono text-[11px] text-ink-secondary truncate"
-                                title={`工作目录: ${item.cwd || '(未指定)'}\n启动命令: ${item.service.command}${
+                                title={`工作目录: ${item.cwd || '(未指定)'}\n启动命令: ${item.effectiveCommand}${
                                   rt?.lastError ? `\n最近错误: ${rt.lastError}` : ''
                                 }`}
                               >
                                 <span className="text-ink-muted mr-1">$</span>
-                                {item.service.command}
+                                {item.effectiveCommand}
                               </div>
 
                               {status === 'failed' && rt?.lastError && (
@@ -1249,9 +1817,36 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
                                   {rt.lastError}
                                 </p>
                               )}
+
+                              {/* One-Shot Quick Actions (e.g. WeChat DevTools Lite / Preview) */}
+                              {item.service.actions && item.service.actions.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                  {item.service.actions.map((act) => {
+                                    const runKey = `${item.serviceKey}::${act.id}`;
+                                    const isRunningAct = Boolean(runningActionKeys[runKey]);
+                                    return (
+                                      <button
+                                        key={act.id}
+                                        type="button"
+                                        disabled={isRunningAct}
+                                        onClick={() => requestActionWithTrust(item, act)}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium bg-subtle hover:bg-accent-soft text-ink-secondary hover:text-accent border border-hairline/80 transition-colors disabled:opacity-55 cursor-pointer"
+                                        title={`${act.command}${act.runOnStart ? '\n（启动服务时自动执行）' : ''}`}
+                                      >
+                                        {isRunningAct ? (
+                                          <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+                                        ) : (
+                                          <ExternalLink className="w-2.5 h-2.5 opacity-75" />
+                                        )}
+                                        <span>{act.label}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
                             </div>
 
-                            {/* Card Footer Actions (Always high-contrast & clickable individually!) */}
+                            {/* Card Footer Actions */}
                             <div className="pt-2 border-t border-hairline/70 flex items-center justify-between gap-2">
                               <div className="flex items-center gap-1.5 min-w-0">
                                 {isBusy ? (
@@ -1331,6 +1926,35 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
                                   )}
                                 </button>
 
+                                {isNative && item.cwd && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void launchOpenInEditorNative(item.cwd).then((r) => {
+                                          if (!r.ok && r.error) onNotify?.(r.error);
+                                        })
+                                      }
+                                      className="h-7 w-7 inline-flex items-center justify-center rounded-lg text-ink-muted hover:text-ink hover:bg-hover transition-colors cursor-pointer"
+                                      title="用 Cursor / VS Code 打开该目录"
+                                    >
+                                      <FileCode className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void launchOpenInTerminalNative(item.cwd).then((r) => {
+                                          if (!r.ok && r.error) onNotify?.(r.error);
+                                        })
+                                      }
+                                      className="h-7 w-7 inline-flex items-center justify-center rounded-lg text-ink-muted hover:text-ink hover:bg-hover transition-colors cursor-pointer"
+                                      title="在系统终端打开该目录"
+                                    >
+                                      <FolderOpen className="w-3.5 h-3.5" />
+                                    </button>
+                                  </>
+                                )}
+
                                 {isActive && !isBusy && (
                                   <button
                                     type="button"
@@ -1357,6 +1981,13 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
                                         url: item.service.url || '',
                                         autoOpen: Boolean(item.service.autoOpen),
                                         envText: formatEnvText(item.service.env),
+                                        dependsOn: [...(item.service.dependsOn || [])],
+                                        profiles: (item.service.profiles || []).map((pf) => ({
+                                          ...pf,
+                                        })),
+                                        actions: (item.service.actions || []).map((a) => ({
+                                          ...a,
+                                        })),
                                       })
                                     }
                                     className="h-7 w-7 inline-flex items-center justify-center rounded-lg text-ink-muted hover:text-ink hover:bg-hover transition-colors cursor-pointer"
@@ -1386,9 +2017,12 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
                               url: '',
                               autoOpen: false,
                               envText: '',
+                              dependsOn: [],
+                              profiles: [],
+                              actions: [],
                             })
                           }
-                          className="min-h-[146px] rounded-xl border border-dashed border-hairline hover:border-accent/60 hover:bg-accent-soft/40 flex flex-col items-center justify-center gap-1.5 text-ink-muted hover:text-accent transition-all cursor-pointer"
+                          className="min-h-[156px] rounded-xl border border-dashed border-hairline hover:border-accent/60 hover:bg-accent-soft/40 flex flex-col items-center justify-center gap-1.5 text-ink-muted hover:text-accent transition-all cursor-pointer"
                         >
                           <Plus className="w-5 h-5" />
                           <span className="text-xs font-medium">添加服务</span>
@@ -1526,6 +2160,216 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
         </div>
       )}
 
+      {/* Scan Directory Import Preview Modal */}
+      {scanModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-surface border border-hairline shadow-2xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-accent" />
+                <h4 className="text-sm font-semibold text-ink">
+                  扫描结果：{scanModal.project.name}
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setScanModal(null)}
+                className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-hover cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="px-5 py-4 space-y-3 text-xs">
+              <div className="font-mono text-[11px] text-ink-muted truncate">
+                {scanModal.project.rootDir}
+              </div>
+              <div className="max-h-64 overflow-y-auto rounded-xl border border-hairline bg-subtle/50 divide-y divide-hairline">
+                {scanModal.project.services.map((svc, idx) => (
+                  <label
+                    key={`${svc.cwd}:${idx}`}
+                    className="flex items-start gap-2.5 px-3.5 py-2.5 cursor-pointer hover:bg-hover/60"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={Boolean(scanModal.selectedIndices[idx])}
+                      onChange={(e) =>
+                        setScanModal({
+                          ...scanModal,
+                          selectedIndices: {
+                            ...scanModal.selectedIndices,
+                            [idx]: e.target.checked,
+                          },
+                        })
+                      }
+                      className="mt-0.5 rounded border-hairline"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-semibold text-ink">{svc.name}</span>
+                        <span className="px-1.5 py-0.5 rounded text-[10px] bg-surface border border-hairline text-ink-muted">
+                          {svc.kind === 'miniapp'
+                            ? '小程序 + 微信预设'
+                            : svc.kind === 'backend'
+                            ? '后端'
+                            : '前端'}
+                        </span>
+                        {svc.port && (
+                          <span className="font-mono text-[10px] text-accent">
+                            :{svc.port}
+                          </span>
+                        )}
+                        {svc.profiles.length > 0 && (
+                          <span className="text-[10px] text-emerald-600 dark:text-emerald-400">
+                            {svc.profiles.length} 套环境
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-mono text-[11px] text-ink-muted truncate mt-0.5">
+                        {svc.cwd} $ {svc.command}
+                      </div>
+                    </div>
+                  </label>
+                ))}
+              </div>
+              <label className="inline-flex items-center gap-2 text-ink cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={scanModal.linkFrontendToBackend}
+                  onChange={(e) =>
+                    setScanModal({
+                      ...scanModal,
+                      linkFrontendToBackend: e.target.checked,
+                    })
+                  }
+                  className="rounded border-hairline"
+                />
+                <span>自动让前端/小程序依赖后端（启动全部时先等后端就绪）</span>
+              </label>
+            </div>
+            <div className="px-5 py-3 border-t border-hairline flex justify-end gap-2 bg-subtle/40">
+              <button
+                type="button"
+                onClick={() => setScanModal(null)}
+                className="px-3 py-1.5 rounded-lg text-xs border border-hairline bg-surface text-ink-secondary hover:text-ink cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmImportScanned}
+                className="px-3.5 py-1.5 rounded-lg text-xs font-medium bg-accent text-accent-fg hover:opacity-90 cursor-pointer"
+              >
+                确认导入
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Preset Create/Edit Modal */}
+      {presetModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] p-4">
+          <div className="w-full max-w-md rounded-2xl bg-surface border border-hairline shadow-2xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between">
+              <h4 className="text-sm font-semibold text-ink">
+                {presetModal.mode === 'create' ? '新建联调场景' : '编辑联调场景'}
+              </h4>
+              <button
+                type="button"
+                onClick={() => setPresetModal(null)}
+                className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-hover cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="px-5 py-4 space-y-3 text-xs">
+              <div>
+                <label className="block mb-1.5 font-medium text-ink">场景名称</label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={presetModal.name}
+                  onChange={(e) =>
+                    setPresetModal({ ...presetModal, name: e.target.value })
+                  }
+                  placeholder="例如：Booking 全栈联调"
+                  className="w-full px-3 py-2 rounded-lg bg-subtle/60 border border-hairline text-ink outline-none focus:bg-surface focus:border-accent"
+                />
+              </div>
+              <div>
+                <label className="block mb-1.5 font-medium text-ink">
+                  勾选包含的服务（启动时自动按依赖顺序）
+                </label>
+                <div className="max-h-56 overflow-y-auto rounded-xl border border-hairline bg-subtle/50 divide-y divide-hairline">
+                  {allServices.map((item) => {
+                    const checked = presetModal.serviceRefs.includes(item.refKey);
+                    return (
+                      <label
+                        key={item.refKey}
+                        className="flex items-center gap-2 px-3 py-2 cursor-pointer hover:bg-hover/60"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            const next = e.target.checked
+                              ? [...presetModal.serviceRefs, item.refKey]
+                              : presetModal.serviceRefs.filter((r) => r !== item.refKey);
+                            setPresetModal({ ...presetModal, serviceRefs: next });
+                          }}
+                          className="rounded border-hairline"
+                        />
+                        <span className="text-ink-muted">{item.project.name} ·</span>
+                        <span className="font-medium text-ink">{item.service.name}</span>
+                        {item.effectivePort && (
+                          <span className="ml-auto font-mono text-[10px] text-ink-muted">
+                            :{item.effectivePort}
+                          </span>
+                        )}
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+            <div className="px-5 py-3 border-t border-hairline flex items-center justify-between gap-2 bg-subtle/40">
+              {presetModal.mode === 'edit' && presetModal.presetId ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = presets.find((p) => p.id === presetModal.presetId);
+                    if (target) handleDeletePreset(target);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  删除场景
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPresetModal(null)}
+                  className="px-3 py-1.5 rounded-lg text-xs border border-hairline bg-surface text-ink-secondary hover:text-ink cursor-pointer"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSavePresetModal}
+                  disabled={!presetModal.name.trim() || presetModal.serviceRefs.length === 0}
+                  className="px-3.5 py-1.5 rounded-lg text-xs font-medium bg-accent text-accent-fg hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                >
+                  保存
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Trust Confirmation Modal */}
       {pendingTrustAction && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] p-4">
@@ -1548,13 +2392,13 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
                   <div key={item.serviceKey} className="px-3.5 py-2.5 font-mono text-[11px]">
                     <div className="font-sans font-semibold text-ink mb-0.5">
                       {item.project.name} · {item.service.name}
-                      {item.service.port ? ` (:${item.service.port})` : ''}
+                      {item.effectivePort ? ` (:${item.effectivePort})` : ''}
                     </div>
                     <div className="text-ink-muted truncate">
                       目录: {item.cwd || '(未指定)'}
                     </div>
                     <div className="text-ink break-all">
-                      命令: {item.service.command}
+                      命令: {item.effectiveCommand}
                     </div>
                   </div>
                 ))}
@@ -1596,9 +2440,13 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
               当前并非由 MarkLite 启动，而是检测到端口{' '}
               <code className="px-1.5 py-0.5 rounded bg-subtle text-ink font-mono">
                 {runtimeMap[pendingExternalStop.serviceKey]?.port ||
-                  pendingExternalStop.service.port}
+                  pendingExternalStop.effectivePort}
               </code>{' '}
-              已被外部进程占用
+              已被外部进程
+              {runtimeMap[pendingExternalStop.serviceKey]?.processName
+                ? ` ${runtimeMap[pendingExternalStop.serviceKey]?.processName} `
+                : ' '}
+              占用
               {runtimeMap[pendingExternalStop.serviceKey]?.pid
                 ? `（PID ${runtimeMap[pendingExternalStop.serviceKey]?.pid}）`
                 : ''}
@@ -1738,7 +2586,7 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="px-5 py-4 space-y-3 text-xs max-h-[70vh] overflow-y-auto">
+            <div className="px-5 py-4 space-y-3 text-xs max-h-[72vh] overflow-y-auto">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block mb-1.5 font-medium text-ink">
@@ -1775,7 +2623,7 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
 
               <div>
                 <label className="block mb-1.5 font-medium text-ink">
-                  启动命令 *
+                  默认启动命令 *
                 </label>
                 <input
                   type="text"
@@ -1846,7 +2694,7 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
                   环境变量（可选，每行 KEY=VALUE）
                 </label>
                 <textarea
-                  rows={3}
+                  rows={2}
                   value={serviceModal.envText}
                   onChange={(e) =>
                     setServiceModal({ ...serviceModal, envText: e.target.value })
@@ -1870,6 +2718,251 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
                 />
                 <span>就绪后自动在浏览器打开 URL</span>
               </label>
+
+              {/* Dependency Selector (dependsOn) */}
+              {(() => {
+                const parentProj = config.projects.find(
+                  (p) => p.id === serviceModal.projectId
+                );
+                const peers = (parentProj?.services || []).filter(
+                  (s) => s.id !== serviceModal.serviceId
+                );
+                if (peers.length === 0) return null;
+                return (
+                  <div className="pt-2 border-t border-hairline space-y-1.5">
+                    <span className="block font-medium text-ink">
+                      启动前置依赖（批量/场景启动时先等待所选服务就绪）
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {peers.map((peer) => {
+                        const checked = serviceModal.dependsOn.includes(peer.id);
+                        return (
+                          <label
+                            key={peer.id}
+                            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-subtle/70 border border-hairline text-ink-secondary cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                const next = e.target.checked
+                                  ? [...serviceModal.dependsOn, peer.id]
+                                  : serviceModal.dependsOn.filter((d) => d !== peer.id);
+                                setServiceModal({ ...serviceModal, dependsOn: next });
+                              }}
+                              className="rounded border-hairline"
+                            />
+                            <span>{peer.name}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Environment Profiles Editor */}
+              <div className="pt-2 border-t border-hairline space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-ink">
+                    多环境切换（可选，如 local / dev / release）
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setServiceModal({
+                        ...serviceModal,
+                        profiles: [
+                          ...serviceModal.profiles,
+                          {
+                            id: `env-${Date.now().toString(36)}`,
+                            label: '',
+                            command: serviceModal.command || '',
+                          },
+                        ],
+                      })
+                    }
+                    className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-subtle text-ink-secondary hover:text-ink hover:bg-hover cursor-pointer"
+                  >
+                    + 添加环境
+                  </button>
+                </div>
+                {serviceModal.profiles.length > 0 && (
+                  <div className="space-y-1.5">
+                    {serviceModal.profiles.map((pf, idx) => (
+                      <div
+                        key={pf.id || idx}
+                        className="flex items-center gap-1.5 p-2 rounded-lg bg-subtle/60 border border-hairline"
+                      >
+                        <input
+                          type="text"
+                          value={pf.label}
+                          onChange={(e) => {
+                            const next = [...serviceModal.profiles];
+                            next[idx] = { ...pf, label: e.target.value };
+                            setServiceModal({ ...serviceModal, profiles: next });
+                          }}
+                          placeholder="环境名 (dev)"
+                          className="w-24 px-2 py-1 rounded-md bg-surface border border-hairline text-ink outline-none focus:border-accent"
+                        />
+                        <input
+                          type="text"
+                          value={pf.command}
+                          onChange={(e) => {
+                            const next = [...serviceModal.profiles];
+                            next[idx] = { ...pf, command: e.target.value };
+                            setServiceModal({ ...serviceModal, profiles: next });
+                          }}
+                          placeholder="启动命令"
+                          className="flex-1 min-w-0 px-2 py-1 rounded-md bg-surface border border-hairline text-ink font-mono text-[11px] outline-none focus:border-accent"
+                        />
+                        <input
+                          type="number"
+                          value={pf.port ?? ''}
+                          onChange={(e) => {
+                            const n = Number.parseInt(e.target.value, 10);
+                            const next = [...serviceModal.profiles];
+                            next[idx] = {
+                              ...pf,
+                              port: Number.isFinite(n) && n > 0 ? n : undefined,
+                            };
+                            setServiceModal({ ...serviceModal, profiles: next });
+                          }}
+                          placeholder="端口"
+                          className="w-18 px-2 py-1 rounded-md bg-surface border border-hairline text-ink font-mono text-[11px] outline-none focus:border-accent"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setServiceModal({
+                              ...serviceModal,
+                              profiles: serviceModal.profiles.filter((_, i) => i !== idx),
+                            })
+                          }
+                          className="p-1 rounded text-ink-muted hover:text-rose-600 cursor-pointer"
+                          title="移除环境"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Quick Actions Editor */}
+              <div className="pt-2 border-t border-hairline space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-ink">
+                    快捷动作按钮（可选，如微信开发者工具）
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const parentProj = config.projects.find(
+                          (p) => p.id === serviceModal.projectId
+                        );
+                        const resolvedDir = resolveServiceCwd(
+                          parentProj || { rootDir: '' },
+                          { cwd: serviceModal.cwd },
+                          docFilePath
+                        );
+                        const presetsList = buildWechatDevToolsActions(
+                          resolvedDir || serviceModal.cwd || '.'
+                        );
+                        setServiceModal({
+                          ...serviceModal,
+                          actions: [...serviceModal.actions, ...presetsList],
+                        });
+                      }}
+                      className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+                    >
+                      + 微信开发者工具预设
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setServiceModal({
+                          ...serviceModal,
+                          actions: [
+                            ...serviceModal.actions,
+                            {
+                              id: `act-${Date.now().toString(36)}`,
+                              label: '',
+                              command: '',
+                            },
+                          ],
+                        })
+                      }
+                      className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-subtle text-ink-secondary hover:text-ink hover:bg-hover cursor-pointer"
+                    >
+                      + 自定义动作
+                    </button>
+                  </div>
+                </div>
+                {serviceModal.actions.length > 0 && (
+                  <div className="space-y-2">
+                    {serviceModal.actions.map((act, idx) => (
+                      <div
+                        key={act.id || idx}
+                        className="p-2.5 rounded-lg bg-subtle/60 border border-hairline space-y-1.5"
+                      >
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            value={act.label}
+                            onChange={(e) => {
+                              const next = [...serviceModal.actions];
+                              next[idx] = { ...act, label: e.target.value };
+                              setServiceModal({ ...serviceModal, actions: next });
+                            }}
+                            placeholder="按钮名称，如：打开模拟器 (Lite)"
+                            className="flex-1 px-2.5 py-1 rounded-md bg-surface border border-hairline text-ink outline-none focus:border-accent"
+                          />
+                          <label className="inline-flex items-center gap-1 text-[11px] text-ink-secondary whitespace-nowrap cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(act.runOnStart)}
+                              onChange={(e) => {
+                                const next = [...serviceModal.actions];
+                                next[idx] = { ...act, runOnStart: e.target.checked };
+                                setServiceModal({ ...serviceModal, actions: next });
+                              }}
+                              className="rounded border-hairline"
+                            />
+                            启动时触发
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setServiceModal({
+                                ...serviceModal,
+                                actions: serviceModal.actions.filter((_, i) => i !== idx),
+                              })
+                            }
+                            className="p-1 rounded text-ink-muted hover:text-rose-600 cursor-pointer"
+                            title="移除此动作"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <input
+                          type="text"
+                          value={act.command}
+                          onChange={(e) => {
+                            const next = [...serviceModal.actions];
+                            next[idx] = { ...act, command: e.target.value };
+                            setServiceModal({ ...serviceModal, actions: next });
+                          }}
+                          placeholder="执行命令，如：wechatide -c MarkLite open_project_window ..."
+                          className="w-full px-2.5 py-1 rounded-md bg-surface border border-hairline text-ink font-mono text-[11px] outline-none focus:border-accent"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
             <div className="px-5 py-3 border-t border-hairline flex items-center justify-between gap-2 bg-subtle/40">
               {serviceModal.mode === 'edit' && serviceModal.serviceId ? (

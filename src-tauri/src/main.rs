@@ -3,8 +3,9 @@
 
 mod launch_manager;
 use launch_manager::{
-    LaunchLogLine, LaunchManagerState, LaunchServiceRuntimeState, LaunchSnapshotQuery,
-    LaunchStartSpec,
+    open_directory_in_editor, open_directory_in_terminal, scan_project_directory,
+    LaunchActionResult, LaunchActionSpec, LaunchLogLine, LaunchManagerState, LaunchScannedProject,
+    LaunchServiceRuntimeState, LaunchSnapshotQuery, LaunchStartSpec,
 };
 
 use serde::{Deserialize, Serialize};
@@ -10052,6 +10053,49 @@ fn launch_clear_logs(state: tauri::State<'_, LaunchManagerState>, service_key: S
     state.clear_logs(&service_key);
 }
 
+#[tauri::command]
+async fn launch_run_action(
+    app: tauri::AppHandle,
+    spec: LaunchActionSpec,
+) -> Result<LaunchActionResult, String> {
+    let mgr = app.state::<LaunchManagerState>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || mgr.run_action(&app, spec))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn launch_scan_project_dir(root_dir: String) -> Result<LaunchScannedProject, String> {
+    tauri::async_runtime::spawn_blocking(move || scan_project_directory(&root_dir))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn launch_open_in_terminal(cwd: String) -> Result<bool, String> {
+    open_directory_in_terminal(&cwd)
+}
+
+#[tauri::command]
+fn launch_open_in_editor(cwd: String) -> Result<bool, String> {
+    open_directory_in_editor(&cwd)
+}
+
+#[tauri::command]
+fn launch_list_running(
+    state: tauri::State<'_, LaunchManagerState>,
+) -> Vec<LaunchServiceRuntimeState> {
+    state.list_active_managed()
+}
+
+#[tauri::command]
+async fn launch_stop_all(app: tauri::AppHandle) -> Result<usize, String> {
+    let mgr = app.state::<LaunchManagerState>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || mgr.shutdown_all_with_notify(&app))
+        .await
+        .map_err(|e| e.to_string())
+}
+
 fn validate_webdav_http_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
@@ -10542,17 +10586,26 @@ fn main() {
                     Ok(clip_item),
                     Ok(show_item),
                     Ok(settings_item),
+                    Ok(stop_services_item),
                     Ok(quit_item),
                 ) = (
                     MenuItem::with_id(app, "quick_launcher", "打开超级面板", true, None::<&str>),
                     MenuItem::with_id(app, "clipboard_history", "剪贴板历史", true, None::<&str>),
                     MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>),
                     MenuItem::with_id(app, "settings", "设置", true, None::<&str>),
+                    MenuItem::with_id(app, "stop_all_launch", "停止全部托管服务", true, None::<&str>),
                     MenuItem::with_id(app, "quit", "退出 MarkLite", true, None::<&str>),
                 ) {
                     if let Ok(menu) = Menu::with_items(
                         app,
-                        &[&quick_item, &clip_item, &show_item, &settings_item, &quit_item],
+                        &[
+                            &quick_item,
+                            &clip_item,
+                            &show_item,
+                            &settings_item,
+                            &stop_services_item,
+                            &quit_item,
+                        ],
                     ) {
                         let mut builder = TrayIconBuilder::with_id("marklite-tray")
                             .tooltip("MarkLite")
@@ -10588,6 +10641,13 @@ fn main() {
                                     if !created {
                                         let _ = app_handle.emit(OPEN_SETTINGS_EVENT, ());
                                     }
+                                }
+                                "stop_all_launch" => {
+                                    let h = app_handle.clone();
+                                    std::thread::spawn(move || {
+                                        let mgr = h.state::<LaunchManagerState>().inner().clone();
+                                        let _ = mgr.shutdown_all_with_notify(&h);
+                                    });
                                 }
                                 "quit" => {
                                     app_handle
@@ -10767,6 +10827,12 @@ fn main() {
             launch_get_snapshot,
             launch_get_logs,
             launch_clear_logs,
+            launch_run_action,
+            launch_scan_project_dir,
+            launch_open_in_terminal,
+            launch_open_in_editor,
+            launch_list_running,
+            launch_stop_all,
             get_system_network_info,
             get_app_memory_stats,
             trim_app_working_set,

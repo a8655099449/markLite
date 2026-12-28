@@ -5,10 +5,13 @@ import {
   getDiskIndexStatusNative,
   hideQuickLauncherWindowNative,
   isTauriNativeClient,
+  launchListRunningNative,
   listenTauriEvent,
   quickLauncherAppendTodoNative,
   quickLauncherOpenFileNative,
 } from '../utils/localFileBridge';
+import type { LaunchServiceRuntimeState } from '../utils/launchCodec';
+import { buildLaunchPaletteCommands } from '../utils/launchPaletteCommands';
 import type { DiskIndexStatus } from '../utils/diskSearch';
 import { applyThemeToDocument, getThemeById } from '../constants/themes';
 import type { MarkdownDocument, ThemeId } from '../types/editor';
@@ -82,7 +85,15 @@ export const StandaloneQuickLauncher: React.FC = () => {
     () => resolveSavedPreferences().clipboardAutoPaste
   );
   const [diskStatus, setDiskStatus] = useState<DiskIndexStatus | null>(null);
+  const [runningLaunchServices, setRunningLaunchServices] = useState<
+    LaunchServiceRuntimeState[]
+  >([]);
   const appliedThemeIdRef = useRef<ThemeId | null>(null);
+
+  useEffect(() => {
+    if (!isTauriNativeClient()) return;
+    void launchListRunningNative().then(setRunningLaunchServices);
+  }, [openNonce]);
 
   useEffect(() => {
     const prefs = resolveSavedPreferences();
@@ -144,17 +155,23 @@ export const StandaloneQuickLauncher: React.FC = () => {
     }
   }, []);
 
-  const commands = useMemo<PaletteCommandItem[]>(
-    () => [
+  const commands = useMemo<PaletteCommandItem[]>(() => {
+    const launchCmds = buildLaunchPaletteCommands({
+      runningStates: runningLaunchServices,
+      onAfterRun: () => {
+        void hideQuickLauncherWindowNative();
+      },
+    });
+    return [
+      ...launchCmds,
       {
         id: 'ql-hide',
         label: tr('隐藏超级面板', 'Hide Super Panel'),
         shortcut: 'Esc',
         run: () => void hideQuickLauncherWindowNative(),
       },
-    ],
-    [tr]
-  );
+    ];
+  }, [openNonce, runningLaunchServices, tr]);
 
   return (
     <CommandPaletteModal

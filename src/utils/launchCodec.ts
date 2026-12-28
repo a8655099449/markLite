@@ -1,3 +1,20 @@
+export interface LaunchServiceAction {
+  id: string;
+  label: string;
+  command: string;
+  cwd?: string;
+  runOnStart?: boolean;
+}
+
+export interface LaunchServiceProfile {
+  id: string;
+  label: string;
+  command: string;
+  port?: number;
+  url?: string;
+  env?: Record<string, string>;
+}
+
 export interface LaunchServiceConfig {
   id: string;
   name: string;
@@ -7,6 +24,17 @@ export interface LaunchServiceConfig {
   url?: string;
   autoOpen?: boolean;
   env?: Record<string, string>;
+  actions?: LaunchServiceAction[];
+  profiles?: LaunchServiceProfile[];
+  activeProfileId?: string;
+  dependsOn?: string[];
+}
+
+export interface LaunchPresetConfig {
+  id: string;
+  name: string;
+  /** Service refs in `${projectId}/${serviceId}` format */
+  serviceRefs: string[];
 }
 
 export interface LaunchProjectConfig {
@@ -20,6 +48,7 @@ export interface LaunchConfig {
   version: 1;
   title: string;
   projects: LaunchProjectConfig[];
+  presets?: LaunchPresetConfig[];
 }
 
 export interface ParsedLaunchResult {
@@ -46,6 +75,7 @@ export interface LaunchServiceRuntimeState {
   lastError: string | null;
   logCount: number;
   external: boolean;
+  processName?: string | null;
 }
 
 export interface LaunchLogLine {
@@ -223,11 +253,97 @@ export function createEmptyLaunchConfig(title = '本地项目启动台'): Launch
   };
 }
 
+/**
+ * Resolves effective command/port/url/env for a service taking its active environment profile into account.
+ */
+export function resolveEffectiveServiceConfig(service: LaunchServiceConfig): {
+  command: string;
+  port?: number;
+  url?: string;
+  env?: Record<string, string>;
+  activeProfile: LaunchServiceProfile | null;
+} {
+  const profiles = service.profiles || [];
+  const activeProfile =
+    (service.activeProfileId
+      ? profiles.find((p) => p.id === service.activeProfileId)
+      : null) ||
+    profiles[0] ||
+    null;
+
+  if (!activeProfile) {
+    return {
+      command: service.command,
+      port: service.port,
+      url: service.url,
+      env: service.env,
+      activeProfile: null,
+    };
+  }
+
+  const mergedEnv =
+    service.env || activeProfile.env
+      ? { ...(service.env || {}), ...(activeProfile.env || {}) }
+      : undefined;
+
+  return {
+    command: activeProfile.command?.trim() || service.command,
+    port: activeProfile.port ?? service.port,
+    url: activeProfile.url?.trim() || service.url,
+    env: mergedEnv && Object.keys(mergedEnv).length > 0 ? mergedEnv : undefined,
+    activeProfile,
+  };
+}
+
+/**
+ * Topologically orders services by `dependsOn` (within a project or batch) while preserving relative order
+ * and safely breaking any cyclic dependencies.
+ */
+export function sortServicesByDependencies<
+  T extends { id: string; dependsOn?: string[] }
+>(items: readonly T[]): T[] {
+  if (items.length <= 1) return [...items];
+  const byId = new Map<string, T>();
+  for (const item of items) {
+    byId.set(item.id, item);
+  }
+  const visited = new Set<string>();
+  const visiting = new Set<string>();
+  const ordered: T[] = [];
+
+  const visit = (item: T) => {
+    if (visited.has(item.id)) return;
+    if (visiting.has(item.id)) return; // break cycle gracefully
+    visiting.add(item.id);
+    for (const depId of item.dependsOn || []) {
+      const dep = byId.get(depId);
+      if (dep) visit(dep);
+    }
+    visiting.delete(item.id);
+    visited.add(item.id);
+    ordered.push(item);
+  };
+
+  for (const item of items) {
+    visit(item);
+  }
+  return ordered;
+}
+
 export function serializeLaunchConfig(config: LaunchConfig): string {
+  const cleanPresets = (config.presets || [])
+    .filter((p) => p.name?.trim() && Array.isArray(p.serviceRefs) && p.serviceRefs.length > 0)
+    .map((p) => ({
+      id: p.id || normalizeLaunchId(p.name, 'preset'),
+      name: p.name.trim(),
+      serviceRefs: p.serviceRefs.map((r) => r.trim()).filter(Boolean),
+    }));
+
   return JSON.stringify(
     {
       version: 1,
       title: config.title || '本地项目启动台',
+      ...(cleanPresets.length > 0 ? { presets: cleanPresets } : {}),
       projects: (config.projects || []).map((proj) => ({
         id: proj.id,
         name: proj.name,
@@ -245,6 +361,48 @@ export function serializeLaunchConfig(config: LaunchConfig): string {
           if (svc.url?.trim()) out.url = svc.url.trim();
           if (svc.autoOpen) out.autoOpen = true;
           if (svc.env && Object.keys(svc.env).length > 0) out.env = svc.env;
+          if (svc.dependsOn && svc.dependsOn.length > 0) {
+            const deps = Array.from(new Set(svc.dependsOn.map((d) => d.trim()).filter(Boolean)));
+            if (deps.length > 0) out.dependsOn = deps;
+          }
+          if (svc.profiles && svc.profiles.length > 0) {
+            const cleanProfiles = svc.profiles
+              .filter((pf) => pf.label?.trim() && pf.command?.trim())
+              .map((pf) => {
+                const entry: LaunchServiceProfile = {
+                  id: pf.id || normalizeLaunchId(pf.label, 'env'),
+                  label: pf.label.trim(),
+                  command: pf.command.trim(),
+                };
+                if (typeof pf.port === 'number' && pf.port >= 1 && pf.port <= 65535) {
+                  entry.port = Math.round(pf.port);
+                }
+                if (pf.url?.trim()) entry.url = pf.url.trim();
+                if (pf.env && Object.keys(pf.env).length > 0) entry.env = pf.env;
+                return entry;
+              });
+            if (cleanProfiles.length > 0) {
+              out.profiles = cleanProfiles;
+              if (svc.activeProfileId?.trim()) {
+                out.activeProfileId = svc.activeProfileId.trim();
+              }
+            }
+          }
+          if (svc.actions && svc.actions.length > 0) {
+            const cleanActions = svc.actions
+              .filter((a) => a.label?.trim() && a.command?.trim())
+              .map((a) => {
+                const act: LaunchServiceAction = {
+                  id: a.id || normalizeLaunchId(a.label, 'act'),
+                  label: a.label.trim(),
+                  command: a.command.trim(),
+                };
+                if (a.cwd?.trim()) act.cwd = a.cwd.trim();
+                if (a.runOnStart) act.runOnStart = true;
+                return act;
+              });
+            if (cleanActions.length > 0) out.actions = cleanActions;
+          }
           return out;
         }),
       })),
@@ -352,6 +510,87 @@ export function parseLaunchConfig(raw: string, fallbackTitle = '本地项目启�
           const url = typeof s.url === 'string' && s.url.trim() ? s.url.trim() : undefined;
           const autoOpen = s.autoOpen === true;
           const env = normalizeEnv(s.env);
+          const dependsOn = Array.isArray(s.dependsOn)
+            ? Array.from(
+                new Set(
+                  s.dependsOn
+                    .filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
+                    .map((d) => d.trim())
+                )
+              )
+            : [];
+
+          const rawProfiles = Array.isArray(s.profiles) ? s.profiles : [];
+          const usedProfileIds = new Set<string>();
+          const profiles: LaunchServiceProfile[] = rawProfiles
+            .filter(
+              (pf): pf is Record<string, unknown> =>
+                Boolean(pf && typeof pf === 'object' && !Array.isArray(pf))
+            )
+            .map((pf, pfIdx): LaunchServiceProfile | null => {
+              const pfLabel =
+                typeof pf.label === 'string' && pf.label.trim()
+                  ? pf.label.trim()
+                  : `环境 ${pfIdx + 1}`;
+              const pfCmd = typeof pf.command === 'string' ? pf.command.trim() : '';
+              if (!pfCmd) return null;
+              let pfId =
+                typeof pf.id === 'string' && pf.id.trim()
+                  ? pf.id.trim()
+                  : normalizeLaunchId(pfLabel, `env-${pfIdx + 1}`);
+              if (usedProfileIds.has(pfId)) pfId = `${pfId}-${pfIdx + 1}`;
+              usedProfileIds.add(pfId);
+              const pfPort = normalizePort(pf.port);
+              const pfUrl =
+                typeof pf.url === 'string' && pf.url.trim() ? pf.url.trim() : undefined;
+              const pfEnv = normalizeEnv(pf.env);
+              return {
+                id: pfId,
+                label: pfLabel,
+                command: pfCmd,
+                ...(pfPort ? { port: pfPort } : {}),
+                ...(pfUrl ? { url: pfUrl } : {}),
+                ...(pfEnv ? { env: pfEnv } : {}),
+              };
+            })
+            .filter((x): x is LaunchServiceProfile => x !== null);
+          const activeProfileId =
+            typeof s.activeProfileId === 'string' && s.activeProfileId.trim()
+              ? s.activeProfileId.trim()
+              : undefined;
+
+          const rawActions = Array.isArray(s.actions) ? s.actions : [];
+          const usedActionIds = new Set<string>();
+          const actions: LaunchServiceAction[] = rawActions
+            .filter(
+              (a): a is Record<string, unknown> =>
+                Boolean(a && typeof a === 'object' && !Array.isArray(a))
+            )
+            .map((a, aIdx): LaunchServiceAction | null => {
+              const label =
+                typeof a.label === 'string' && a.label.trim()
+                  ? a.label.trim()
+                  : `动作 ${aIdx + 1}`;
+              const actCmd = typeof a.command === 'string' ? a.command.trim() : '';
+              if (!actCmd) return null;
+              let aId =
+                typeof a.id === 'string' && a.id.trim()
+                  ? a.id.trim()
+                  : normalizeLaunchId(label, `act-${aIdx + 1}`);
+              if (usedActionIds.has(aId)) aId = `${aId}-${aIdx + 1}`;
+              usedActionIds.add(aId);
+              const actCwd =
+                typeof a.cwd === 'string' && a.cwd.trim() ? a.cwd.trim() : undefined;
+              const runOnStart = a.runOnStart === true;
+              return {
+                id: aId,
+                label,
+                command: actCmd,
+                ...(actCwd ? { cwd: actCwd } : {}),
+                ...(runOnStart ? { runOnStart } : {}),
+              };
+            })
+            .filter((x): x is LaunchServiceAction => x !== null);
 
           return {
             id: sId,
@@ -362,14 +601,51 @@ export function parseLaunchConfig(raw: string, fallbackTitle = '本地项目启�
             ...(url ? { url } : {}),
             ...(autoOpen ? { autoOpen } : {}),
             ...(env ? { env } : {}),
+            ...(dependsOn.length > 0 ? { dependsOn } : {}),
+            ...(profiles.length > 0 ? { profiles } : {}),
+            ...(profiles.length > 0 && activeProfileId ? { activeProfileId } : {}),
+            ...(actions.length > 0 ? { actions } : {}),
           };
         });
 
       return { id, name, rootDir, services };
     });
 
+  const rawPresets = Array.isArray(obj.presets) ? obj.presets : [];
+  const usedPresetIds = new Set<string>();
+  const presets: LaunchPresetConfig[] = rawPresets
+    .filter(
+      (pr): pr is Record<string, unknown> =>
+        Boolean(pr && typeof pr === 'object' && !Array.isArray(pr))
+    )
+    .map((pr, prIdx): LaunchPresetConfig | null => {
+      const pName =
+        typeof pr.name === 'string' && pr.name.trim()
+          ? pr.name.trim()
+          : `场景 ${prIdx + 1}`;
+      const refs = Array.isArray(pr.serviceRefs)
+        ? pr.serviceRefs
+            .filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+            .map((r) => r.trim())
+        : [];
+      if (refs.length === 0) return null;
+      let pId =
+        typeof pr.id === 'string' && pr.id.trim()
+          ? pr.id.trim()
+          : normalizeLaunchId(pName, `preset-${prIdx + 1}`);
+      if (usedPresetIds.has(pId)) pId = `${pId}-${prIdx + 1}`;
+      usedPresetIds.add(pId);
+      return { id: pId, name: pName, serviceRefs: refs };
+    })
+    .filter((x): x is LaunchPresetConfig => x !== null);
+
   return {
-    config: { version: 1, title, projects },
+    config: {
+      version: 1,
+      title,
+      projects,
+      ...(presets.length > 0 ? { presets } : {}),
+    },
     parseError: null,
   };
 }
@@ -381,9 +657,87 @@ export function extractLaunchSearchableText(raw: string): string {
     parts.push(proj.name, proj.rootDir);
     for (const svc of proj.services) {
       parts.push(svc.name, svc.command, svc.cwd || '', svc.url || '', svc.port ? String(svc.port) : '');
+      if (svc.actions) {
+        for (const act of svc.actions) {
+          parts.push(act.label, act.command);
+        }
+      }
     }
   }
   return parts.filter(Boolean).join('\n');
+}
+
+export function buildWechatDevToolsActions(projectPath: string): LaunchServiceAction[] {
+  const safePath = (projectPath || '.').trim().replace(/"/g, '\\"');
+  return [
+    {
+      id: 'wx-lite',
+      label: '打开模拟器 (Lite)',
+      command: `wechatide -c MarkLite open_project_window --project "${safePath}" --window-mode liteMode`,
+      runOnStart: true,
+    },
+    {
+      id: 'wx-full',
+      label: '完整 IDE',
+      command: `wechatide -c MarkLite open_project_window --project "${safePath}" --window-mode fullMode`,
+    },
+    {
+      id: 'wx-preview',
+      label: '推手机预览',
+      command: `wechatide -c MarkLite auto_preview --project "${safePath}"`,
+    },
+  ];
+}
+
+export interface LaunchQuickIndexDoc {
+  docKey: string;
+  docFilePath?: string;
+  title: string;
+  updatedAt: number;
+  config: LaunchConfig;
+}
+
+const LAUNCH_QUICK_INDEX_KEY = 'marklite.launch.quickIndex.v1';
+
+export function saveLaunchQuickIndex(
+  docKey: string,
+  docFilePath: string | undefined,
+  config: LaunchConfig
+): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const existing = loadLaunchQuickIndex();
+    const filtered = existing.filter((d) => d.docKey !== docKey);
+    const next: LaunchQuickIndexDoc[] = [
+      {
+        docKey,
+        docFilePath,
+        title: config.title || '本地项目启动台',
+        updatedAt: Date.now(),
+        config,
+      },
+      ...filtered,
+    ].slice(0, 6);
+    window.localStorage.setItem(LAUNCH_QUICK_INDEX_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadLaunchQuickIndex(): LaunchQuickIndexDoc[] {
+  if (typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(LAUNCH_QUICK_INDEX_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is LaunchQuickIndexDoc =>
+        Boolean(item && typeof item === 'object' && typeof item.docKey === 'string' && item.config)
+    );
+  } catch {
+    return [];
+  }
 }
 
 export function formatUptimeLabel(startedAtMs: number | null | undefined, nowMs = Date.now()): string {

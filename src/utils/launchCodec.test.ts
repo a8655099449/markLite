@@ -2,12 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildServiceRuntimeKey,
+  buildWechatDevToolsActions,
   createEmptyLaunchConfig,
   parseLaunchConfig,
+  resolveEffectiveServiceConfig,
   resolveEffectiveServiceUrl,
   resolveServiceCwd,
   serializeLaunchConfig,
   sniffLocalUrlFromLogLine,
+  sortServicesByDependencies,
   stripAnsiCodes,
 } from './launchCodec';
 
@@ -68,4 +71,62 @@ test('stripAnsiCodes, sniffLocalUrlFromLogLine, and resolveEffectiveServiceUrl h
     resolveEffectiveServiceUrl({ port: 3000 }, null),
     'http://localhost:3000'
   );
+});
+
+test('service actions and WeChat DevTools presets round-trip cleanly', () => {
+  const presets = buildWechatDevToolsActions('D:\\projects\\yeshe.booking\\YESpace-miniapp');
+  assert.equal(presets.length, 3);
+  assert.equal(presets[0].runOnStart, true);
+  assert.ok(presets[0].command.includes('--window-mode liteMode'));
+
+  const cfg = createEmptyLaunchConfig('小程序工作台');
+  cfg.projects[0].services[0].actions = presets;
+  const parsed = parseLaunchConfig(serializeLaunchConfig(cfg));
+  assert.equal(parsed.parseError, null);
+  assert.equal(parsed.config.projects[0].services[0].actions?.length, 3);
+  assert.equal(parsed.config.projects[0].services[0].actions?.[0].runOnStart, true);
+  assert.equal(parsed.config.projects[0].services[0].actions?.[2].label, '推手机预览');
+});
+
+test('profiles, dependsOn topological sort, and presets work and round-trip cleanly', () => {
+  const ordered = sortServicesByDependencies([
+    { id: 'web', dependsOn: ['api'] },
+    { id: 'miniapp', dependsOn: ['api'] },
+    { id: 'api' },
+  ]);
+  assert.deepEqual(
+    ordered.map((x) => x.id),
+    ['api', 'web', 'miniapp']
+  );
+
+  // Cyclic dependencies should not hang
+  const cyclic = sortServicesByDependencies([
+    { id: 'a', dependsOn: ['b'] },
+    { id: 'b', dependsOn: ['a'] },
+  ]);
+  assert.equal(cyclic.length, 2);
+
+  const svc = {
+    id: 'mini',
+    name: 'YESpace 小程序',
+    command: 'pnpm dev',
+    profiles: [
+      { id: 'dev', label: 'dev', command: 'pnpm run dev:weapp:dev' },
+      { id: 'local', label: 'local', command: 'pnpm run dev:weapp:local', port: 19093 },
+    ],
+    activeProfileId: 'local',
+    dependsOn: ['api'],
+  };
+  const eff = resolveEffectiveServiceConfig(svc);
+  assert.equal(eff.command, 'pnpm run dev:weapp:local');
+  assert.equal(eff.port, 19093);
+
+  const cfg = createEmptyLaunchConfig('联调台');
+  cfg.projects[0].services.push(svc);
+  cfg.presets = [{ id: 'fullstack', name: '全栈联调', serviceRefs: ['example-project/mini'] }];
+  const reparsed = parseLaunchConfig(serializeLaunchConfig(cfg));
+  assert.equal(reparsed.parseError, null);
+  assert.equal(reparsed.config.presets?.length, 1);
+  assert.equal(reparsed.config.projects[0].services[2].activeProfileId, 'local');
+  assert.deepEqual(reparsed.config.projects[0].services[2].dependsOn, ['api']);
 });

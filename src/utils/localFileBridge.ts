@@ -4125,6 +4125,138 @@ export async function launchClearLogsNative(serviceKey: string): Promise<void> {
   }
 }
 
+export interface LaunchActionSpecNative {
+  serviceKey: string;
+  actionLabel: string;
+  cwd: string;
+  command: string;
+  env?: Record<string, string>;
+}
+
+export interface LaunchActionResultNative {
+  ok: boolean;
+  exitCode: number | null;
+  output: string;
+  timedOut: boolean;
+}
+
+export async function launchRunActionNative(
+  spec: LaunchActionSpecNative
+): Promise<{ ok: boolean; result?: LaunchActionResultNative; error?: string }> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    return { ok: false, error: '当前处于网页预览模式，执行快捷动作需在桌面客户端运行' };
+  }
+  try {
+    const result = await invoke<LaunchActionResultNative>('launch_run_action', {
+      spec: {
+        serviceKey: spec.serviceKey,
+        actionLabel: spec.actionLabel,
+        cwd: spec.cwd,
+        command: spec.command,
+        env: spec.env && Object.keys(spec.env).length > 0 ? spec.env : null,
+      },
+    });
+    return { ok: result.ok, result, error: result.ok ? undefined : result.output || undefined };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export interface LaunchScannedProfileNative {
+  id: string;
+  label: string;
+  command: string;
+  port?: number | null;
+}
+
+export interface LaunchScannedServiceNative {
+  name: string;
+  cwd: string;
+  absCwd: string;
+  command: string;
+  port?: number | null;
+  url?: string | null;
+  autoOpen: boolean;
+  kind: 'frontend' | 'backend' | 'miniapp' | string;
+  profiles: LaunchScannedProfileNative[];
+}
+
+export interface LaunchScannedProjectNative {
+  name: string;
+  rootDir: string;
+  services: LaunchScannedServiceNative[];
+}
+
+export async function launchScanProjectDirNative(
+  rootDir: string
+): Promise<{ ok: boolean; project?: LaunchScannedProjectNative; error?: string }> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    return { ok: false, error: '当前处于网页预览模式，目录自动扫描需在桌面客户端运行' };
+  }
+  try {
+    const project = await invoke<LaunchScannedProjectNative>('launch_scan_project_dir', {
+      rootDir,
+    });
+    return { ok: true, project };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function launchOpenInTerminalNative(
+  cwd: string
+): Promise<{ ok: boolean; error?: string }> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    return { ok: false, error: '当前处于网页预览模式，请在桌面客户端中打开终端' };
+  }
+  try {
+    await invoke<boolean>('launch_open_in_terminal', { cwd });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function launchOpenInEditorNative(
+  cwd: string
+): Promise<{ ok: boolean; error?: string }> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    return { ok: false, error: '当前处于网页预览模式，请在桌面客户端中打开编辑器' };
+  }
+  try {
+    await invoke<boolean>('launch_open_in_editor', { cwd });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function launchListRunningNative(): Promise<LaunchServiceRuntimeState[]> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return [];
+  try {
+    const list = await invoke<LaunchServiceRuntimeState[]>('launch_list_running');
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function launchStopAllNative(): Promise<{ ok: boolean; stopped: number }> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return { ok: false, stopped: 0 };
+  try {
+    const stopped = await invoke<number>('launch_stop_all');
+    return { ok: true, stopped: Number(stopped) || 0 };
+  } catch {
+    return { ok: false, stopped: 0 };
+  }
+}
+
 export function subscribeLaunchLogEvents(
   onBatch: (payload: LaunchLogBatchEventPayload) => void
 ): () => void {

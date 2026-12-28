@@ -275,8 +275,11 @@ import {
 } from './utils/diaryCodec';
 import {
   createEmptyLaunchConfig,
+  parseLaunchConfig,
   serializeLaunchConfig,
+  type LaunchQuickIndexDoc,
 } from './utils/launchCodec';
+import { buildLaunchPaletteCommands } from './utils/launchPaletteCommands';
 import {
   createInitialTodoBoard,
   createTodoOutlineItem,
@@ -6885,8 +6888,30 @@ export default function App() {
     [isEn, showToast, tr]
   );
 
+  const launchQuickDocs = useMemo<LaunchQuickIndexDoc[]>(() => {
+    const openLaunchDocs: LaunchQuickIndexDoc[] = [];
+    for (const d of documents) {
+      if (getDocumentKind(d) !== 'launch') continue;
+      const parsed = parseLaunchConfig(d.content, d.title);
+      if (!parsed.parseError && parsed.config.projects.length > 0) {
+        openLaunchDocs.push({
+          docKey: (d.filePath || d.id).replace(/\\/g, '/').toLowerCase(),
+          docFilePath: d.filePath,
+          title: parsed.config.title,
+          updatedAt: d.updatedAt,
+          config: parsed.config,
+        });
+      }
+    }
+    return openLaunchDocs;
+  }, [documents]);
+
   const paletteCommands = useMemo<PaletteCommandItem[]>(
     () => [
+      ...buildLaunchPaletteCommands({
+        docs: launchQuickDocs.length > 0 ? launchQuickDocs : undefined,
+        onNotify: showToast,
+      }),
       {
         id: 'open-super-toolkit',
         label: tr('打开超级百宝箱（时间戳 / JSON / 编码 / 端口 / IP）', 'Open Super Toolkit (Timestamp / JSON / Hash / Port / IP)'),
@@ -7208,6 +7233,7 @@ export default function App() {
       handleExportEpub,
       handleExportHtml,
       handleExportZipBundle,
+      launchQuickDocs,
       handleFormatActiveJson,
       handleFormatMarkdown,
       handleOpenLocalFile,
