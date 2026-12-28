@@ -2250,6 +2250,9 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                 </button>
               </div>
 
+              {/* Subtle divider between view switcher and utility icons */}
+              <span className="h-4 w-px bg-hairline/80 mx-0.5 shrink-0" aria-hidden="true" />
+
               {/* Inline expandable search */}
               {searchOpen || searchQuery ? (
                 <div className="relative flex items-center">
@@ -2494,8 +2497,8 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                   }}
                   className={`w-7 h-7 rounded-md flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                     board.hidePendingBadge
-                      ? 'text-ink-muted/65 bg-subtle/80 hover:text-ink'
-                      : 'text-accent bg-accent-soft/60 hover:bg-accent-soft'
+                      ? 'text-ink-muted/75 bg-subtle hover:text-ink'
+                      : 'text-ink-muted hover:text-ink hover:bg-subtle'
                   }`}
                 >
                   {board.hidePendingBadge ? (
@@ -2616,12 +2619,12 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
               );
             })}
 
-            <div className="ml-auto flex items-center gap-1.5 shrink-0">
+            <div className="ml-auto flex items-center gap-0.5 shrink-0">
               {hasNarrowingSearchFilter && (
                 <button
                   type="button"
                   onClick={clearNarrowingFilters}
-                  className="px-1.5 py-0.5 rounded text-[11px] text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  className="px-2 py-1 rounded-md text-[11px] text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
                   {tr('清除筛选', 'Clear filters')}
                 </button>
@@ -2634,11 +2637,9 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                   title={
                     allSplitPanesCollapsed
                       ? tr('展开全部分栏', 'Expand all splits')
-                      : anySplitPaneCollapsed
-                        ? tr('折叠全部分栏', 'Collapse all splits')
-                        : tr('折叠全部分栏', 'Collapse all splits')
+                      : tr('折叠全部分栏', 'Collapse all splits')
                   }
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-hairline bg-surface text-ink-secondary hover:text-ink hover:border-accent/50 text-[11px] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-ink-muted hover:text-ink hover:bg-subtle text-[11px] transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
                   {allSplitPanesCollapsed ? (
                     <ChevronRight className="w-3 h-3 shrink-0" aria-hidden="true" />
@@ -2647,8 +2648,8 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                   )}
                   <span>
                     {allSplitPanesCollapsed
-                      ? tr('展开分栏', 'Expand Splits')
-                      : tr('折叠分栏', 'Collapse Splits')}
+                      ? tr('展开分栏', 'Expand')
+                      : tr('折叠分栏', 'Collapse')}
                   </span>
                 </button>
               )}
@@ -2661,7 +2662,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                     '在当前待办中新建一个独立分栏（Split），纵向排布、支持折叠与跨分栏拖拽',
                     'Add a new vertically stacked Split pane with folding and cross-split task drag-and-drop'
                   )}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-hairline bg-surface text-ink-secondary hover:text-ink hover:border-accent/50 text-[11px] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-ink-secondary hover:text-ink hover:bg-subtle text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <SplitColumnsSvg className="w-3 h-3 shrink-0" />
                   <span>{tr('新建分栏', 'New Split')}</span>
@@ -2675,10 +2676,10 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                   '将当前筛选结果一键复制为 Markdown',
                   'Copy currently filtered tasks as Markdown'
                 )}
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   copiedFilteredMd
-                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-medium'
-                    : 'border-hairline bg-surface text-ink-secondary hover:text-ink hover:border-accent/50'
+                    ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-medium'
+                    : 'text-ink-muted hover:text-ink hover:bg-subtle'
                 }`}
               >
                 {copiedFilteredMd ? (
@@ -3823,16 +3824,16 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                       }}
                       className={
                         showSplitChrome
-                          ? `relative rounded-xl border ${
-                              isSplitCollapsed ? 'px-3.5 py-2.5' : 'p-4'
-                            } flex flex-col transition-colors ${
+                          ? `group/split relative rounded-xl border ${
+                              isSplitCollapsed ? 'px-3.5 py-2.5' : 'px-4 py-3.5'
+                            } flex flex-col transition-all ${
                               isTaskDropInsideThisSplit
                                 ? 'border-accent bg-accent/8 ring-2 ring-accent/25'
                                 : isArchivedSplit
-                                  ? 'border-emerald-500/25 bg-subtle/45'
+                                  ? 'border-emerald-500/20 bg-subtle/40'
                                   : isActivePane
-                                    ? 'border-accent/45 bg-surface'
-                                    : 'border-hairline bg-canvas/70 hover:border-hairline'
+                                    ? 'border-hairline bg-surface shadow-2xs'
+                                    : 'border-hairline/70 bg-canvas/70 hover:border-hairline'
                             } ${
                               isSplitBeingDragged
                                 ? 'opacity-45 ring-1 ring-dashed ring-accent/60'
@@ -3884,7 +3885,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                     pane.title
                                   )
                                 }
-                                className="w-5 h-6 rounded flex items-center justify-center text-ink-muted/70 hover:text-ink hover:bg-subtle cursor-grab active:cursor-grabbing shrink-0 select-none"
+                                className="w-5 h-6 rounded flex items-center justify-center text-ink-muted/45 opacity-60 group-hover/split:opacity-100 hover:text-ink hover:bg-subtle cursor-grab active:cursor-grabbing shrink-0 select-none transition-opacity"
                               >
                                 <SixDotGripSvg />
                               </span>
@@ -4002,18 +4003,20 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                         cur === splitId ? null : splitId
                                       );
                                     }}
-                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                                    className={
                                       splitPriOpt
-                                        ? splitPriOpt.pillClass
-                                        : 'border-hairline/80 bg-canvas text-ink-muted hover:text-ink hover:border-accent/45'
-                                    }`}
+                                        ? `inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${splitPriOpt.pillClass}`
+                                        : `w-6 h-6 rounded-md inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-subtle transition-all cursor-pointer shrink-0 ${
+                                            isSplitPriOpen
+                                              ? 'opacity-100 bg-subtle text-ink'
+                                              : 'opacity-0 group-hover/split:opacity-100 focus-visible:opacity-100'
+                                          }`
+                                    }
                                   >
-                                    <Flag className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                    <span>
-                                      {splitPriOpt
-                                        ? tr(splitPriOpt.zh, splitPriOpt.en)
-                                        : tr('优先级', 'Priority')}
-                                    </span>
+                                    <Flag className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                    {splitPriOpt && (
+                                      <span>{tr(splitPriOpt.zh, splitPriOpt.en)}</span>
+                                    )}
                                   </button>
 
                                   {isSplitPriOpen && !readOnly && (
@@ -4108,20 +4111,26 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                               </span>
                             )}
 
-                            <span className="text-[11px] text-ink-muted font-mono tabular-nums whitespace-nowrap shrink-0">
+                            <span className="px-1.5 py-0.5 rounded-md bg-subtle/75 text-[11px] text-ink-muted font-mono tabular-nums whitespace-nowrap shrink-0">
                               {isArchivedSplit
                                 ? tr(
                                     `已完成 ${paneStats.done}/${paneStats.total}`,
                                     `Done ${paneStats.done}/${paneStats.total}`
                                   )
                                 : tr(
-                                    `未完成 ${paneStats.remaining}/${paneStats.total}`,
+                                    `${paneStats.remaining}/${paneStats.total}`,
                                     `${paneStats.remaining}/${paneStats.total}`
                                   )}
                             </span>
                           </div>
 
-                          <div className="flex items-center gap-1 shrink-0">
+                          <div
+                            className={`flex items-center gap-0.5 shrink-0 transition-opacity ${
+                              isConfirmingClose || isThisSplitCopied || isArchivedSplit
+                                ? 'opacity-100'
+                                : 'opacity-0 group-hover/split:opacity-100 focus-within:opacity-100'
+                            }`}
+                          >
                             {isConfirmingClose ? (
                               <>
                                 <button
@@ -4186,17 +4195,16 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                       '添加或编辑分栏描述（复制分栏时自动带入）',
                                       'Add or edit split description (included when copying)'
                                     )}
-                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                                    className={`w-6 h-6 rounded-md inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                                       pane.description?.trim()
-                                        ? 'border-accent/35 bg-accent-soft/50 text-accent'
-                                        : 'border-hairline bg-canvas text-ink-secondary hover:text-ink hover:border-accent/50'
+                                        ? 'text-accent bg-accent-soft/50 hover:bg-accent-soft'
+                                        : 'text-ink-muted hover:text-ink hover:bg-subtle'
                                     }`}
                                   >
                                     <AlignLeft
-                                      className="w-3 h-3 shrink-0"
+                                      className="w-3.5 h-3.5 shrink-0"
                                       aria-hidden="true"
                                     />
-                                    <span>{tr('描述', 'Desc')}</span>
                                   </button>
                                 )}
 
@@ -4218,10 +4226,10 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                     `仅复制「${pane.title}」的优先级、描述与当前筛选待办`,
                                     `Copy priority, description, and filtered tasks from "${pane.title}"`
                                   )}
-                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                                  className={`rounded-md inline-flex items-center justify-center transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                                     isThisSplitCopied
-                                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-medium'
-                                      : 'border-hairline bg-canvas text-ink-secondary hover:text-ink hover:border-accent/50'
+                                      ? 'h-6 px-1.5 gap-1 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 text-[11px] font-medium'
+                                      : 'w-6 h-6 text-ink-muted hover:text-ink hover:bg-subtle'
                                   }`}
                                 >
                                   {isThisSplitCopied ? (
@@ -4233,13 +4241,10 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                       <span>{tr('已复制', 'Copied')}</span>
                                     </>
                                   ) : (
-                                    <>
-                                      <Copy
-                                        className="w-3 h-3 shrink-0"
-                                        aria-hidden="true"
-                                      />
-                                      <span>{tr('复制', 'Copy')}</span>
-                                    </>
+                                    <Copy
+                                      className="w-3.5 h-3.5 shrink-0"
+                                      aria-hidden="true"
+                                    />
                                   )}
                                 </button>
 
@@ -4272,10 +4277,10 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                             'Archive split as completed'
                                           )
                                     }
-                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                                    className={`rounded-md inline-flex items-center justify-center transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                                       isArchivedSplit
-                                        ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/18'
-                                        : 'border-hairline bg-canvas text-ink-secondary hover:text-emerald-600 dark:hover:text-emerald-400 hover:border-emerald-500/45'
+                                        ? 'h-6 px-1.5 gap-1 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/18 text-[11px]'
+                                        : 'w-6 h-6 text-ink-muted hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-subtle'
                                     }`}
                                   >
                                     {isArchivedSplit ? (
@@ -4287,13 +4292,10 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                         <span>{tr('取消归档', 'Restore')}</span>
                                       </>
                                     ) : (
-                                      <>
-                                        <Archive
-                                          className="w-3 h-3 shrink-0"
-                                          aria-hidden="true"
-                                        />
-                                        <span>{tr('归档', 'Archive')}</span>
-                                      </>
+                                      <Archive
+                                        className="w-3.5 h-3.5 shrink-0"
+                                        aria-hidden="true"
+                                      />
                                     )}
                                   </button>
                                 )}
@@ -4314,7 +4316,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
                                       `Close split ${pane.title}`
                                     )}
                                     title={tr('关闭分栏', 'Close split')}
-                                    className="w-6 h-6 rounded-md text-ink-muted hover:text-ink hover:bg-subtle flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                                    className="w-6 h-6 rounded-md text-ink-muted hover:text-red-500 hover:bg-red-500/10 flex items-center justify-center transition-colors cursor-pointer shrink-0"
                                   >
                                     <X className="w-3.5 h-3.5" aria-hidden="true" />
                                   </button>

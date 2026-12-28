@@ -682,21 +682,21 @@ export const MermaidDiagramCard: React.FC<MermaidDiagramCardProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [fullscreenOpen]);
 
-  // Readable auto-fit scale: allow wide multi-subgraph architecture diagrams to fit 100% cleanly in view
+  // Readable auto-fit scale: keep text crisp and legible without squishing diagrams into tiny thumbnails
   const readableFitScale = useMemo(() => {
     if (!model) return 1;
     const rawFit = containerWidth / Math.max(1, model.width);
     const minFloor =
       model.kind === 'flowchart' && model.subgraphs.length > 0
-        ? 0.36
+        ? 0.68
         : model.kind === 'c4' ||
             model.kind === 'kanban' ||
             model.kind === 'sankey' ||
             model.kind === 'packet' ||
             model.kind === 'architecture' ||
             model.kind === 'block'
-          ? 0.5
-          : 0.72;
+          ? 0.65
+          : 0.78;
     return Math.max(minFloor, Math.min(1, Number(rawFit.toFixed(2))));
   }, [containerWidth, model]);
 

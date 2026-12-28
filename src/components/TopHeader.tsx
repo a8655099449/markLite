@@ -389,6 +389,53 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
     };
   }, []);
 
+  // Automatically scroll the active document tab into view whenever selection or tab list changes
+  useEffect(() => {
+    if (!activeDocId || draggedTabId) return;
+    const rafId = window.requestAnimationFrame(() => {
+      const container = tabListRef.current;
+      if (!container) return;
+      const tabEls = container.querySelectorAll<HTMLElement>('[data-doc-tab-id]');
+      let activeEl: HTMLElement | null = null;
+      for (let i = 0; i < tabEls.length; i += 1) {
+        if (tabEls[i].dataset.docTabId === activeDocId) {
+          activeEl = tabEls[i];
+          break;
+        }
+      }
+      if (!activeEl) return;
+
+      const containerRect = container.getBoundingClientRect();
+      const tabRect = activeEl.getBoundingClientRect();
+      if (containerRect.width <= 0 || tabRect.width <= 0) return;
+
+      const margin = Math.min(28, Math.round(containerRect.width * 0.08));
+      const isVisibleLeft = tabRect.left >= containerRect.left + margin;
+      const isVisibleRight = tabRect.right <= containerRect.right - margin;
+      if (isVisibleLeft && isVisibleRight) return;
+
+      const relativeLeft = tabRect.left - containerRect.left + container.scrollLeft;
+      let targetScrollLeft = container.scrollLeft;
+      if (tabRect.width >= containerRect.width - margin * 2) {
+        targetScrollLeft = relativeLeft;
+      } else if (!isVisibleLeft) {
+        targetScrollLeft = Math.max(0, relativeLeft - margin);
+      } else if (!isVisibleRight) {
+        targetScrollLeft = Math.max(
+          0,
+          relativeLeft + tabRect.width - containerRect.width + margin
+        );
+      }
+
+      if (typeof container.scrollTo === 'function') {
+        container.scrollTo({ left: targetScrollLeft, behavior: 'smooth' });
+      } else {
+        container.scrollLeft = targetScrollLeft;
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [activeDocId, documents.length, draggedTabId]);
+
   const startRenameTab = (doc: MarkdownDocument) => {
     setEditingTabId(doc.id);
     setDraftTitle(doc.title || '');

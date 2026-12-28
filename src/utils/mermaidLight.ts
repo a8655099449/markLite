@@ -363,8 +363,9 @@ interface TokenizedChain {
  * characters inside quotes `"..."` or node bracket enclosures `[...]`, `(...)`, `{...}`.
  */
 function parseFlowchartChainLine(line: string): TokenizedChain | null {
+  // Match labeled bidirectional arrows first, then labeled unidirectional/undirected arrows, then bare arrows.
   const arrowRegex =
-    /<-->|<-\.->|<==>|-->\s*\|([^|]*)\||-\.->\s*\|([^|]*)\||==>\s*\|([^|]*)\||---\s*\|([^|]*)\||--\s+([^-\n][^>\n]*?)\s+-->|-\.\s+([^.\n]+?)\s+\.->|==\s+([^=\n]+?)\s+==>|-->|-\.->|==>|---|-\.-|===/g;
+    /<-->\s*\|([^|]*)\||<-\.->\s*\|([^|]*)\||<==>\s*\|([^|]*)\||<--\s+([^-\n][^>\n]*?)\s+-->|<-\.\s+([^.\n]+?)\s+\.->|<==\s+([^=\n]+?)\s+==>|-->\s*\|([^|]*)\||-\.->\s*\|([^|]*)\||==>\s*\|([^|]*)\||---\s*\|([^|]*)\||-\.-\s*\|([^|]*)\||===\s*\|([^|]*)\||--\s+([^-\n][^>\n]*?)\s+-->|-\.\s+([^.\n]+?)\s+\.->|==\s+([^=\n]+?)\s+==>|<\-\->|<-\.->|<==>|-->|-\.->|==>|---|-\.-|===/g;
 
   // Compute bracket/quote depth at each index so arrows inside node labels (e.g. `<br/>` or `"A --> B"`) are ignored
   const depthAt = new Int32Array(line.length);
@@ -402,16 +403,13 @@ function parseFlowchartChainLine(line: string): TokenizedChain | null {
   while ((m = arrowRegex.exec(line)) !== null) {
     if (depthAt[m.index] > 0) continue;
     const rawOp = m[0];
-    const rawLabel = (
-      m[1] ??
-      m[2] ??
-      m[3] ??
-      m[4] ??
-      m[5] ??
-      m[6] ??
-      m[7] ??
-      ''
-    ).trim();
+    let rawLabel = '';
+    for (let gi = 1; gi < m.length; gi += 1) {
+      if (m[gi] !== undefined) {
+        rawLabel = m[gi].trim();
+        break;
+      }
+    }
     matches.push({
       start: m.index,
       end: m.index + rawOp.length,
@@ -1013,12 +1011,14 @@ export function parseMermaidLight(source: string): MermaidModel | null {
         internalEdges,
         sgDir,
         {
-          maxCrossPx: internalEdges.length === 0 ? 1560 : 960,
-          maxPerRow: internalEdges.length === 0 ? 6 : 4,
-          gapCross: internalEdges.length === 0 ? 14 : 20,
+          // Keep multi-node flat subgraphs (e.g. 6-service SaaS layer) in a compact 3-column grid
+          // so the overall diagram stays ~750-860px wide and readable at ~100% scale.
+          maxCrossPx: internalEdges.length === 0 ? 840 : 860,
+          maxPerRow: internalEdges.length === 0 ? 3 : 3,
+          gapCross: internalEdges.length === 0 ? 16 : 20,
           gapMain: internalEdges.some((e) => e.hasLabel) ? 62 : 46,
-          gapWrapped: 22,
-          padX: SG_PAD_X + (hasSkipToOutside ? 18 : 0),
+          gapWrapped: 18,
+          padX: SG_PAD_X + (hasSkipToOutside ? 20 : 0),
           padY: SG_PAD_TOP,
         }
       );
@@ -1298,14 +1298,28 @@ export function parseMermaidLight(source: string): MermaidModel | null {
           const obsMinX = Math.min(...blockingNodes.map((n) => n.x));
           const obsMaxX = Math.max(...blockingNodes.map((n) => n.x + n.width));
           const obsBottom = Math.max(...blockingNodes.map((n) => n.y + n.height));
+          const srcSgId = !e.fromIsSubgraph ? nodeMap.get(e.from)?.subgraphId : undefined;
+          const dstSgId = !e.toIsSubgraph ? nodeMap.get(e.to)?.subgraphId : undefined;
+          const srcSgBox = srcSgId ? sgBoxMap.get(srcSgId) : undefined;
+          const dstSgBox = dstSgId && dstSgId !== srcSgId ? sgBoxMap.get(dstSgId) : undefined;
+
           const goLeft = x2 <= (obsMinX + obsMaxX) / 2;
-          const xClear = goLeft ? obsMinX - 18 : obsMaxX + 18;
+          const xClear = goLeft
+            ? Math.min(obsMinX - 18, srcSgBox ? srcSgBox.x + 12 : obsMinX - 18)
+            : Math.max(obsMaxX + 18, srcSgBox ? srcSgBox.x + srcSgBox.width - 12 : obsMaxX + 18);
           const yStepOut = y1 + 14;
-          const gutterTop = Math.max(obsBottom + 14, y1 + 24);
-          const gutterY =
-            y2 > gutterTop + 18
-              ? Math.round((gutterTop + y2) / 2)
-              : Math.round(y2 - 18);
+          const channelTop = srcSgBox && srcSgId !== dstSgId ? srcSgBox.y + srcSgBox.height : obsBottom;
+          const channelBottom = dstSgBox ? dstSgBox.y : y2;
+          let gutterY: number;
+          if (channelBottom > channelTop + 16) {
+            gutterY = Math.round((channelTop + channelBottom) / 2);
+          } else {
+            const gutterTop = Math.max(obsBottom + 14, y1 + 24);
+            gutterY =
+              y2 > gutterTop + 18
+                ? Math.round((gutterTop + y2) / 2)
+                : Math.round(y2 - 18);
+          }
 
           e.waypoints = [
             { x: x1, y: y1 },
@@ -1320,20 +1334,35 @@ export function parseMermaidLight(source: string): MermaidModel | null {
             y: gutterY,
           };
         } else if (Math.abs(x1 - x2) <= 3) {
+          const srcSg = !e.fromIsSubgraph ? nodeMap.get(e.from)?.subgraphId : undefined;
+          const dstSg = !e.toIsSubgraph ? nodeMap.get(e.to)?.subgraphId : undefined;
+          const srcBox = srcSg ? sgBoxMap.get(srcSg) : undefined;
+          const dstBox = dstSg && dstSg !== srcSg ? sgBoxMap.get(dstSg) : undefined;
+          let lblY = Math.round((y1 + y2) / 2);
+          if (downward && srcBox && dstBox && dstBox.y > srcBox.y + srcBox.height + 14) {
+            lblY = Math.round((srcBox.y + srcBox.height + dstBox.y) / 2);
+          } else if (downward && e.fromIsSubgraph && dstBox && dstBox.y > y1 + 14) {
+            lblY = Math.round((y1 + dstBox.y) / 2);
+          } else if (downward && srcBox && e.toIsSubgraph && y2 > srcBox.y + srcBox.height + 14) {
+            lblY = Math.round((srcBox.y + srcBox.height + y2) / 2);
+          }
           e.waypoints = [
             { x: x1, y: y1 },
             { x: x1, y: y2 },
           ];
-          e.labelPos = { x: x1, y: Math.round((y1 + y2) / 2) };
+          e.labelPos = { x: x1, y: lblY };
         } else {
           const srcSg = !e.fromIsSubgraph ? nodeMap.get(e.from)?.subgraphId : undefined;
           const dstSg = !e.toIsSubgraph ? nodeMap.get(e.to)?.subgraphId : undefined;
+          const srcBox = srcSg ? sgBoxMap.get(srcSg) : undefined;
+          const dstBox = dstSg && dstSg !== srcSg ? sgBoxMap.get(dstSg) : undefined;
           let midY = Math.round((y1 + y2) / 2);
-          if (downward && srcSg && srcSg !== dstSg) {
-            const srcBox = sgBoxMap.get(srcSg);
-            if (srcBox && srcBox.y + srcBox.height < y2 - 12) {
-              midY = Math.round((srcBox.y + srcBox.height + y2) / 2);
-            }
+          if (downward && srcBox && dstBox && dstBox.y > srcBox.y + srcBox.height + 16) {
+            midY = Math.round((srcBox.y + srcBox.height + dstBox.y) / 2);
+          } else if (downward && srcBox && srcSg !== dstSg && srcBox.y + srcBox.height < y2 - 12) {
+            midY = Math.round((srcBox.y + srcBox.height + y2) / 2);
+          } else if (downward && dstBox && srcSg !== dstSg && dstBox.y > y1 + 12) {
+            midY = Math.round((y1 + dstBox.y) / 2);
           }
           const stagger = outList.length > 1 ? (outSlot - (outList.length - 1) / 2) * 10 : 0;
           midY = Math.max(minY + 14, Math.min(maxY - 14, Math.round(midY + stagger)));

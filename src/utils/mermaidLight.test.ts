@@ -445,3 +445,59 @@ test('parseMermaidLight supports all remaining official Mermaid diagram types', 
   assert.equal(zen.messages.length, 3);
   assert.equal(zen.messages[2].dashed, true);
 });
+
+test('flowchart bidirectional labeled arrows (<-->|label| / <-.->|label|) parse cleanly without phantom nodes and keep flat 6-node subgraphs compact', () => {
+  const arch = `flowchart TD
+    subgraph Touch["业主触达层（大华统一入口）"]
+      A["大华物业自有小程序 / App<br/>（业主统一入口与身份体系）"]
+      B["大华专属 SaaS 租户定制小程序 / 标准 H5<br/>（自有 AppID / 品牌门面 / 免密拉起）"]
+      A -->|"跳转定制小程序 / 嵌入 H5（方案一）"| B
+    end
+    subgraph Access["双模式接入层"]
+      M1["方案一（推荐）：SaaS 定制小程序 / H5 集成<br/>一次性免密票据 (Ticket) + 全功能开箱即用"]
+      M2["方案二：云云开放接口对接<br/>/api/open/v1/**（S2S 签名鉴权 + 脱敏主体）"]
+    end
+    subgraph SaaS["邺廷私享智慧会所 SaaS 平台（核心业务中台）"]
+      S1["多租户 / 多项目隔离架构"]
+      S2["空间排期与预约规则引擎<br/>（独占型 / 并发限流 / 配额 / 冲突控制）"]
+      S3["社群活动与课程场次中心"]
+      S4["会所增值服务（餐饮点单 / 反馈）"]
+      S5["动态通行码与核销签到中心"]
+      S6["Web 运营管理后台与数据看板"]
+    end
+    subgraph Hardware["现场硬件与外部协同"]
+      SCREEN["会所门口电子屏 + 门禁一体<br/>（外网直连云端，免小区本地服务器）"]
+      IOT["第三方 IoT 平台（如涂鸦）<br/>（按需云云接口协同）"]
+    end
+    B --> M1
+    A <-->|"后端或 IoT 转发调用（方案二）"| M2
+    M1 <--> SaaS
+    M2 <--> SaaS
+    SaaS <-->|"外网加密长连 / 状态同步与核验开门"| SCREEN
+    SaaS <-.->|"云云协议按需对接"| IOT`;
+
+  const model = parseMermaidLight(arch);
+  assert.ok(model && model.kind === 'flowchart');
+
+  // No phantom nodes containing pipe labels (e.g. `|"..."| M2`)
+  assert.equal(model.nodes.length, 12);
+  for (const n of model.nodes) {
+    assert.ok(!n.label.includes('|'), `Node label must not swallow arrow label: ${n.label}`);
+  }
+
+  // All 3 bidirectional labeled edges extracted accurately
+  const toM2 = model.edges.find((e) => e.from === 'A' && e.to === 'M2');
+  const toScreen = model.edges.find((e) => e.from === 'SaaS' && e.to === 'SCREEN');
+  const toIot = model.edges.find((e) => e.from === 'SaaS' && e.to === 'IOT');
+  assert.ok(toM2 && toM2.bidirectional && toM2.label === '后端或 IoT 转发调用（方案二）');
+  assert.ok(toScreen && toScreen.bidirectional && toScreen.label === '外网加密长连 / 状态同步与核验开门');
+  assert.ok(toIot && toIot.bidirectional && toIot.dashed && toIot.label === '云云协议按需对接');
+
+  // Hardware subgraph sits strictly below SaaS instead of floating as an orphan beside Touch
+  const sgSaaS = model.subgraphs.find((s) => s.id === 'SaaS')!;
+  const sgHardware = model.subgraphs.find((s) => s.id === 'Hardware')!;
+  assert.ok(sgSaaS.y + sgSaaS.height < sgHardware.y, 'Hardware subgraph must stay strictly below SaaS');
+
+  // 6-node SaaS subgraph wraps into compact 3x2 grid so total diagram stays comfortably readable (<= 1000px)
+  assert.ok(model.width <= 1000, `Expected compact architecture diagram width <= 1000px, got ${model.width}px`);
+});
