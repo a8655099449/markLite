@@ -64,6 +64,7 @@ const AppPackageViewer = lazy(() =>
 );
 const TodoBoardViewer = lazy(() => import('./components/TodoBoardViewer'));
 const DiaryViewer = lazy(() => import('./components/DiaryViewer'));
+const LaunchBoardViewer = lazy(() => import('./components/LaunchBoardViewer'));
 const DxfViewer = lazy(() => import('./components/DxfViewer'));
 const HarViewer = lazy(() => import('./components/HarViewer'));
 const SpreadsheetViewer = lazy(() => import('./components/SpreadsheetViewer'));
@@ -273,6 +274,10 @@ import {
   serializeDiaryDocument,
 } from './utils/diaryCodec';
 import {
+  createEmptyLaunchConfig,
+  serializeLaunchConfig,
+} from './utils/launchCodec';
+import {
   createInitialTodoBoard,
   createTodoOutlineItem,
   isBlankPlaceholderBoard,
@@ -472,7 +477,7 @@ async function collectUploadFilesFromWorkspaceFolder(
         }
         if (rel && isSyncableRepoPath(rel).allowed) {
           const kind = getDocumentKind(doc);
-          if (kind === 'markdown' || kind === 'todo' || kind === 'diary') {
+          if (kind === 'markdown' || kind === 'todo' || kind === 'diary' || kind === 'launch') {
             byPath.set(rel, encoder.encode(doc.content));
           }
         }
@@ -539,7 +544,7 @@ async function collectUploadFilesFromWorkspaceFolder(
     const usedNames = new Set<string>();
     for (const doc of openDocuments) {
       const kind = getDocumentKind(doc);
-      if (kind !== 'markdown' && kind !== 'todo' && kind !== 'diary') {
+      if (kind !== 'markdown' && kind !== 'todo' && kind !== 'diary' && kind !== 'launch') {
         continue;
       }
       const ext =
@@ -547,9 +552,11 @@ async function collectUploadFilesFromWorkspaceFolder(
           ? '.todo'
           : kind === 'diary'
             ? '.diary'
-            : doc.filePath && /\.[a-z0-9]+$/i.test(doc.filePath)
-              ? doc.filePath.slice(doc.filePath.lastIndexOf('.'))
-              : '.md';
+            : kind === 'launch'
+              ? '.launch'
+              : doc.filePath && /\.[a-z0-9]+$/i.test(doc.filePath)
+                ? doc.filePath.slice(doc.filePath.lastIndexOf('.'))
+                : '.md';
       const rawStem = (doc.title || 'untitled')
         .replace(/[\\/:*?"<>|]+/g, '-')
         .trim() || 'untitled';
@@ -1237,7 +1244,7 @@ export default function App() {
           }
           // Keep localStorage under 5MB quota; full content is persisted safely in IndexedDB
           if (
-            (kind === 'sheet' || kind === 'docx' || kind === 'todo' || kind === 'diary') &&
+            (kind === 'sheet' || kind === 'docx' || kind === 'todo' || kind === 'diary' || kind === 'launch') &&
             d.content.length > 220000
           ) {
             return { ...d, content: '' };
@@ -1268,7 +1275,7 @@ export default function App() {
             return { ...d, content: d.content.slice(0, 24000) };
           }
           if (
-            (kind === 'sheet' || kind === 'docx' || kind === 'todo' || kind === 'diary') &&
+            (kind === 'sheet' || kind === 'docx' || kind === 'todo' || kind === 'diary' || kind === 'launch') &&
             d.content.length > 220000
           ) {
             return { ...d, content: '' };
@@ -2459,6 +2466,24 @@ export default function App() {
           return [...prev, newDoc];
         });
         setMode('preview');
+      } else if (typeId === 'launch') {
+        setDocuments((prev) => {
+          const launchCount = prev.filter((d) => getDocumentKind(d) === 'launch').length;
+          const base = isEn ? 'Project Launcher' : '项目启动台';
+          const title = launchCount === 0 ? base : `${base} ${launchCount + 1}`;
+          createdTitle = title;
+          const newDoc: MarkdownDocument = {
+            id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            title,
+            docKind: 'launch',
+            content: serializeLaunchConfig(createEmptyLaunchConfig(title)),
+            updatedAt: Date.now(),
+            isDirty: false,
+          };
+          setActiveDocId(newDoc.id);
+          return [...prev, newDoc];
+        });
+        setMode('preview');
       } else {
         const opt = getCreatableFileTypeOption(typeId);
         const baseStem = getOptionDefaultStem(opt, appLang);
@@ -3362,6 +3387,60 @@ export default function App() {
         }
       }
 
+      if (kind === 'launch') {
+        try {
+          const bytes = encodeTextWithEncoding(targetDoc.content, 'UTF-8');
+          const mimeType = 'application/json';
+          const res = await saveBinaryDocumentToLocal({
+            docId: targetDoc.id,
+            existingPath: targetDoc.filePath,
+            defaultName: targetDoc.title || '项目启动台',
+            ext: 'launch',
+            mimeType,
+            description: '项目启动台 (.launch)',
+            bytes,
+            forceSaveAs,
+            defaultDocDir: settings.defaultDocDir,
+            onDownloadFallback: (filename, raw) =>
+              triggerBinaryDownload(filename, mimeType, raw),
+          });
+          if (!res.saved) return false;
+          if (res.path) {
+            recordRecentFile(res.name || targetDoc.title, res.path);
+          }
+          recordDocumentSnapshot({
+            docId: targetDoc.id,
+            filePath: res.path ?? targetDoc.filePath,
+            title: res.name || targetDoc.title,
+            docKind: 'launch',
+            content: targetDoc.content,
+            reason: 'manual',
+          });
+          setDocuments((prev) =>
+            prev.map((d) =>
+              d.id === targetDoc.id
+                ? {
+                    ...d,
+                    filePath: res.path ?? d.filePath,
+                    title: res.name || d.title,
+                    isDirty: false,
+                    updatedAt: Date.now(),
+                  }
+                : d
+            )
+          );
+          showToast(
+            res.path
+              ? `已保存启动台：${res.path}`
+              : `已保存启动台：${res.name || targetDoc.title}.launch`
+          );
+          return true;
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : '保存启动台配置失败');
+          return false;
+        }
+      }
+
       if (kind === 'sheet') {
         try {
           const wb = deserializeWorkbookState(targetDoc.content, targetDoc.title);
@@ -3944,7 +4023,7 @@ export default function App() {
       if (paths.length === 0) return;
 
       const supportedExtRe =
-        /\.(md|markdown|txt|docx|xlsx|csv|tsv|epub|ipa|apk|todo|diary|dxf|har|json|ya?ml|toml|ini|log|zip|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i;
+        /\.(md|markdown|txt|docx|xlsx|csv|tsv|epub|ipa|apk|todo|diary|launch|dxf|har|json|ya?ml|toml|ini|log|zip|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i;
       const supportedPaths = paths.filter((p) => supportedExtRe.test(p));
       if (supportedPaths.length === 0) {
         showToast(
@@ -4166,7 +4245,7 @@ export default function App() {
           relativeSubDir: inferredRelSubDir || undefined,
         });
         openDocumentPayload(opened);
-        if (opened.docKind === 'todo' || opened.docKind === 'diary') {
+        if (opened.docKind === 'todo' || opened.docKind === 'diary' || opened.docKind === 'launch') {
           setMode('preview');
         } else if (/\.(json|ya?ml|toml|ini)$/i.test(opened.path || '')) {
           setMode('source');
@@ -4248,7 +4327,7 @@ export default function App() {
             fileType: effectiveType,
           });
           openDocumentPayload(opened);
-          if (opened.docKind === 'todo' || opened.docKind === 'diary') {
+          if (opened.docKind === 'todo' || opened.docKind === 'diary' || opened.docKind === 'launch') {
             setMode('preview');
           } else if (/\.(json|ya?ml|toml|ini)$/i.test(opened.path || '')) {
             setMode('source');
@@ -4294,6 +4373,10 @@ export default function App() {
 
   const handleCreateDiaryDoc = useCallback(() => {
     void handleSmartCreateFile('diary');
+  }, [handleSmartCreateFile]);
+
+  const handleCreateLaunchDoc = useCallback(() => {
+    void handleSmartCreateFile('launch');
   }, [handleSmartCreateFile]);
 
   const handleCreateDocByType = useCallback(
@@ -6868,6 +6951,16 @@ export default function App() {
         run: handleCreateDiaryDoc,
       },
       {
+        id: 'new-launch',
+        label: tr('新建项目启动台 (.launch)', 'New Project Launcher (.launch)'),
+        description: tr(
+          '可视化管理本地前后端服务，支持一键启停、端口占用检测与实时日志',
+          'Visual launcher for local dev services with one-click start/stop, port check & live logs'
+        ),
+        keywords: ['launch', 'launcher', 'project', 'service', 'dev', 'start', 'port', '启动', '启动台', '服务', '前后端', '端口'],
+        run: handleCreateLaunchDoc,
+      },
+      {
         id: 'export-epub',
         label: tr(
           '导出当前文稿为 EPUB 电子书 (.epub)',
@@ -7175,7 +7268,8 @@ export default function App() {
         activeDocKind === 'dxf' ||
         activeDocKind === 'har' ||
         activeDocKind === 'todo' ||
-        activeDocKind === 'diary'
+        activeDocKind === 'diary' ||
+        activeDocKind === 'launch'
       ) {
         for (const imgFile of imageFiles) {
           void handleImportFile(imgFile);
@@ -7189,7 +7283,7 @@ export default function App() {
     }
 
     const docFile = files.find((f) =>
-      /\.(md|markdown|txt|docx|xlsx|csv|tsv|epub|ipa|apk|todo|diary|dxf|har|json|ya?ml|toml|ini|log|zip|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i.test(
+      /\.(md|markdown|txt|docx|xlsx|csv|tsv|epub|ipa|apk|todo|diary|launch|dxf|har|json|ya?ml|toml|ini|log|zip|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i.test(
         f.name
       )
     );
@@ -7240,10 +7334,10 @@ export default function App() {
       <input
         ref={browserFileInputRef}
         type="file"
-        accept=".md,.markdown,.txt,.docx,.xlsx,.csv,.tsv,.epub,.ipa,.apk,.todo,.diary,.dxf,.har,.json,.yaml,.yml,.toml,.ini,.log,.zip,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.ico,.avif"
+        accept=".md,.markdown,.txt,.docx,.xlsx,.csv,.tsv,.epub,.ipa,.apk,.todo,.diary,.launch,.dxf,.har,.json,.yaml,.yml,.toml,.ini,.log,.zip,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.ico,.avif"
         aria-label={tr(
-          '打开本地文档（Markdown / 待办卡片 / 日记本 / CAD 图纸 / Word / 表格 / EPUB / IPA / APK / PDF / 配置 / ZIP）',
-          'Open local file (Markdown / Todo / Diary / CAD / Word / Spreadsheet / EPUB / IPA / APK / PDF / Config / ZIP)'
+          '打开本地文档（Markdown / 项目启动台 / 待办卡片 / 日记本 / CAD 图纸 / Word / 表格 / EPUB / IPA / APK / PDF / 配置 / ZIP）',
+          'Open local file (Markdown / Launcher / Todo / Diary / CAD / Word / Spreadsheet / EPUB / IPA / APK / PDF / Config / ZIP)'
         )}
         className="hidden"
         onChange={(e) => {
@@ -7326,6 +7420,7 @@ export default function App() {
             onCreateSheetDoc={handleCreateSheetDoc}
             onCreateTodoDoc={handleCreateTodoDoc}
             onCreateDiaryDoc={handleCreateDiaryDoc}
+            onCreateLaunchDoc={handleCreateLaunchDoc}
             onCreateFileByType={handleCreateDocByType}
             onCloseDoc={requestCloseDoc}
             onCloseOtherDocs={handleCloseOtherDocs}
@@ -8216,6 +8311,49 @@ export default function App() {
               </div>
             )}
 
+            {activeDocKind === 'launch' && (
+              <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
+                {mode === 'source' ? (
+                  <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+                    <SourceEditor
+                      ref={sourceEditorRef}
+                      docId={activeDoc.id}
+                      language="json"
+                      value={activeDoc.content}
+                      onChange={(next) => {
+                        if (!activeDoc.readOnly) {
+                          updateDocumentContent(activeDoc.id, next);
+                        }
+                      }}
+                      showLineNumbers={true}
+                      canvasWidth={settings.canvasWidth}
+                      searchMatches={sourceSearchMatches}
+                      activeSearchMatchIndex={safeMatchIndex}
+                    />
+                  </div>
+                ) : (
+                  <Suspense
+                    fallback={
+                      <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
+                        {tr('正在加载项目启动台...', 'Loading project launcher...')}
+                      </div>
+                    }
+                  >
+                    <LaunchBoardViewer
+                      docId={activeDoc.id}
+                      title={activeDoc.title}
+                      content={activeDoc.content}
+                      docFilePath={activeDoc.filePath}
+                      readOnly={activeDoc.readOnly}
+                      onChange={(next) => updateDocumentContent(activeDoc.id, next)}
+                      onSwitchToSource={() => setMode('source')}
+                      onNotify={showToast}
+                    />
+                  </Suspense>
+                )}
+              </div>
+            )}
+
             {activeDocKind === 'markdown' && (
               <div className="print-canvas flex-1 min-w-0 min-h-0 flex flex-col">
                 {(isStructuredTextFileName(activeDoc.filePath || activeDoc.title) ||
@@ -8750,7 +8888,12 @@ export default function App() {
                               '日记本内置左侧月历与时间轴目录，可按日期、#标签快速跳转',
                               'Use the left month calendar and timeline inside the Journal view to browse entries'
                             )
-                          : tr('当前文档暂无标题大纲', 'No headings in current document')
+                          : activeDocKind === 'launch'
+                            ? tr(
+                                '项目启动台支持一键启停前后端服务、端口状态检测与实时日志查看',
+                                'Launch Board manages local dev services with live logs & port detection'
+                              )
+                            : tr('当前文档暂无标题大纲', 'No headings in current document')
             }
             showBacklinksTab={activeDocKind === 'markdown'}
             backlinks={activeBacklinks}
@@ -9062,8 +9205,8 @@ export default function App() {
                     epubViewerRef.current?.jumpToChapter(hit.chapterIndex);
                   } else if (hit.docKind === 'docx') {
                     wordEditorRef.current?.focus();
-                  } else if (hit.docKind === 'todo' || hit.docKind === 'diary') {
-                    // TodoBoardViewer / DiaryViewer displays structured items directly
+                  } else if (hit.docKind === 'todo' || hit.docKind === 'diary' || hit.docKind === 'launch') {
+                    // Structured viewers display items directly
                   } else if (mode === 'preview') {
                     directPreviewRef.current?.scrollToLineSilent(hit.line);
                   } else {
@@ -9133,8 +9276,8 @@ export default function App() {
                 epubViewerRef.current?.jumpToChapter(hit.chapterIndex);
               } else if (hit.docKind === 'docx') {
                 wordEditorRef.current?.focus();
-              } else if (hit.docKind === 'todo' || hit.docKind === 'diary') {
-                // TodoBoardViewer / DiaryViewer displays structured items directly
+              } else if (hit.docKind === 'todo' || hit.docKind === 'diary' || hit.docKind === 'launch') {
+                // Structured viewers display items directly
               } else if (mode === 'preview') {
                 directPreviewRef.current?.scrollToLineSilent(hit.line);
               } else {

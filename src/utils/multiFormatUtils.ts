@@ -1,5 +1,6 @@
 import type { DocKind, MarkdownDocument } from '../types/editor';
 import { getDocumentKind } from './docType';
+import { extractLaunchSearchableText } from './launchCodec';
 import { findTextMatches, type FindTextOptions } from './markdown';
 import {
   colIndexToLetters,
@@ -1088,6 +1089,33 @@ export function searchOpenDocumentClean(
         });
       return { totalMatches: matches.length, hits: rawHits };
     }
+  }
+
+  if (kind === 'launch') {
+    const searchable = extractLaunchSearchableText(doc.content || '');
+    const sourceText = searchable || doc.content || '';
+    const matches = findTextMatches(sourceText, query, options);
+    const hits: UnifiedDocSearchHit[] = matches.slice(0, maxHits).map((m) => {
+      const lineStart =
+        sourceText.lastIndexOf('\n', Math.max(0, m.start - 1)) + 1;
+      const nextNl = sourceText.indexOf('\n', m.start);
+      const lineEnd = nextNl === -1 ? sourceText.length : nextNl;
+      const lineNum = sourceText.slice(0, lineStart).split('\n').length;
+      return {
+        docId: doc.id,
+        docKind: kind,
+        filePath: doc.filePath,
+        docTitle: title,
+        line: lineNum,
+        start: m.start,
+        end: m.end,
+        lineText: sourceText.slice(lineStart, lineEnd),
+        colStart: m.start - lineStart,
+        colEnd: Math.min(lineEnd - lineStart, m.end - lineStart),
+        locationLabel: '启动配置',
+      };
+    });
+    return { totalMatches: matches.length, hits };
   }
 
   // Image: search title / path metadata only

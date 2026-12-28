@@ -2,6 +2,7 @@ import { isEnglishLanguage, type AppLanguage } from '../i18n';
 import type { DocKind } from '../types/editor';
 import { createBlankDocxHtml } from './docxCodec';
 import { createInitialDiaryDocument, serializeDiaryDocument } from './diaryCodec';
+import { createEmptyLaunchConfig, serializeLaunchConfig } from './launchCodec';
 import { createBlankWorkbook, serializeWorkbookState } from './sheetCodec';
 import { createInitialTodoBoard, serializeTodoBoard } from './todoCodec';
 
@@ -9,6 +10,7 @@ export type CreatableFileTypeId =
   | 'md'
   | 'todo'
   | 'diary'
+  | 'launch'
   | 'docx'
   | 'xlsx'
   | 'txt'
@@ -88,6 +90,24 @@ export const CREATABLE_FILE_TYPES: readonly CreatableFileTypeOption[] = [
     defaultStemEn: 'Journal',
     description: '按日历与时间轴归档的个人日记本，支持心情天气与附图',
     descriptionEn: 'Personal journal with month calendar, mood, weather & photos',
+    isBinaryOnDisk: false,
+    mimeType: 'application/json;charset=utf-8',
+  },
+  {
+    id: 'launch',
+    label: '项目启动台',
+    labelEn: 'Project Launcher',
+    shortLabel: '启动台',
+    shortLabelEn: 'Launcher',
+    chipLabel: '启动',
+    chipLabelEn: 'Launch',
+    ext: '.launch',
+    docKind: 'launch',
+    sampleFileName: 'workspace.launch',
+    defaultStem: '项目启动台',
+    defaultStemEn: 'Project Launcher',
+    description: '配置本地前后端服务，可视化一键启停、端口检测与实时日志',
+    descriptionEn: 'Visual launcher for local dev services with live logs & port detection',
     isBinaryOnDisk: false,
     mimeType: 'application/json;charset=utf-8',
   },
@@ -225,6 +245,7 @@ const CREATABLE_EXT_MAP: Record<string, CreatableFileTypeId> = {
   '.markdown': 'md',
   '.todo': 'todo',
   '.diary': 'diary',
+  '.launch': 'launch',
   '.docx': 'docx',
   '.xlsx': 'xlsx',
   '.csv': 'xlsx',
@@ -236,7 +257,7 @@ const CREATABLE_EXT_MAP: Record<string, CreatableFileTypeId> = {
 };
 
 const KNOWN_TEXT_OR_DOC_EXT_RE =
-  /\.(md|markdown|todo|diary|docx|xlsx|csv|tsv|txt|json|ya?ml|toml|ini|log)$/i;
+  /\.(md|markdown|todo|diary|launch|docx|xlsx|csv|tsv|txt|json|ya?ml|toml|ini|log)$/i;
 
 export function getCreatableFileTypeOption(
   typeId: CreatableFileTypeId
@@ -270,6 +291,7 @@ export function resolveDefaultCreatableTypeForFolder(
   if (set.has('docx')) return 'docx';
   if (set.has('todo')) return 'todo';
   if (set.has('diary')) return 'diary';
+  if (set.has('launch')) return 'launch';
   if (set.has('sheet')) return 'xlsx';
   if (set.has('txt')) return 'txt';
   if (set.has('config')) return 'json';
@@ -556,6 +578,8 @@ export function buildInitialContentForFileType(
       return serializeTodoBoard(createInitialTodoBoard(cleanStem));
     case 'diary':
       return serializeDiaryDocument(createInitialDiaryDocument(cleanStem));
+    case 'launch':
+      return serializeLaunchConfig(createEmptyLaunchConfig(cleanStem));
     case 'docx':
       return createBlankDocxHtml(cleanStem);
     case 'xlsx':

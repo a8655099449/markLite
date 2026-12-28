@@ -65,7 +65,7 @@ const GITHUB_API_BASE = 'https://api.github.com';
 const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
 const SYNCABLE_TEXT_EXT_RE =
-  /\.(md|markdown|txt|todo|diary|json|ya?ml|toml|ini|log|csv|tsv|dxf|har)$/i;
+  /\.(md|markdown|txt|todo|diary|launch|json|ya?ml|toml|ini|log|csv|tsv|dxf|har)$/i;
 const SYNCABLE_BINARY_EXT_RE =
   /\.(png|jpe?g|webp|gif|bmp|svg|ico|avif|docx|xlsx)$/i;
 const IGNORED_PATH_SEGMENT_SET = new Set([

@@ -225,6 +225,8 @@ export function decodeOpenedFileFromBytes(
         ? 'todo'
         : docKind === 'diary'
         ? 'diary'
+        : docKind === 'launch'
+        ? 'launch'
         : 'markdown',
     encoding: decoded.encoding,
     truncatedBytes: decoded.truncatedBytes,
@@ -250,6 +252,7 @@ function normalizeTauriOpenedPayload(res: TauriLocalFilePayload): OpenedLocalFil
     res.docKind === 'app' ||
     res.docKind === 'todo' ||
     res.docKind === 'diary' ||
+    res.docKind === 'launch' ||
     res.docKind === 'dxf' ||
     res.docKind === 'har'
       ? res.docKind
@@ -563,11 +566,11 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
         types: [
           {
             description:
-              '全部支持文件（Markdown / 待办卡片 / 日记本 / CAD 图纸 / Word / 表格 / EPUB / PDF / IPA / APK / 配置与日志 / 图片）',
+              '全部支持文件（Markdown / 项目启动台 / 待办卡片 / 日记本 / CAD 图纸 / Word / 表格 / EPUB / PDF / IPA / APK / 配置与日志 / 图片）',
             accept: {
               'text/markdown': ['.md', '.markdown'],
-              'text/plain': ['.txt', '.json', '.har', '.todo', '.diary', '.dxf', '.yaml', '.yml', '.toml', '.ini', '.log', '.csv', '.tsv'],
-              'application/json': ['.json', '.har', '.todo', '.diary'],
+              'text/plain': ['.txt', '.json', '.har', '.todo', '.diary', '.launch', '.dxf', '.yaml', '.yml', '.toml', '.ini', '.log', '.csv', '.tsv'],
+              'application/json': ['.json', '.har', '.todo', '.diary', '.launch'],
               'application/dxf': ['.dxf'],
               'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
               'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
@@ -598,6 +601,13 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
             accept: {
               'application/json': ['.diary'],
               'text/plain': ['.diary'],
+            },
+          },
+          {
+            description: '项目启动台 (.launch)',
+            accept: {
+              'application/json': ['.launch'],
+              'text/plain': ['.launch'],
             },
           },
           {
@@ -666,7 +676,8 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
         decoded.docKind === 'docx' ||
         decoded.docKind === 'sheet' ||
         decoded.docKind === 'todo' ||
-        decoded.docKind === 'diary';
+        decoded.docKind === 'diary' ||
+        decoded.docKind === 'launch';
       return {
         ...decoded,
         browserHandle: isWritableFormat
@@ -3311,6 +3322,8 @@ export async function openDiskFileByPathNative(
         ? 'todo'
         : kind === 'diary'
         ? 'diary'
+        : kind === 'launch'
+        ? 'launch'
         : 'markdown',
     encoding: 'UTF-8',
   };
@@ -3959,4 +3972,197 @@ export async function trimAppWorkingSetNative(): Promise<NativeAppMemoryStatsPay
   } catch {
     return null;
   }
+}
+
+// ============================================================================
+// Project Launcher (.launch) Native Process Management & Event Streams
+// ============================================================================
+
+import type { LaunchLogLine, LaunchServiceRuntimeState } from './launchCodec';
+
+export interface LaunchStartSpecNative {
+  serviceKey: string;
+  cwd: string;
+  command: string;
+  port?: number | null;
+  env?: Record<string, string>;
+}
+
+export interface LaunchSnapshotQueryNative {
+  serviceKey: string;
+  port?: number | null;
+}
+
+export interface LaunchLogBatchEventPayload {
+  serviceKey: string;
+  lines: LaunchLogLine[];
+}
+
+export async function pickLaunchDirectoryNative(
+  title?: string,
+  defaultDir?: string
+): Promise<string | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  try {
+    const res = await invoke<string | null>('pick_launch_directory', {
+      title: title || null,
+      defaultDir: defaultDir || null,
+    });
+    return typeof res === 'string' && res.trim() ? res : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function launchStartServiceNative(
+  spec: LaunchStartSpecNative
+): Promise<{ ok: boolean; state?: LaunchServiceRuntimeState; error?: string }> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    return { ok: false, error: '当前处于网页预览模式，启动本地服务需在桌面客户端运行' };
+  }
+  try {
+    const state = await invoke<LaunchServiceRuntimeState>('launch_start_service', {
+      spec: {
+        serviceKey: spec.serviceKey,
+        cwd: spec.cwd,
+        command: spec.command,
+        port: typeof spec.port === 'number' && spec.port > 0 ? spec.port : null,
+        env: spec.env && Object.keys(spec.env).length > 0 ? spec.env : null,
+      },
+    });
+    return { ok: true, state };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function launchStopServiceNative(
+  serviceKey: string,
+  port?: number | null
+): Promise<{ ok: boolean; state?: LaunchServiceRuntimeState; error?: string }> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    return { ok: false, error: '当前处于网页预览模式，停止本地服务需在桌面客户端运行' };
+  }
+  try {
+    const state = await invoke<LaunchServiceRuntimeState>('launch_stop_service', {
+      serviceKey,
+      port: typeof port === 'number' && port > 0 ? port : null,
+    });
+    return { ok: true, state };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function launchRestartServiceNative(
+  spec: LaunchStartSpecNative
+): Promise<{ ok: boolean; state?: LaunchServiceRuntimeState; error?: string }> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    return { ok: false, error: '当前处于网页预览模式，重启本地服务需在桌面客户端运行' };
+  }
+  try {
+    const state = await invoke<LaunchServiceRuntimeState>('launch_restart_service', {
+      spec: {
+        serviceKey: spec.serviceKey,
+        cwd: spec.cwd,
+        command: spec.command,
+        port: typeof spec.port === 'number' && spec.port > 0 ? spec.port : null,
+        env: spec.env && Object.keys(spec.env).length > 0 ? spec.env : null,
+      },
+    });
+    return { ok: true, state };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function launchGetSnapshotNative(
+  queries: LaunchSnapshotQueryNative[]
+): Promise<LaunchServiceRuntimeState[]> {
+  const invoke = getTauriInvoke();
+  if (!invoke || queries.length === 0) return [];
+  try {
+    const list = await invoke<LaunchServiceRuntimeState[]>('launch_get_snapshot', {
+      queries: queries.map((q) => ({
+        serviceKey: q.serviceKey,
+        port: typeof q.port === 'number' && q.port > 0 ? q.port : null,
+      })),
+    });
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function launchGetLogsNative(
+  serviceKey: string,
+  sinceSeq = 0
+): Promise<LaunchLogLine[]> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return [];
+  try {
+    const list = await invoke<LaunchLogLine[]>('launch_get_logs', {
+      serviceKey,
+      sinceSeq,
+    });
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function launchClearLogsNative(serviceKey: string): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return;
+  try {
+    await invoke<void>('launch_clear_logs', { serviceKey });
+  } catch {
+    // ignore
+  }
+}
+
+export function subscribeLaunchLogEvents(
+  onBatch: (payload: LaunchLogBatchEventPayload) => void
+): () => void {
+  let disposed = false;
+  let unlistenFn: (() => void) | null = null;
+  listenTauriEvent<LaunchLogBatchEventPayload>('marklite-launch-log', (payload) => {
+    if (!disposed && payload && typeof payload.serviceKey === 'string' && Array.isArray(payload.lines)) {
+      onBatch(payload);
+    }
+  })
+    .then((fn) => {
+      if (disposed) fn();
+      else unlistenFn = fn;
+    })
+    .catch(() => {});
+  return () => {
+    disposed = true;
+    if (unlistenFn) unlistenFn();
+  };
+}
+
+export function subscribeLaunchStateEvents(
+  onState: (state: LaunchServiceRuntimeState) => void
+): () => void {
+  let disposed = false;
+  let unlistenFn: (() => void) | null = null;
+  listenTauriEvent<LaunchServiceRuntimeState>('marklite-launch-state', (payload) => {
+    if (!disposed && payload && typeof payload.serviceKey === 'string') {
+      onState(payload);
+    }
+  })
+    .then((fn) => {
+      if (disposed) fn();
+      else unlistenFn = fn;
+    })
+    .catch(() => {});
+  return () => {
+    disposed = true;
+    if (unlistenFn) unlistenFn();
+  };
 }

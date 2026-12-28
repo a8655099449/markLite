@@ -69,6 +69,7 @@ interface TopHeaderProps {
   onCreateSheetDoc?: () => void;
   onCreateTodoDoc?: () => void;
   onCreateDiaryDoc?: () => void;
+  onCreateLaunchDoc?: () => void;
   onCreateFileByType?: (typeId: CreatableFileTypeId) => void;
   onCloseDoc: (id: string) => void;
   onCloseOtherDocs: (keepId: string) => void;
@@ -266,6 +267,7 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
   onCreateSheetDoc,
   onCreateTodoDoc,
   onCreateDiaryDoc,
+  onCreateLaunchDoc,
   onCreateFileByType,
   onCloseDoc,
   onCloseOtherDocs,
@@ -577,6 +579,27 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                     <span className="flex items-center gap-2">
                       <FileTypeIcon kind="diary" className="w-3.5 h-3.5 shrink-0" />
                       <span>{tr('新建日记本 (.diary)', 'New Diary (.diary)')}</span>
+                    </span>
+                  </button>
+                )}
+
+                {(onCreateLaunchDoc || onCreateFileByType) && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setLogoMenuOpen(false);
+                      if (onCreateLaunchDoc) {
+                        onCreateLaunchDoc();
+                      } else {
+                        onCreateFileByType?.('launch');
+                      }
+                    }}
+                    className="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <span className="flex items-center gap-2">
+                      <FileTypeIcon kind="launch" className="w-3.5 h-3.5 shrink-0" />
+                      <span>{tr('新建项目启动台 (.launch)', 'New Launcher (.launch)')}</span>
                     </span>
                   </button>
                 )}
@@ -1089,6 +1112,8 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                           onCreateTodoDoc();
                         } else if (item.id === 'diary' && onCreateDiaryDoc) {
                           onCreateDiaryDoc();
+                        } else if (item.id === 'launch' && onCreateLaunchDoc) {
+                          onCreateLaunchDoc();
                         } else {
                           onCreateDoc();
                         }
@@ -1488,13 +1513,17 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                 </div>
               );
             }
-            if (activeKind === 'diary') {
-              const diaryActiveMode: 'preview' | 'source' =
+            if (activeKind === 'diary' || activeKind === 'launch') {
+              const boardActiveMode: 'preview' | 'source' =
                 mode === 'source' ? 'source' : 'preview';
               return (
                 <div
                   role="tablist"
-                  aria-label={tr('日记查看模式', 'Diary view mode')}
+                  aria-label={
+                    activeKind === 'launch'
+                      ? tr('启动台查看模式', 'Launcher view mode')
+                      : tr('日记查看模式', 'Diary view mode')
+                  }
                   className={`flex items-center gap-0.5 p-0.5 rounded-lg bg-subtle border border-hairline shrink-0 ${
                     isNativeDesktop ? 'mr-1.5' : 'mr-2.5'
                   }`}
@@ -1503,7 +1532,10 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                     [
                       {
                         id: 'preview',
-                        label: tr('日记', 'Journal'),
+                        label:
+                          activeKind === 'launch'
+                            ? tr('看板', 'Board')
+                            : tr('日记', 'Journal'),
                         shortcut: 'Ctrl+1',
                         iconName: 'preview',
                       },
@@ -1520,7 +1552,7 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                       iconName: StyleIconName;
                     }>
                   ).map((item) => {
-                    const active = diaryActiveMode === item.id;
+                    const active = boardActiveMode === item.id;
                     return (
                       <button
                         key={item.id}

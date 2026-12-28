@@ -223,6 +223,29 @@ function renderLinearInnerGlyph(
           />
         </>
       );
+    case 'launch':
+      return (
+        <>
+          <rect
+            x="7.7"
+            y="10.9"
+            width="8.6"
+            height="6.7"
+            rx="1.2"
+            fill={color}
+            fillOpacity={0.14}
+            stroke={color}
+            strokeWidth={1.25}
+          />
+          <path
+            d="M10.9 12.6 13.9 14.25 10.9 15.9Z"
+            fill={color}
+            stroke={color}
+            strokeWidth={0.9}
+            strokeLinejoin={linejoin}
+          />
+        </>
+      );
     case 'dxf':
       return (
         <>

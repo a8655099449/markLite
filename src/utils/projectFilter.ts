@@ -9,6 +9,7 @@ export type ProjectFileTypeId =
   | 'log'
   | 'todo'
   | 'diary'
+  | 'launch'
   | 'dxf'
   | 'image'
   | 'app';
@@ -21,6 +22,7 @@ export type SidebarFilterCategoryId =
   | 'config'
   | 'todo'
   | 'diary'
+  | 'launch'
   | 'cad'
   | 'image'
   | 'app';
@@ -126,6 +128,14 @@ export const PROJECT_FILE_TYPES: readonly ProjectFileTypeOption[] = [
     quickCategory: 'diary',
   },
   {
+    id: 'launch',
+    label: '项目启动台',
+    labelEn: 'Project Launchers',
+    extensionsLabel: '.launch',
+    sampleFileName: 'workspace.launch',
+    quickCategory: 'launch',
+  },
+  {
     id: 'dxf',
     label: 'CAD 工程图纸',
     labelEn: 'CAD Drawings (DXF)',
@@ -192,7 +202,7 @@ export const PROJECT_TYPE_PRESETS: readonly ProjectTypePreset[] = [
     id: 'dev',
     label: '开发与工程',
     labelEn: 'Dev & Engineering',
-    types: ['markdown', 'txt', 'config', 'log', 'dxf', 'app'],
+    types: ['markdown', 'txt', 'config', 'log', 'launch', 'dxf', 'app'],
   },
 ] as const;
 
@@ -261,6 +271,15 @@ export const SIDEBAR_FILTER_CATEGORIES: readonly SidebarFilterCategoryOption[] =
     sampleFileName: 'journal.diary',
   },
   {
+    id: 'launch',
+    label: '项目启动台',
+    labelEn: 'Launchers',
+    shortLabel: '启动台',
+    shortLabelEn: 'Launch',
+    extensionsLabel: '.launch',
+    sampleFileName: 'workspace.launch',
+  },
+  {
     id: 'cad',
     label: 'CAD 图纸',
     labelEn: 'CAD Drawings',
@@ -300,6 +319,7 @@ const PROJECT_TYPE_TO_QUICK_CATEGORY: Record<ProjectFileTypeId, SidebarFilterCat
   log: 'config',
   todo: 'todo',
   diary: 'diary',
+  launch: 'launch',
   dxf: 'cad',
   image: 'image',
   app: 'app',
@@ -321,6 +341,7 @@ export function detectProjectFileType(nameOrPath?: string): ProjectFileTypeId | 
   if (/\.log$/.test(lower)) return 'log';
   if (/\.todo$/.test(lower)) return 'todo';
   if (/\.diary$/.test(lower)) return 'diary';
+  if (/\.launch$/.test(lower)) return 'launch';
   if (/\.dxf$/.test(lower)) return 'dxf';
   if (/\.(png|jpe?g|webp|gif|bmp|svg|ico|avif)$/.test(lower)) return 'image';
   if (/\.(apk|ipa)$/.test(lower)) return 'app';
@@ -383,6 +404,7 @@ export function createEmptyProjectTypeCounts(): Record<ProjectFileTypeId, number
     log: 0,
     todo: 0,
     diary: 0,
+    launch: 0,
     dxf: 0,
     image: 0,
     app: 0,
@@ -432,6 +454,7 @@ export function countTreeFilesBySidebarCategory(
     config: 0,
     todo: 0,
     diary: 0,
+    launch: 0,
     cad: 0,
     image: 0,
     app: 0,
@@ -677,6 +700,7 @@ export type ProjectDefaultFileTypeId =
   | 'md'
   | 'todo'
   | 'diary'
+  | 'launch'
   | 'docx'
   | 'xlsx'
   | 'txt'
@@ -687,6 +711,7 @@ const VALID_DEFAULT_FILE_TYPE_SET = new Set<string>([
   'md',
   'todo',
   'diary',
+  'launch',
   'docx',
   'xlsx',
   'txt',
@@ -715,6 +740,8 @@ export function mapDefaultFileTypeToProjectFileType(
       return 'todo';
     case 'diary':
       return 'diary';
+    case 'launch':
+      return 'launch';
     case 'docx':
       return 'docx';
     case 'xlsx':

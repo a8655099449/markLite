@@ -1,6 +1,12 @@
 // Prevents an additional console window on Windows in release builds
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod launch_manager;
+use launch_manager::{
+    LaunchLogLine, LaunchManagerState, LaunchServiceRuntimeState, LaunchSnapshotQuery,
+    LaunchStartSpec,
+};
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -266,6 +272,7 @@ fn quit_app(app: tauri::AppHandle) {
         .is_quitting
         .store(true, Ordering::Relaxed);
     app.state::<GlobalHotkeyState>().shutdown();
+    app.state::<LaunchManagerState>().shutdown_all();
     app.exit(0);
 }
 
@@ -4739,6 +4746,7 @@ fn is_supported_markdown_path(path: &Path) -> bool {
                 | "json"
                 | "todo"
                 | "diary"
+                | "launch"
                 | "yaml"
                 | "yml"
                 | "toml"
@@ -4782,6 +4790,7 @@ fn infer_doc_kind_from_path(path: &Path) -> &'static str {
         Some("har") => "har",
         Some("todo") => "todo",
         Some("diary") => "diary",
+        Some("launch") => "launch",
         Some("pdf") => "pdf",
         Some("zip") => "zip",
         Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ico" | "avif") => "image",
@@ -5083,15 +5092,16 @@ async fn pick_open_markdown_file(
         let mut builder = app
             .dialog()
             .file()
-            .set_title("打开文件（Markdown / 待办卡片 / 日记本 / CAD 图纸 / Word / 表格 / EPUB / IPA / APK / PDF / 配置与日志 / 图片）")
+            .set_title("打开文件（Markdown / 项目启动台 / 待办卡片 / 日记本 / CAD 图纸 / Word / 表格 / EPUB / IPA / APK / PDF / 配置与日志 / 图片）")
             .add_filter(
                 "全部支持文件",
                 &[
-                    "md", "markdown", "txt", "json", "har", "todo", "diary", "dxf", "yaml", "yml", "toml", "ini", "log",
+                    "md", "markdown", "txt", "json", "har", "todo", "diary", "launch", "dxf", "yaml", "yml", "toml", "ini", "log",
                     "docx", "xlsx", "csv", "tsv", "epub", "ipa", "apk", "pdf", "zip", "png",
                     "jpg", "jpeg", "webp", "gif", "bmp", "svg", "ico", "avif",
                 ],
             )
+            .add_filter("项目启动台 (.launch)", &["launch"])
             .add_filter("HAR 网络抓包 (.har)", &["har"])
             .add_filter("CAD 工程图纸 (.dxf)", &["dxf"])
             .add_filter("待办卡片 (.todo)", &["todo"])
@@ -5615,6 +5625,7 @@ fn is_searchable_text_path(path: &Path) -> bool {
                 | "txt"
                 | "todo"
                 | "diary"
+                | "launch"
                 | "json"
                 | "yaml"
                 | "yml"
@@ -5988,6 +5999,7 @@ fn is_disk_index_supported_ext(ext_lower: &str) -> bool {
             | "txt"
             | "todo"
             | "diary"
+            | "launch"
             | "docx"
             | "xlsx"
             | "csv"
@@ -6022,6 +6034,7 @@ fn is_disk_content_searchable_ext(ext_lower: &str) -> bool {
             | "txt"
             | "todo"
             | "diary"
+            | "launch"
             | "json"
             | "yaml"
             | "yml"
@@ -6761,7 +6774,7 @@ fn create_local_markdown_file(
     let mut safe_name = sanitize_file_name(&file_name, "新文稿.md");
     let lower = safe_name.to_ascii_lowercase();
     let has_allowed_ext = [
-        ".md", ".markdown", ".txt", ".todo", ".diary", ".json", ".yaml", ".yml", ".toml", ".ini", ".csv",
+        ".md", ".markdown", ".txt", ".todo", ".diary", ".launch", ".json", ".yaml", ".yml", ".toml", ".ini", ".csv",
         ".tsv", ".docx", ".xlsx",
     ]
     .iter()
@@ -7649,7 +7662,7 @@ fn rename_local_file(old_path: String, new_name: String) -> Result<LocalFilePayl
     }
     let lower = clean_name.to_ascii_lowercase();
     let has_supported_ext = [
-        ".md", ".markdown", ".txt", ".json", ".har", ".todo", ".diary", ".dxf", ".yaml", ".yml", ".toml", ".ini", ".log",
+        ".md", ".markdown", ".txt", ".json", ".har", ".todo", ".diary", ".launch", ".dxf", ".yaml", ".yml", ".toml", ".ini", ".log",
         ".docx", ".xlsx", ".csv", ".tsv", ".epub", ".ipa", ".apk", ".pdf", ".png", ".jpg",
         ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".ico", ".avif",
     ]
@@ -9942,6 +9955,103 @@ async fn pick_sync_parent_directory(
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+async fn pick_launch_directory(
+    app: tauri::AppHandle,
+    title: Option<String>,
+    default_dir: Option<String>,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dialog_title = title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("选择项目或服务工作目录")
+            .to_string();
+        let mut builder = app.dialog().file().set_title(&dialog_title);
+        if let Some(ref d) = default_dir {
+            let p = Path::new(d.trim());
+            if p.is_dir() {
+                builder = builder.set_directory(p);
+            }
+        } else if let Ok(doc_dir) = app.path().document_dir() {
+            if doc_dir.is_dir() {
+                builder = builder.set_directory(doc_dir);
+            }
+        }
+        let Some(folder) = builder.blocking_pick_folder() else {
+            return Ok(None);
+        };
+        let path = folder.into_path().map_err(|e| e.to_string())?;
+        Ok(Some(clean_display_path(&path)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn launch_start_service(
+    app: tauri::AppHandle,
+    spec: LaunchStartSpec,
+) -> Result<LaunchServiceRuntimeState, String> {
+    let mgr = app.state::<LaunchManagerState>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || mgr.start_service(&app, spec))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn launch_stop_service(
+    app: tauri::AppHandle,
+    service_key: String,
+    port: Option<u16>,
+) -> Result<LaunchServiceRuntimeState, String> {
+    let mgr = app.state::<LaunchManagerState>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || mgr.stop_service(&app, &service_key, port))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn launch_restart_service(
+    app: tauri::AppHandle,
+    spec: LaunchStartSpec,
+) -> Result<LaunchServiceRuntimeState, String> {
+    let mgr = app.state::<LaunchManagerState>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = mgr.stop_service(&app, &spec.service_key, spec.port);
+        std::thread::sleep(std::time::Duration::from_millis(220));
+        mgr.start_service(&app, spec)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn launch_get_snapshot(
+    app: tauri::AppHandle,
+    queries: Vec<LaunchSnapshotQuery>,
+) -> Result<Vec<LaunchServiceRuntimeState>, String> {
+    let mgr = app.state::<LaunchManagerState>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || mgr.get_snapshot(queries))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn launch_get_logs(
+    state: tauri::State<'_, LaunchManagerState>,
+    service_key: String,
+    since_seq: Option<u64>,
+) -> Vec<LaunchLogLine> {
+    state.get_logs(&service_key, since_seq.unwrap_or(0))
+}
+
+#[tauri::command]
+fn launch_clear_logs(state: tauri::State<'_, LaunchManagerState>, service_key: String) {
+    state.clear_logs(&service_key);
+}
+
 fn validate_webdav_http_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
@@ -10406,6 +10516,7 @@ fn main() {
             sys_clipboard.start_background_watcher(app.handle().clone());
             app.manage(sys_clipboard);
             app.manage(AppLifecycleState::default());
+            app.manage(LaunchManagerState::new());
             app.manage(Mutex::new(StandaloneImageWindows::default()));
             app.manage(Arc::new(DiskFileIndexState::new()));
             app.manage(Arc::new(AppIconCache::default()));
@@ -10484,6 +10595,7 @@ fn main() {
                                         .is_quitting
                                         .store(true, Ordering::Relaxed);
                                     app_handle.state::<GlobalHotkeyState>().shutdown();
+                                    app_handle.state::<LaunchManagerState>().shutdown_all();
                                     app_handle.exit(0);
                                 }
                                 _ => {}
@@ -10648,6 +10760,13 @@ fn main() {
             launch_installed_app,
             query_listening_ports,
             kill_process_by_pid,
+            pick_launch_directory,
+            launch_start_service,
+            launch_stop_service,
+            launch_restart_service,
+            launch_get_snapshot,
+            launch_get_logs,
+            launch_clear_logs,
             get_system_network_info,
             get_app_memory_stats,
             trim_app_working_set,
@@ -10665,6 +10784,7 @@ fn main() {
         .run(|app_handle, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 app_handle.state::<GlobalHotkeyState>().shutdown();
+                app_handle.state::<LaunchManagerState>().shutdown_all();
             }
             #[cfg(target_os = "macos")]
             match event {

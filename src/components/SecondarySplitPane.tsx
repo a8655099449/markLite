@@ -23,6 +23,7 @@ const LazyAppPackageViewer = lazy(() =>
 );
 const LazyTodoBoardViewer = lazy(() => import('./TodoBoardViewer'));
 const LazyDiaryViewer = lazy(() => import('./DiaryViewer'));
+const LazyLaunchBoardViewer = lazy(() => import('./LaunchBoardViewer'));
 const LazyDxfViewer = lazy(() => import('./DxfViewer'));
 const LazyHarViewer = lazy(() => import('./HarViewer'));
 
@@ -518,6 +519,20 @@ export const SecondarySplitPane: React.FC<SecondarySplitPaneProps> = ({
                   : undefined
               }
               onConvertToMarkdown={onConvertToMarkdown}
+              onNotify={onNotify}
+            />
+          </Suspense>
+        )}
+
+        {kind === 'launch' && (
+          <Suspense fallback={<PaneFallback />}>
+            <LazyLaunchBoardViewer
+              docId={secondaryDoc.id}
+              title={secondaryDoc.title}
+              content={secondaryDoc.content}
+              docFilePath={secondaryDoc.filePath}
+              readOnly={secondaryDoc.readOnly}
+              onChange={(next) => onUpdateSecondaryContent(secondaryDoc.id, next)}
               onNotify={onNotify}
             />
           </Suspense>
