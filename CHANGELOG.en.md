@@ -2,6 +2,11 @@
 
 Key feature iterations, performance optimizations, and bug fixes across MarkLite Desktop and Web releases.
 
+## v0.8.0 (2026-12-28)
+
+### Added & Improved
+- fix(launch): [L2] 修复项目启动台主题变量缺失并重构为网格卡片布局 (c3d528a)
+
 ## v0.7.9 (2026-12-28)
 
 ### Added & Improved
