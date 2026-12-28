@@ -758,39 +758,6 @@ fn attach_quick_launcher_window_events(app: &tauri::AppHandle, win: &tauri::Webv
     });
 }
 
-fn prewarm_quick_launcher_window(app: &tauri::AppHandle) {
-    if app.get_webview_window(WARM_QUICK_LAUNCHER_LABEL).is_some() {
-        return;
-    }
-    if let Ok(win) = tauri::WebviewWindowBuilder::new(
-        app,
-        WARM_QUICK_LAUNCHER_LABEL,
-        tauri::WebviewUrl::App("index.html".into()),
-    )
-    .initialization_script(
-        "window.__MARKLITE_WINDOW_MODE__ = 'quick-launcher'; window.__MARKLITE_INITIAL_PANEL_MODE__ = 'apps';",
-    )
-    .title("MarkLite 超级面板")
-    .inner_size(700.0, 520.0)
-    .min_inner_size(520.0, 360.0)
-    .resizable(false)
-    .decorations(false)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .visible(false)
-    .focused(false)
-    .center()
-    .build()
-    {
-        attach_quick_launcher_window_events(app, &win);
-        schedule_idle_warm_window_reclaim(
-            app.clone(),
-            WARM_QUICK_LAUNCHER_LABEL,
-            &QUICK_LAUNCHER_HIDE_GEN,
-        );
-    }
-}
-
 fn ensure_or_toggle_quick_launcher_window(
     app: &tauri::AppHandle,
     force_show: bool,
@@ -865,7 +832,9 @@ fn toggle_quick_launcher(app: tauri::AppHandle, mode: Option<String>) {
 #[tauri::command]
 fn focus_quick_launcher_window(app: tauri::AppHandle) {
     if let Some(win) = app.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
-        focus_quick_launcher_webview(&win);
+        if win.is_visible().unwrap_or(false) {
+            focus_quick_launcher_webview(&win);
+        }
     }
 }
 
@@ -10493,22 +10462,6 @@ fn main() {
                 for img_path in &image_paths {
                     open_standalone_image_window(app.handle(), img_path);
                 }
-            }
-
-            // Pre-warm hidden Super Panel window right after main startup so the very first Alt+Space / Alt+Shift+V summon is instantaneous
-            if image_paths.is_empty() || !other_files.is_empty() {
-                let prewarm_handle = app.handle().clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(900));
-                    let life = prewarm_handle.state::<AppLifecycleState>();
-                    if life.is_quitting.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let h = prewarm_handle.clone();
-                    let _ = prewarm_handle.run_on_main_thread(move || {
-                        prewarm_quick_launcher_window(&h);
-                    });
-                });
             }
 
             #[cfg(target_os = "macos")]
