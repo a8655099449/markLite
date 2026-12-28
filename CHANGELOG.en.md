@@ -2,6 +2,11 @@
 
 Key feature iterations, performance optimizations, and bug fixes across MarkLite Desktop and Web releases.
 
+## v0.8.1 (2026-12-28)
+
+### Added & Improved
+- feat(launch): [L3] 增强项目启动台快捷动作、目录自动扫描、依赖场景、多环境切换与超级面板直达 (34748c4)
+
 ## v0.8.0 (2026-12-28)
 
 ### Added & Improved
