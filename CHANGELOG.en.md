@@ -2,6 +2,13 @@
 
 Key feature iterations, performance optimizations, and bug fixes across MarkLite Desktop and Web releases.
 
+## v0.7.7 (2026-12-28)
+
+### Added & Improved
+- **Fixed Super Panel Auto-Launching on App Startup**:
+  - Removed automatic hidden pre-warming of the Super Panel window 900ms after app startup so it only launches on demand via global hotkeys (`Alt+Space` / `Alt+Shift+V`) or the tray menu, also reducing startup WebView memory overhead.
+  - Added a visibility guard in `focus_quick_launcher_window` so hidden windows can never be unintentionally shown during mount.
+
 ## v0.7.6 (2026-12-28)
 
 ### Added & Improved
