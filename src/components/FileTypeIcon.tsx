@@ -223,6 +223,28 @@ function renderLinearInnerGlyph(
           />
         </>
       );
+    case 'daily':
+      return (
+        <>
+          <rect
+            x="7.6"
+            y="10.8"
+            width="8.8"
+            height="6.8"
+            rx="1"
+            fill={color}
+            fillOpacity={0.14}
+            stroke={color}
+            strokeWidth={1.25}
+          />
+          <path
+            d="M7.6 13.1h8.8M9.9 9.7v1.7M14.1 9.7v1.7M9.6 15.3h2.4M13.2 15.3h1.4"
+            stroke={color}
+            strokeWidth={1.2}
+            strokeLinecap={linecap}
+          />
+        </>
+      );
     case 'launch':
       return (
         <>

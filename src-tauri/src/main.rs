@@ -3,9 +3,10 @@
 
 mod launch_manager;
 use launch_manager::{
-    open_directory_in_editor, open_directory_in_terminal, scan_project_directory,
-    LaunchActionResult, LaunchActionSpec, LaunchLogLine, LaunchManagerState, LaunchScannedProject,
-    LaunchServiceRuntimeState, LaunchSnapshotQuery, LaunchStartSpec,
+    checkout_git_branch, list_git_branches, open_directory_in_editor, open_directory_in_terminal,
+    query_git_branches, scan_project_directory, LaunchActionResult, LaunchActionSpec,
+    LaunchGitBranchInfo, LaunchGitBranchList, LaunchLogLine, LaunchManagerState,
+    LaunchScannedProject, LaunchServiceRuntimeState, LaunchSnapshotQuery, LaunchStartSpec,
 };
 
 use serde::{Deserialize, Serialize};
@@ -4747,6 +4748,7 @@ fn is_supported_markdown_path(path: &Path) -> bool {
                 | "json"
                 | "todo"
                 | "diary"
+                | "daily"
                 | "launch"
                 | "yaml"
                 | "yml"
@@ -4791,6 +4793,7 @@ fn infer_doc_kind_from_path(path: &Path) -> &'static str {
         Some("har") => "har",
         Some("todo") => "todo",
         Some("diary") => "diary",
+        Some("daily") => "daily",
         Some("launch") => "launch",
         Some("pdf") => "pdf",
         Some("zip") => "zip",
@@ -5093,15 +5096,16 @@ async fn pick_open_markdown_file(
         let mut builder = app
             .dialog()
             .file()
-            .set_title("打开文件（Markdown / 项目启动台 / 待办卡片 / 日记本 / CAD 图纸 / Word / 表格 / EPUB / IPA / APK / PDF / 配置与日志 / 图片）")
+            .set_title("打开文件（Markdown / 工作日报 / 项目启动台 / 待办卡片 / 日记本 / CAD 图纸 / Word / 表格 / EPUB / IPA / APK / PDF / 配置与日志 / 图片）")
             .add_filter(
                 "全部支持文件",
                 &[
-                    "md", "markdown", "txt", "json", "har", "todo", "diary", "launch", "dxf", "yaml", "yml", "toml", "ini", "log",
+                    "md", "markdown", "txt", "json", "har", "todo", "diary", "daily", "launch", "dxf", "yaml", "yml", "toml", "ini", "log",
                     "docx", "xlsx", "csv", "tsv", "epub", "ipa", "apk", "pdf", "zip", "png",
                     "jpg", "jpeg", "webp", "gif", "bmp", "svg", "ico", "avif",
                 ],
             )
+            .add_filter("工作日报 (.daily)", &["daily"])
             .add_filter("项目启动台 (.launch)", &["launch"])
             .add_filter("HAR 网络抓包 (.har)", &["har"])
             .add_filter("CAD 工程图纸 (.dxf)", &["dxf"])
@@ -5626,6 +5630,7 @@ fn is_searchable_text_path(path: &Path) -> bool {
                 | "txt"
                 | "todo"
                 | "diary"
+                | "daily"
                 | "launch"
                 | "json"
                 | "yaml"
@@ -6000,6 +6005,7 @@ fn is_disk_index_supported_ext(ext_lower: &str) -> bool {
             | "txt"
             | "todo"
             | "diary"
+            | "daily"
             | "launch"
             | "docx"
             | "xlsx"
@@ -6035,6 +6041,7 @@ fn is_disk_content_searchable_ext(ext_lower: &str) -> bool {
             | "txt"
             | "todo"
             | "diary"
+            | "daily"
             | "launch"
             | "json"
             | "yaml"
@@ -6775,7 +6782,7 @@ fn create_local_markdown_file(
     let mut safe_name = sanitize_file_name(&file_name, "新文稿.md");
     let lower = safe_name.to_ascii_lowercase();
     let has_allowed_ext = [
-        ".md", ".markdown", ".txt", ".todo", ".diary", ".launch", ".json", ".yaml", ".yml", ".toml", ".ini", ".csv",
+        ".md", ".markdown", ".txt", ".todo", ".diary", ".daily", ".launch", ".json", ".yaml", ".yml", ".toml", ".ini", ".csv",
         ".tsv", ".docx", ".xlsx",
     ]
     .iter()
@@ -7663,7 +7670,7 @@ fn rename_local_file(old_path: String, new_name: String) -> Result<LocalFilePayl
     }
     let lower = clean_name.to_ascii_lowercase();
     let has_supported_ext = [
-        ".md", ".markdown", ".txt", ".json", ".har", ".todo", ".diary", ".launch", ".dxf", ".yaml", ".yml", ".toml", ".ini", ".log",
+        ".md", ".markdown", ".txt", ".json", ".har", ".todo", ".diary", ".daily", ".launch", ".dxf", ".yaml", ".yml", ".toml", ".ini", ".log",
         ".docx", ".xlsx", ".csv", ".tsv", ".epub", ".ipa", ".apk", ".pdf", ".png", ".jpg",
         ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".ico", ".avif",
     ]
@@ -10096,6 +10103,28 @@ async fn launch_stop_all(app: tauri::AppHandle) -> Result<usize, String> {
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn launch_get_git_branches(dirs: Vec<String>) -> Vec<LaunchGitBranchInfo> {
+    query_git_branches(dirs)
+}
+
+#[tauri::command]
+async fn launch_list_git_branches(dir: String) -> Result<LaunchGitBranchList, String> {
+    tauri::async_runtime::spawn_blocking(move || list_git_branches(&dir))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn launch_checkout_git_branch(
+    dir: String,
+    branch: String,
+) -> Result<LaunchGitBranchInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || checkout_git_branch(&dir, &branch))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 fn validate_webdav_http_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
@@ -10833,6 +10862,9 @@ fn main() {
             launch_open_in_editor,
             launch_list_running,
             launch_stop_all,
+            launch_get_git_branches,
+            launch_list_git_branches,
+            launch_checkout_git_branch,
             get_system_network_info,
             get_app_memory_stats,
             trim_app_working_set,

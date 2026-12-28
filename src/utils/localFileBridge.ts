@@ -225,6 +225,8 @@ export function decodeOpenedFileFromBytes(
         ? 'todo'
         : docKind === 'diary'
         ? 'diary'
+        : docKind === 'daily'
+        ? 'daily'
         : docKind === 'launch'
         ? 'launch'
         : 'markdown',
@@ -252,6 +254,7 @@ function normalizeTauriOpenedPayload(res: TauriLocalFilePayload): OpenedLocalFil
     res.docKind === 'app' ||
     res.docKind === 'todo' ||
     res.docKind === 'diary' ||
+    res.docKind === 'daily' ||
     res.docKind === 'launch' ||
     res.docKind === 'dxf' ||
     res.docKind === 'har'
@@ -566,11 +569,11 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
         types: [
           {
             description:
-              '全部支持文件（Markdown / 项目启动台 / 待办卡片 / 日记本 / CAD 图纸 / Word / 表格 / EPUB / PDF / IPA / APK / 配置与日志 / 图片）',
+              '全部支持文件（Markdown / 工作日报 / 项目启动台 / 待办卡片 / 日记本 / CAD 图纸 / Word / 表格 / EPUB / PDF / IPA / APK / 配置与日志 / 图片）',
             accept: {
               'text/markdown': ['.md', '.markdown'],
-              'text/plain': ['.txt', '.json', '.har', '.todo', '.diary', '.launch', '.dxf', '.yaml', '.yml', '.toml', '.ini', '.log', '.csv', '.tsv'],
-              'application/json': ['.json', '.har', '.todo', '.diary', '.launch'],
+              'text/plain': ['.txt', '.json', '.har', '.todo', '.diary', '.daily', '.launch', '.dxf', '.yaml', '.yml', '.toml', '.ini', '.log', '.csv', '.tsv'],
+              'application/json': ['.json', '.har', '.todo', '.diary', '.daily', '.launch'],
               'application/dxf': ['.dxf'],
               'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
               'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
@@ -601,6 +604,13 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
             accept: {
               'application/json': ['.diary'],
               'text/plain': ['.diary'],
+            },
+          },
+          {
+            description: '工作日报 (.daily)',
+            accept: {
+              'application/json': ['.daily'],
+              'text/plain': ['.daily'],
             },
           },
           {
@@ -677,6 +687,7 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
         decoded.docKind === 'sheet' ||
         decoded.docKind === 'todo' ||
         decoded.docKind === 'diary' ||
+        decoded.docKind === 'daily' ||
         decoded.docKind === 'launch';
       return {
         ...decoded,
@@ -3322,6 +3333,8 @@ export async function openDiskFileByPathNative(
         ? 'todo'
         : kind === 'diary'
         ? 'diary'
+        : kind === 'daily'
+        ? 'daily'
         : kind === 'launch'
         ? 'launch'
         : 'markdown',
@@ -4254,6 +4267,81 @@ export async function launchStopAllNative(): Promise<{ ok: boolean; stopped: num
     return { ok: true, stopped: Number(stopped) || 0 };
   } catch {
     return { ok: false, stopped: 0 };
+  }
+}
+
+export interface LaunchGitBranchInfoNative {
+  dir: string;
+  branch: string | null;
+  repoRoot: string | null;
+  detached: boolean;
+}
+
+export interface LaunchGitBranchListNative {
+  repoRoot: string;
+  currentBranch: string | null;
+  detached: boolean;
+  dirtyCount: number;
+  branches: string[];
+}
+
+export async function launchGetGitBranchesNative(
+  dirs: string[]
+): Promise<Record<string, LaunchGitBranchInfoNative>> {
+  const invoke = getTauriInvoke();
+  const unique = Array.from(new Set(dirs.map((d) => d.trim()).filter(Boolean)));
+  if (!invoke || unique.length === 0) return {};
+  try {
+    const list = await invoke<LaunchGitBranchInfoNative[]>('launch_get_git_branches', {
+      dirs: unique,
+    });
+    const out: Record<string, LaunchGitBranchInfoNative> = {};
+    if (Array.isArray(list)) {
+      for (const item of list) {
+        if (item && typeof item.dir === 'string') {
+          out[item.dir] = item;
+        }
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export async function launchListGitBranchesNative(
+  dir: string
+): Promise<{ ok: boolean; data?: LaunchGitBranchListNative; error?: string }> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    return { ok: false, error: '当前处于网页预览模式，切换分支需在桌面客户端运行' };
+  }
+  try {
+    const data = await invoke<LaunchGitBranchListNative>('launch_list_git_branches', {
+      dir,
+    });
+    return { ok: true, data };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function launchCheckoutGitBranchNative(
+  dir: string,
+  branch: string
+): Promise<{ ok: boolean; info?: LaunchGitBranchInfoNative; error?: string }> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    return { ok: false, error: '当前处于网页预览模式，切换分支需在桌面客户端运行' };
+  }
+  try {
+    const info = await invoke<LaunchGitBranchInfoNative>('launch_checkout_git_branch', {
+      dir,
+      branch,
+    });
+    return { ok: true, info };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 

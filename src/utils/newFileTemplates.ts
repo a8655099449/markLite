@@ -2,6 +2,7 @@ import { isEnglishLanguage, type AppLanguage } from '../i18n';
 import type { DocKind } from '../types/editor';
 import { createBlankDocxHtml } from './docxCodec';
 import { createInitialDiaryDocument, serializeDiaryDocument } from './diaryCodec';
+import { createEmptyDailyDocument, serializeDailyDocument } from './dailyCodec';
 import { createEmptyLaunchConfig, serializeLaunchConfig } from './launchCodec';
 import { createBlankWorkbook, serializeWorkbookState } from './sheetCodec';
 import { createInitialTodoBoard, serializeTodoBoard } from './todoCodec';
@@ -10,6 +11,7 @@ export type CreatableFileTypeId =
   | 'md'
   | 'todo'
   | 'diary'
+  | 'daily'
   | 'launch'
   | 'docx'
   | 'xlsx'
@@ -90,6 +92,24 @@ export const CREATABLE_FILE_TYPES: readonly CreatableFileTypeOption[] = [
     defaultStemEn: 'Journal',
     description: '按日历与时间轴归档的个人日记本，支持心情天气与附图',
     descriptionEn: 'Personal journal with month calendar, mood, weather & photos',
+    isBinaryOnDisk: false,
+    mimeType: 'application/json;charset=utf-8',
+  },
+  {
+    id: 'daily',
+    label: '工作日报',
+    labelEn: 'Daily Worklog',
+    shortLabel: '工作日报',
+    shortLabelEn: 'Worklog',
+    chipLabel: '日报',
+    chipLabelEn: 'Daily',
+    ext: '.daily',
+    docKind: 'daily',
+    sampleFileName: '2026-worklog.daily',
+    defaultStem: `${new Date().getFullYear()}工作日报`,
+    defaultStemEn: `${new Date().getFullYear()} Worklog`,
+    description: '支持周/月/列表三视图与月份总面板的工作日报与工时统计',
+    descriptionEn: 'Daily worklog with Week/Month/List views, hours & weekly report export',
     isBinaryOnDisk: false,
     mimeType: 'application/json;charset=utf-8',
   },
@@ -245,6 +265,7 @@ const CREATABLE_EXT_MAP: Record<string, CreatableFileTypeId> = {
   '.markdown': 'md',
   '.todo': 'todo',
   '.diary': 'diary',
+  '.daily': 'daily',
   '.launch': 'launch',
   '.docx': 'docx',
   '.xlsx': 'xlsx',
@@ -257,7 +278,7 @@ const CREATABLE_EXT_MAP: Record<string, CreatableFileTypeId> = {
 };
 
 const KNOWN_TEXT_OR_DOC_EXT_RE =
-  /\.(md|markdown|todo|diary|launch|docx|xlsx|csv|tsv|txt|json|ya?ml|toml|ini|log)$/i;
+  /\.(md|markdown|todo|diary|daily|launch|docx|xlsx|csv|tsv|txt|json|ya?ml|toml|ini|log)$/i;
 
 export function getCreatableFileTypeOption(
   typeId: CreatableFileTypeId
@@ -291,6 +312,7 @@ export function resolveDefaultCreatableTypeForFolder(
   if (set.has('docx')) return 'docx';
   if (set.has('todo')) return 'todo';
   if (set.has('diary')) return 'diary';
+  if (set.has('daily')) return 'daily';
   if (set.has('launch')) return 'launch';
   if (set.has('sheet')) return 'xlsx';
   if (set.has('txt')) return 'txt';
@@ -578,6 +600,8 @@ export function buildInitialContentForFileType(
       return serializeTodoBoard(createInitialTodoBoard(cleanStem));
     case 'diary':
       return serializeDiaryDocument(createInitialDiaryDocument(cleanStem));
+    case 'daily':
+      return serializeDailyDocument(createEmptyDailyDocument(cleanStem));
     case 'launch':
       return serializeLaunchConfig(createEmptyLaunchConfig(cleanStem));
     case 'docx':

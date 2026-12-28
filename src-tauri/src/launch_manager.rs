@@ -232,6 +232,25 @@ pub struct LaunchScannedProject {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LaunchGitBranchInfo {
+    pub dir: String,
+    pub branch: Option<String>,
+    pub repo_root: Option<String>,
+    pub detached: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchGitBranchList {
+    pub repo_root: String,
+    pub current_branch: Option<String>,
+    pub detached: bool,
+    pub dirty_count: usize,
+    pub branches: Vec<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct LaunchLogBatchPayload {
     service_key: String,
     lines: Vec<LaunchLogLine>,
@@ -1689,4 +1708,227 @@ pub fn open_directory_in_editor(cwd: &str) -> Result<bool, String> {
         let _ = Command::new("xdg-open").arg(&dir_str).spawn();
         Ok(true)
     }
+}
+
+fn read_head_branch_from_git_dir(git_dir: &Path) -> Option<(String, bool)> {
+    let head_path = git_dir.join("HEAD");
+    let raw = fs::read_to_string(&head_path).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix("ref:") {
+        let ref_str = rest.trim();
+        let branch = ref_str
+            .strip_prefix("refs/heads/")
+            .or_else(|| ref_str.strip_prefix("refs/tags/"))
+            .or_else(|| ref_str.strip_prefix("refs/"))
+            .unwrap_or(ref_str)
+            .to_string();
+        if branch.is_empty() {
+            return None;
+        }
+        return Some((branch, false));
+    }
+    let short_sha: String = trimmed.chars().take(7).collect();
+    if short_sha.is_empty() {
+        None
+    } else {
+        Some((format!("@{short_sha}"), true))
+    }
+}
+
+fn resolve_git_branch_for_dir(raw_dir: &str) -> LaunchGitBranchInfo {
+    let trimmed = raw_dir.trim();
+    if trimmed.is_empty() {
+        return LaunchGitBranchInfo {
+            dir: raw_dir.to_string(),
+            branch: None,
+            repo_root: None,
+            detached: false,
+        };
+    }
+
+    let start = PathBuf::from(trimmed);
+    let mut current = if start.is_file() {
+        start.parent().map(Path::to_path_buf).unwrap_or(start)
+    } else {
+        start
+    };
+
+    for _ in 0..12 {
+        let dot_git = current.join(".git");
+        if dot_git.is_dir() {
+            if let Some((branch, detached)) = read_head_branch_from_git_dir(&dot_git) {
+                return LaunchGitBranchInfo {
+                    dir: raw_dir.to_string(),
+                    branch: Some(branch),
+                    repo_root: Some(crate::clean_display_path(&current)),
+                    detached,
+                };
+            }
+        } else if dot_git.is_file() {
+            // Worktree or submodule: `.git` file contains `gitdir: <path>`
+            if let Ok(content) = fs::read_to_string(&dot_git) {
+                if let Some(rest) = content.trim().strip_prefix("gitdir:") {
+                    let raw_target = rest.trim();
+                    let target_path = PathBuf::from(raw_target);
+                    let resolved_git_dir = if target_path.is_absolute() {
+                        target_path
+                    } else {
+                        current.join(target_path)
+                    };
+                    if let Some((branch, detached)) =
+                        read_head_branch_from_git_dir(&resolved_git_dir)
+                    {
+                        return LaunchGitBranchInfo {
+                            dir: raw_dir.to_string(),
+                            branch: Some(branch),
+                            repo_root: Some(crate::clean_display_path(&current)),
+                            detached,
+                        };
+                    }
+                }
+            }
+        }
+        let Some(parent) = current.parent() else {
+            break;
+        };
+        if parent == current {
+            break;
+        }
+        current = parent.to_path_buf();
+    }
+
+    LaunchGitBranchInfo {
+        dir: raw_dir.to_string(),
+        branch: None,
+        repo_root: None,
+        detached: false,
+    }
+}
+
+pub fn query_git_branches(dirs: Vec<String>) -> Vec<LaunchGitBranchInfo> {
+    let mut seen: HashMap<String, LaunchGitBranchInfo> = HashMap::new();
+    let mut out = Vec::with_capacity(dirs.len());
+    for d in dirs {
+        let key = d.trim().to_string();
+        if key.is_empty() {
+            continue;
+        }
+        if let Some(cached) = seen.get(&key) {
+            let mut copy = cached.clone();
+            copy.dir = d;
+            out.push(copy);
+        } else {
+            let info = resolve_git_branch_for_dir(&d);
+            seen.insert(key, info.clone());
+            out.push(info);
+        }
+    }
+    out
+}
+
+fn new_silent_git_cmd(repo_root: &str) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.args(["-C", repo_root]);
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
+    cmd
+}
+
+pub fn list_git_branches(raw_dir: &str) -> Result<LaunchGitBranchList, String> {
+    let info = resolve_git_branch_for_dir(raw_dir);
+    let Some(repo_root) = info.repo_root.clone() else {
+        return Err("当前目录不是 Git 仓库".to_string());
+    };
+
+    let branch_out = new_silent_git_cmd(&repo_root)
+        .args([
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname:short)",
+            "refs/heads",
+        ])
+        .output()
+        .map_err(|e| format!("无法调用 git：{e}"))?;
+
+    if !branch_out.status.success() {
+        let err = String::from_utf8_lossy(&branch_out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            "读取分支列表失败".to_string()
+        } else {
+            err
+        });
+    }
+
+    let mut branches: Vec<String> = String::from_utf8_lossy(&branch_out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+
+    if let Some(ref cur) = info.branch {
+        if !info.detached && !branches.iter().any(|b| b == cur) {
+            branches.insert(0, cur.clone());
+        }
+    }
+
+    let dirty_count = new_silent_git_cmd(&repo_root)
+        .args(["status", "--porcelain", "--untracked-files=no"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .count()
+        })
+        .unwrap_or(0);
+
+    Ok(LaunchGitBranchList {
+        repo_root,
+        current_branch: info.branch,
+        detached: info.detached,
+        dirty_count,
+        branches,
+    })
+}
+
+pub fn checkout_git_branch(raw_dir: &str, branch: &str) -> Result<LaunchGitBranchInfo, String> {
+    let clean_branch = branch.trim();
+    if clean_branch.is_empty()
+        || clean_branch.starts_with('-')
+        || clean_branch.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err("分支名不合法".to_string());
+    }
+
+    let info = resolve_git_branch_for_dir(raw_dir);
+    let Some(repo_root) = info.repo_root else {
+        return Err("当前目录不是 Git 仓库".to_string());
+    };
+
+    let out = new_silent_git_cmd(&repo_root)
+        .args(["checkout", clean_branch])
+        .output()
+        .map_err(|e| format!("无法调用 git：{e}"))?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let msg = if !stderr.is_empty() { stderr } else { stdout };
+        return Err(if msg.is_empty() {
+            format!("切换分支「{clean_branch}」失败")
+        } else {
+            msg
+        });
+    }
+
+    Ok(resolve_git_branch_for_dir(raw_dir))
 }

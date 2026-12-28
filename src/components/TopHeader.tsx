@@ -69,6 +69,7 @@ interface TopHeaderProps {
   onCreateSheetDoc?: () => void;
   onCreateTodoDoc?: () => void;
   onCreateDiaryDoc?: () => void;
+  onCreateDailyDoc?: () => void;
   onCreateLaunchDoc?: () => void;
   onCreateFileByType?: (typeId: CreatableFileTypeId) => void;
   onCloseDoc: (id: string) => void;
@@ -267,6 +268,7 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
   onCreateSheetDoc,
   onCreateTodoDoc,
   onCreateDiaryDoc,
+  onCreateDailyDoc,
   onCreateLaunchDoc,
   onCreateFileByType,
   onCloseDoc,
@@ -579,6 +581,27 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                     <span className="flex items-center gap-2">
                       <FileTypeIcon kind="diary" className="w-3.5 h-3.5 shrink-0" />
                       <span>{tr('新建日记本 (.diary)', 'New Diary (.diary)')}</span>
+                    </span>
+                  </button>
+                )}
+
+                {(onCreateDailyDoc || onCreateFileByType) && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setLogoMenuOpen(false);
+                      if (onCreateDailyDoc) {
+                        onCreateDailyDoc();
+                      } else {
+                        onCreateFileByType?.('daily');
+                      }
+                    }}
+                    className="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <span className="flex items-center gap-2">
+                      <FileTypeIcon kind="daily" className="w-3.5 h-3.5 shrink-0" />
+                      <span>{tr('新建工作日报 (.daily)', 'New Worklog (.daily)')}</span>
                     </span>
                   </button>
                 )}
@@ -1112,6 +1135,8 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                           onCreateTodoDoc();
                         } else if (item.id === 'diary' && onCreateDiaryDoc) {
                           onCreateDiaryDoc();
+                        } else if (item.id === 'daily' && onCreateDailyDoc) {
+                          onCreateDailyDoc();
                         } else if (item.id === 'launch' && onCreateLaunchDoc) {
                           onCreateLaunchDoc();
                         } else {
@@ -1513,7 +1538,7 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                 </div>
               );
             }
-            if (activeKind === 'diary' || activeKind === 'launch') {
+            if (activeKind === 'diary' || activeKind === 'daily' || activeKind === 'launch') {
               const boardActiveMode: 'preview' | 'source' =
                 mode === 'source' ? 'source' : 'preview';
               return (
@@ -1522,7 +1547,9 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                   aria-label={
                     activeKind === 'launch'
                       ? tr('启动台查看模式', 'Launcher view mode')
-                      : tr('日记查看模式', 'Diary view mode')
+                      : activeKind === 'daily'
+                        ? tr('工作日报查看模式', 'Worklog view mode')
+                        : tr('日记查看模式', 'Diary view mode')
                   }
                   className={`flex items-center gap-0.5 p-0.5 rounded-lg bg-subtle border border-hairline shrink-0 ${
                     isNativeDesktop ? 'mr-1.5' : 'mr-2.5'
@@ -1535,7 +1562,9 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                         label:
                           activeKind === 'launch'
                             ? tr('看板', 'Board')
-                            : tr('日记', 'Journal'),
+                            : activeKind === 'daily'
+                              ? tr('日报', 'Worklog')
+                              : tr('日记', 'Journal'),
                         shortcut: 'Ctrl+1',
                         iconName: 'preview',
                       },

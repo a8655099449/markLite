@@ -64,6 +64,7 @@ const AppPackageViewer = lazy(() =>
 );
 const TodoBoardViewer = lazy(() => import('./components/TodoBoardViewer'));
 const DiaryViewer = lazy(() => import('./components/DiaryViewer'));
+const DailyReportViewer = lazy(() => import('./components/DailyReportViewer'));
 const LaunchBoardViewer = lazy(() => import('./components/LaunchBoardViewer'));
 const DxfViewer = lazy(() => import('./components/DxfViewer'));
 const HarViewer = lazy(() => import('./components/HarViewer'));
@@ -274,6 +275,10 @@ import {
   serializeDiaryDocument,
 } from './utils/diaryCodec';
 import {
+  createEmptyDailyDocument,
+  serializeDailyDocument,
+} from './utils/dailyCodec';
+import {
   createEmptyLaunchConfig,
   parseLaunchConfig,
   serializeLaunchConfig,
@@ -480,7 +485,7 @@ async function collectUploadFilesFromWorkspaceFolder(
         }
         if (rel && isSyncableRepoPath(rel).allowed) {
           const kind = getDocumentKind(doc);
-          if (kind === 'markdown' || kind === 'todo' || kind === 'diary' || kind === 'launch') {
+          if (kind === 'markdown' || kind === 'todo' || kind === 'diary' || kind === 'daily' || kind === 'launch') {
             byPath.set(rel, encoder.encode(doc.content));
           }
         }
@@ -547,7 +552,7 @@ async function collectUploadFilesFromWorkspaceFolder(
     const usedNames = new Set<string>();
     for (const doc of openDocuments) {
       const kind = getDocumentKind(doc);
-      if (kind !== 'markdown' && kind !== 'todo' && kind !== 'diary' && kind !== 'launch') {
+      if (kind !== 'markdown' && kind !== 'todo' && kind !== 'diary' && kind !== 'daily' && kind !== 'launch') {
         continue;
       }
       const ext =
@@ -555,11 +560,13 @@ async function collectUploadFilesFromWorkspaceFolder(
           ? '.todo'
           : kind === 'diary'
             ? '.diary'
-            : kind === 'launch'
-              ? '.launch'
-              : doc.filePath && /\.[a-z0-9]+$/i.test(doc.filePath)
-                ? doc.filePath.slice(doc.filePath.lastIndexOf('.'))
-                : '.md';
+            : kind === 'daily'
+              ? '.daily'
+              : kind === 'launch'
+                ? '.launch'
+                : doc.filePath && /\.[a-z0-9]+$/i.test(doc.filePath)
+                  ? doc.filePath.slice(doc.filePath.lastIndexOf('.'))
+                  : '.md';
       const rawStem = (doc.title || 'untitled')
         .replace(/[\\/:*?"<>|]+/g, '-')
         .trim() || 'untitled';
@@ -1247,7 +1254,7 @@ export default function App() {
           }
           // Keep localStorage under 5MB quota; full content is persisted safely in IndexedDB
           if (
-            (kind === 'sheet' || kind === 'docx' || kind === 'todo' || kind === 'diary' || kind === 'launch') &&
+            (kind === 'sheet' || kind === 'docx' || kind === 'todo' || kind === 'diary' || kind === 'daily' || kind === 'launch') &&
             d.content.length > 220000
           ) {
             return { ...d, content: '' };
@@ -1278,7 +1285,7 @@ export default function App() {
             return { ...d, content: d.content.slice(0, 24000) };
           }
           if (
-            (kind === 'sheet' || kind === 'docx' || kind === 'todo' || kind === 'diary' || kind === 'launch') &&
+            (kind === 'sheet' || kind === 'docx' || kind === 'todo' || kind === 'diary' || kind === 'daily' || kind === 'launch') &&
             d.content.length > 220000
           ) {
             return { ...d, content: '' };
@@ -2469,6 +2476,25 @@ export default function App() {
           return [...prev, newDoc];
         });
         setMode('preview');
+      } else if (typeId === 'daily') {
+        setDocuments((prev) => {
+          const dailyCount = prev.filter((d) => getDocumentKind(d) === 'daily').length;
+          const year = new Date().getFullYear();
+          const base = isEn ? `${year} Worklog` : `${year}工作日报`;
+          const title = dailyCount === 0 ? base : `${base} ${dailyCount + 1}`;
+          createdTitle = title;
+          const newDoc: MarkdownDocument = {
+            id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            title,
+            docKind: 'daily',
+            content: serializeDailyDocument(createEmptyDailyDocument(title)),
+            updatedAt: Date.now(),
+            isDirty: false,
+          };
+          setActiveDocId(newDoc.id);
+          return [...prev, newDoc];
+        });
+        setMode('preview');
       } else if (typeId === 'launch') {
         setDocuments((prev) => {
           const launchCount = prev.filter((d) => getDocumentKind(d) === 'launch').length;
@@ -3390,6 +3416,60 @@ export default function App() {
         }
       }
 
+      if (kind === 'daily') {
+        try {
+          const bytes = encodeTextWithEncoding(targetDoc.content, 'UTF-8');
+          const mimeType = 'application/json';
+          const res = await saveBinaryDocumentToLocal({
+            docId: targetDoc.id,
+            existingPath: targetDoc.filePath,
+            defaultName: targetDoc.title || `${new Date().getFullYear()}工作日报`,
+            ext: 'daily',
+            mimeType,
+            description: '工作日报 (.daily)',
+            bytes,
+            forceSaveAs,
+            defaultDocDir: settings.defaultDocDir,
+            onDownloadFallback: (filename, raw) =>
+              triggerBinaryDownload(filename, mimeType, raw),
+          });
+          if (!res.saved) return false;
+          if (res.path) {
+            recordRecentFile(res.name || targetDoc.title, res.path);
+          }
+          recordDocumentSnapshot({
+            docId: targetDoc.id,
+            filePath: res.path ?? targetDoc.filePath,
+            title: res.name || targetDoc.title,
+            docKind: 'daily',
+            content: targetDoc.content,
+            reason: 'manual',
+          });
+          setDocuments((prev) =>
+            prev.map((d) =>
+              d.id === targetDoc.id
+                ? {
+                    ...d,
+                    filePath: res.path ?? d.filePath,
+                    title: res.name || d.title,
+                    isDirty: false,
+                    updatedAt: Date.now(),
+                  }
+                : d
+            )
+          );
+          showToast(
+            res.path
+              ? `已保存工作日报：${res.path}`
+              : `已保存工作日报：${res.name || targetDoc.title}.daily`
+          );
+          return true;
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : '保存工作日报失败');
+          return false;
+        }
+      }
+
       if (kind === 'launch') {
         try {
           const bytes = encodeTextWithEncoding(targetDoc.content, 'UTF-8');
@@ -4026,7 +4106,7 @@ export default function App() {
       if (paths.length === 0) return;
 
       const supportedExtRe =
-        /\.(md|markdown|txt|docx|xlsx|csv|tsv|epub|ipa|apk|todo|diary|launch|dxf|har|json|ya?ml|toml|ini|log|zip|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i;
+        /\.(md|markdown|txt|docx|xlsx|csv|tsv|epub|ipa|apk|todo|diary|daily|launch|dxf|har|json|ya?ml|toml|ini|log|zip|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i;
       const supportedPaths = paths.filter((p) => supportedExtRe.test(p));
       if (supportedPaths.length === 0) {
         showToast(
@@ -4248,7 +4328,7 @@ export default function App() {
           relativeSubDir: inferredRelSubDir || undefined,
         });
         openDocumentPayload(opened);
-        if (opened.docKind === 'todo' || opened.docKind === 'diary' || opened.docKind === 'launch') {
+        if (opened.docKind === 'todo' || opened.docKind === 'diary' || opened.docKind === 'daily' || opened.docKind === 'launch') {
           setMode('preview');
         } else if (/\.(json|ya?ml|toml|ini)$/i.test(opened.path || '')) {
           setMode('source');
@@ -4330,7 +4410,7 @@ export default function App() {
             fileType: effectiveType,
           });
           openDocumentPayload(opened);
-          if (opened.docKind === 'todo' || opened.docKind === 'diary' || opened.docKind === 'launch') {
+          if (opened.docKind === 'todo' || opened.docKind === 'diary' || opened.docKind === 'daily' || opened.docKind === 'launch') {
             setMode('preview');
           } else if (/\.(json|ya?ml|toml|ini)$/i.test(opened.path || '')) {
             setMode('source');
@@ -4376,6 +4456,10 @@ export default function App() {
 
   const handleCreateDiaryDoc = useCallback(() => {
     void handleSmartCreateFile('diary');
+  }, [handleSmartCreateFile]);
+
+  const handleCreateDailyDoc = useCallback(() => {
+    void handleSmartCreateFile('daily');
   }, [handleSmartCreateFile]);
 
   const handleCreateLaunchDoc = useCallback(() => {
@@ -6976,6 +7060,16 @@ export default function App() {
         run: handleCreateDiaryDoc,
       },
       {
+        id: 'new-daily',
+        label: tr('新建工作日报 (.daily)', 'New Daily Worklog (.daily)'),
+        description: tr(
+          '单文件总面板，支持 1~12 月切换、周/月/列表三视图、工时统计与一键周报',
+          'Unified worklog with month switcher, Week/Month/List views & report export'
+        ),
+        keywords: ['daily', 'worklog', 'report', 'weekly', 'hours', '日报', '工作日报', '周报', '工时'],
+        run: handleCreateDailyDoc,
+      },
+      {
         id: 'new-launch',
         label: tr('新建项目启动台 (.launch)', 'New Project Launcher (.launch)'),
         description: tr(
@@ -7295,6 +7389,7 @@ export default function App() {
         activeDocKind === 'har' ||
         activeDocKind === 'todo' ||
         activeDocKind === 'diary' ||
+        activeDocKind === 'daily' ||
         activeDocKind === 'launch'
       ) {
         for (const imgFile of imageFiles) {
@@ -7309,7 +7404,7 @@ export default function App() {
     }
 
     const docFile = files.find((f) =>
-      /\.(md|markdown|txt|docx|xlsx|csv|tsv|epub|ipa|apk|todo|diary|launch|dxf|har|json|ya?ml|toml|ini|log|zip|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i.test(
+      /\.(md|markdown|txt|docx|xlsx|csv|tsv|epub|ipa|apk|todo|diary|daily|launch|dxf|har|json|ya?ml|toml|ini|log|zip|pdf|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i.test(
         f.name
       )
     );
@@ -7360,10 +7455,10 @@ export default function App() {
       <input
         ref={browserFileInputRef}
         type="file"
-        accept=".md,.markdown,.txt,.docx,.xlsx,.csv,.tsv,.epub,.ipa,.apk,.todo,.diary,.launch,.dxf,.har,.json,.yaml,.yml,.toml,.ini,.log,.zip,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.ico,.avif"
+        accept=".md,.markdown,.txt,.docx,.xlsx,.csv,.tsv,.epub,.ipa,.apk,.todo,.diary,.daily,.launch,.dxf,.har,.json,.yaml,.yml,.toml,.ini,.log,.zip,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.ico,.avif"
         aria-label={tr(
-          '打开本地文档（Markdown / 项目启动台 / 待办卡片 / 日记本 / CAD 图纸 / Word / 表格 / EPUB / IPA / APK / PDF / 配置 / ZIP）',
-          'Open local file (Markdown / Launcher / Todo / Diary / CAD / Word / Spreadsheet / EPUB / IPA / APK / PDF / Config / ZIP)'
+          '打开本地文档（Markdown / 工作日报 / 项目启动台 / 待办卡片 / 日记本 / CAD 图纸 / Word / 表格 / EPUB / IPA / APK / PDF / 配置 / ZIP）',
+          'Open local file (Markdown / Worklog / Launcher / Todo / Diary / CAD / Word / Spreadsheet / EPUB / IPA / APK / PDF / Config / ZIP)'
         )}
         className="hidden"
         onChange={(e) => {
@@ -7446,6 +7541,7 @@ export default function App() {
             onCreateSheetDoc={handleCreateSheetDoc}
             onCreateTodoDoc={handleCreateTodoDoc}
             onCreateDiaryDoc={handleCreateDiaryDoc}
+            onCreateDailyDoc={handleCreateDailyDoc}
             onCreateLaunchDoc={handleCreateLaunchDoc}
             onCreateFileByType={handleCreateDocByType}
             onCloseDoc={requestCloseDoc}
@@ -8337,6 +8433,49 @@ export default function App() {
               </div>
             )}
 
+            {activeDocKind === 'daily' && (
+              <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
+                {mode === 'source' ? (
+                  <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+                    <SourceEditor
+                      ref={sourceEditorRef}
+                      docId={activeDoc.id}
+                      language="json"
+                      value={activeDoc.content}
+                      onChange={(next) => {
+                        if (!activeDoc.readOnly) {
+                          updateDocumentContent(activeDoc.id, next);
+                        }
+                      }}
+                      showLineNumbers={true}
+                      canvasWidth={settings.canvasWidth}
+                      searchMatches={sourceSearchMatches}
+                      activeSearchMatchIndex={safeMatchIndex}
+                    />
+                  </div>
+                ) : (
+                  <Suspense
+                    fallback={
+                      <div className="flex-1 flex items-center justify-center bg-canvas text-xs text-ink-muted">
+                        {tr('正在加载工作日报...', 'Loading daily worklog...')}
+                      </div>
+                    }
+                  >
+                    <DailyReportViewer
+                      docId={activeDoc.id}
+                      title={activeDoc.title}
+                      content={activeDoc.content}
+                      readOnly={activeDoc.readOnly}
+                      onChange={(next) => updateDocumentContent(activeDoc.id, next)}
+                      onSwitchToSource={() => setMode('source')}
+                      onConvertToMarkdown={handleOpenConvertedMarkdown}
+                      onNotify={showToast}
+                    />
+                  </Suspense>
+                )}
+              </div>
+            )}
+
             {activeDocKind === 'launch' && (
               <div className="print-canvas flex-1 min-w-0 min-h-0 flex">
                 {mode === 'source' ? (
@@ -8914,7 +9053,12 @@ export default function App() {
                               '日记本内置左侧月历与时间轴目录，可按日期、#标签快速跳转',
                               'Use the left month calendar and timeline inside the Journal view to browse entries'
                             )
-                          : activeDocKind === 'launch'
+                          : activeDocKind === 'daily'
+                            ? tr(
+                                '工作日报提供顶部 1~12 月总面板切换，以及周视图、月视图、列表视图',
+                                'Daily Worklog offers a month switcher with Week, Month, and List views'
+                              )
+                            : activeDocKind === 'launch'
                             ? tr(
                                 '项目启动台支持一键启停前后端服务、端口状态检测与实时日志查看',
                                 'Launch Board manages local dev services with live logs & port detection'
@@ -9231,7 +9375,7 @@ export default function App() {
                     epubViewerRef.current?.jumpToChapter(hit.chapterIndex);
                   } else if (hit.docKind === 'docx') {
                     wordEditorRef.current?.focus();
-                  } else if (hit.docKind === 'todo' || hit.docKind === 'diary' || hit.docKind === 'launch') {
+                  } else if (hit.docKind === 'todo' || hit.docKind === 'diary' || hit.docKind === 'daily' || hit.docKind === 'launch') {
                     // Structured viewers display items directly
                   } else if (mode === 'preview') {
                     directPreviewRef.current?.scrollToLineSilent(hit.line);
@@ -9302,7 +9446,7 @@ export default function App() {
                 epubViewerRef.current?.jumpToChapter(hit.chapterIndex);
               } else if (hit.docKind === 'docx') {
                 wordEditorRef.current?.focus();
-              } else if (hit.docKind === 'todo' || hit.docKind === 'diary' || hit.docKind === 'launch') {
+              } else if (hit.docKind === 'todo' || hit.docKind === 'diary' || hit.docKind === 'daily' || hit.docKind === 'launch') {
                 // Structured viewers display items directly
               } else if (mode === 'preview') {
                 directPreviewRef.current?.scrollToLineSilent(hit.line);

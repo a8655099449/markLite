@@ -18,11 +18,12 @@ const STRUCTURED_TEXT_EXT_REGEX = /\.(json|ya?ml|toml|ini|log)$/i;
 const APP_PACKAGE_EXT_REGEX = /\.(ipa|apk)$/i;
 const TODO_EXT_REGEX = /\.todo$/i;
 const DIARY_EXT_REGEX = /\.diary$/i;
+const DAILY_EXT_REGEX = /\.daily$/i;
 const LAUNCH_EXT_REGEX = /\.launch$/i;
 const DXF_EXT_REGEX = /\.dxf$/i;
 const HAR_EXT_REGEX = /\.har$/i;
 const DOC_EXT_REGEX =
-  /\.(md|markdown|txt|json|ya?ml|toml|ini|log|todo|diary|launch|dxf|har|docx|xlsx|csv|tsv|epub|pdf|ipa|apk|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i;
+  /\.(md|markdown|txt|json|ya?ml|toml|ini|log|todo|diary|daily|launch|dxf|har|docx|xlsx|csv|tsv|epub|pdf|ipa|apk|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i;
 
 export function isImageFileName(nameOrPath?: string): boolean {
   if (!nameOrPath) return false;
@@ -67,6 +68,11 @@ export function isTodoFileName(nameOrPath?: string): boolean {
 export function isDiaryFileName(nameOrPath?: string): boolean {
   if (!nameOrPath) return false;
   return DIARY_EXT_REGEX.test(nameOrPath.trim());
+}
+
+export function isDailyFileName(nameOrPath?: string): boolean {
+  if (!nameOrPath) return false;
+  return DAILY_EXT_REGEX.test(nameOrPath.trim());
 }
 
 export function isLaunchFileName(nameOrPath?: string): boolean {
@@ -118,6 +124,7 @@ export function detectDocKindFromName(nameOrPath?: string): DocKind {
   if (lower.endsWith('.epub')) return 'epub';
   if (lower.endsWith('.todo')) return 'todo';
   if (lower.endsWith('.diary')) return 'diary';
+  if (lower.endsWith('.daily')) return 'daily';
   if (lower.endsWith('.launch')) return 'launch';
   if (lower.endsWith('.dxf')) return 'dxf';
   if (lower.endsWith('.har')) return 'har';
@@ -143,6 +150,7 @@ export function getDocumentKind(
     doc.docKind === 'app' ||
     doc.docKind === 'todo' ||
     doc.docKind === 'diary' ||
+    doc.docKind === 'daily' ||
     doc.docKind === 'launch' ||
     doc.docKind === 'dxf' ||
     doc.docKind === 'har' ||

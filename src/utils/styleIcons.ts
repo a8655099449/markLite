@@ -19,7 +19,7 @@ export interface StyledFileColors {
  * without heavy opaque solid blocks.
  */
 const LIGHT_KIND_COLORS: Record<
-  'markdown' | 'docx' | 'sheet' | 'epub' | 'pdf' | 'image' | 'config' | 'apk' | 'ipa' | 'app' | 'todo' | 'diary' | 'launch' | 'dxf',
+  'markdown' | 'docx' | 'sheet' | 'epub' | 'pdf' | 'image' | 'config' | 'apk' | 'ipa' | 'app' | 'todo' | 'diary' | 'daily' | 'launch' | 'dxf',
   { base: string; fold: string; glyph: string }
 > = {
   markdown: { base: '#0284c7', fold: '#7dd3fc', glyph: '#0369a1' },
@@ -34,12 +34,13 @@ const LIGHT_KIND_COLORS: Record<
   app: { base: '#7c3aed', fold: '#c4b5fd', glyph: '#6d28d9' },
   todo: { base: '#059669', fold: '#6ee7b7', glyph: '#047857' },
   diary: { base: '#e11d48', fold: '#fda4af', glyph: '#be123c' },
+  daily: { base: '#4f46e5', fold: '#a5b4fc', glyph: '#4338ca' },
   launch: { base: '#ea580c', fold: '#fdba74', glyph: '#c2410c' },
   dxf: { base: '#0369a1', fold: '#7dd3fc', glyph: '#075985' },
 };
 
 const DARK_KIND_COLORS: Record<
-  'markdown' | 'docx' | 'sheet' | 'epub' | 'pdf' | 'image' | 'config' | 'apk' | 'ipa' | 'app' | 'todo' | 'diary' | 'launch' | 'dxf',
+  'markdown' | 'docx' | 'sheet' | 'epub' | 'pdf' | 'image' | 'config' | 'apk' | 'ipa' | 'app' | 'todo' | 'diary' | 'daily' | 'launch' | 'dxf',
   { base: string; fold: string; glyph: string }
 > = {
   markdown: { base: '#38bdf8', fold: '#0ea5e9', glyph: '#7dd3fc' },
@@ -54,6 +55,7 @@ const DARK_KIND_COLORS: Record<
   app: { base: '#a78bfa', fold: '#8b5cf6', glyph: '#c4b5fd' },
   todo: { base: '#34d399', fold: '#10b981', glyph: '#6ee7b7' },
   diary: { base: '#fb7185', fold: '#f43f5e', glyph: '#fda4af' },
+  daily: { base: '#818cf8', fold: '#6366f1', glyph: '#c7d2fe' },
   launch: { base: '#fb923c', fold: '#f97316', glyph: '#fdba74' },
   dxf: { base: '#38bdf8', fold: '#0284c7', glyph: '#bae6fd' },
 };
@@ -121,6 +123,7 @@ export function resolveStyledFileColors(
       app: '#e879f9',
       todo: '#34d399',
       diary: '#fb7185',
+      daily: '#818cf8',
       launch: '#fb923c',
       dxf: '#38bdf8',
     };
@@ -796,6 +799,7 @@ export function normalizeFileIconKind(
   if (resolvedKind === 'epub') return 'epub';
   if (resolvedKind === 'todo') return 'todo';
   if (resolvedKind === 'diary') return 'diary';
+  if (resolvedKind === 'daily') return 'daily';
   if (resolvedKind === 'launch') return 'launch';
   if (resolvedKind === 'dxf') return 'dxf';
   if (resolvedKind === 'app') {

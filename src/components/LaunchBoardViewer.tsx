@@ -17,6 +17,7 @@ import {
   ExternalLink,
   FileCode,
   FolderOpen,
+  GitBranch,
   Pencil,
   Plus,
   RefreshCw,
@@ -51,9 +52,12 @@ import {
 } from '../utils/launchCodec';
 import {
   isTauriNativeClient,
+  launchCheckoutGitBranchNative,
   launchClearLogsNative,
+  launchGetGitBranchesNative,
   launchGetLogsNative,
   launchGetSnapshotNative,
+  launchListGitBranchesNative,
   launchOpenInEditorNative,
   launchOpenInTerminalNative,
   launchRestartServiceNative,
@@ -66,6 +70,8 @@ import {
   revealLocalFileInFolder,
   subscribeLaunchLogEvents,
   subscribeLaunchStateEvents,
+  type LaunchGitBranchInfoNative,
+  type LaunchGitBranchListNative,
   type LaunchScannedProjectNative,
 } from '../utils/localFileBridge';
 
@@ -263,6 +269,7 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [runtimeMap, setRuntimeMap] = useState<Record<string, LaunchServiceRuntimeState>>({});
+  const [gitBranchMap, setGitBranchMap] = useState<Record<string, LaunchGitBranchInfoNative>>({});
   const [refreshing, setRefreshing] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -289,6 +296,15 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
     reason?: string;
   } | null>(null);
   const [pendingExternalStop, setPendingExternalStop] = useState<FlattenedService | null>(null);
+  const [branchModal, setBranchModal] = useState<{
+    title: string;
+    dir: string;
+    loading: boolean;
+    switchingBranch: string | null;
+    query: string;
+    error: string | null;
+    data: LaunchGitBranchListNative | null;
+  } | null>(null);
 
   // Title inline editing
   const [editingTitle, setEditingTitle] = useState(false);
@@ -386,6 +402,100 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
   const queriesRef = useRef(allServices);
   queriesRef.current = allServices;
 
+  const gitDirsToQuery = useMemo(() => {
+    const dirs: string[] = [];
+    for (const p of config.projects) {
+      if (p.rootDir?.trim()) dirs.push(p.rootDir.trim());
+    }
+    for (const s of allServices) {
+      if (s.cwd?.trim()) dirs.push(s.cwd.trim());
+    }
+    return Array.from(new Set(dirs));
+  }, [allServices, config.projects]);
+
+  const gitDirsRef = useRef(gitDirsToQuery);
+  gitDirsRef.current = gitDirsToQuery;
+
+  const refreshGitBranches = useCallback(async () => {
+    if (!isNative) return;
+    const dirs = gitDirsRef.current;
+    if (dirs.length === 0) return;
+    const res = await launchGetGitBranchesNative(dirs);
+    if (Object.keys(res).length > 0) {
+      setGitBranchMap(res);
+    }
+  }, [isNative]);
+
+  const handleCopyBranchName = useCallback(
+    (branch: string) => {
+      void navigator.clipboard?.writeText(branch).then(
+        () => onNotify?.(`已复制分支名：${branch}`),
+        () => {}
+      );
+    },
+    [onNotify]
+  );
+
+  const openBranchSwitcher = useCallback(
+    async (titleLabel: string, dir: string) => {
+      if (!isNative || !dir.trim()) return;
+      setBranchModal({
+        title: titleLabel,
+        dir,
+        loading: true,
+        switchingBranch: null,
+        query: '',
+        error: null,
+        data: null,
+      });
+      const res = await launchListGitBranchesNative(dir);
+      setBranchModal((prev) => {
+        if (!prev || prev.dir !== dir) return prev;
+        if (!res.ok || !res.data) {
+          return {
+            ...prev,
+            loading: false,
+            error: res.error || '读取分支列表失败',
+          };
+        }
+        return {
+          ...prev,
+          loading: false,
+          error: null,
+          data: res.data,
+        };
+      });
+    },
+    [isNative]
+  );
+
+  const handleCheckoutBranch = useCallback(
+    async (targetBranch: string) => {
+      if (!branchModal || branchModal.switchingBranch) return;
+      const targetDir = branchModal.dir;
+      setBranchModal((prev) =>
+        prev ? { ...prev, switchingBranch: targetBranch, error: null } : prev
+      );
+      const res = await launchCheckoutGitBranchNative(targetDir, targetBranch);
+      if (!res.ok) {
+        setBranchModal((prev) =>
+          prev
+            ? {
+                ...prev,
+                switchingBranch: null,
+                error: res.error || `切换分支「${targetBranch}」失败`,
+              }
+            : prev
+        );
+        return;
+      }
+      setBranchModal(null);
+      await refreshGitBranches();
+      onNotify?.(`已切换分支：${res.info?.branch || targetBranch}`);
+    },
+    [branchModal, onNotify, refreshGitBranches]
+  );
+
   const runtimeMapRef = useRef(runtimeMap);
   runtimeMapRef.current = runtimeMap;
 
@@ -476,12 +586,29 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
       void refreshSnapshots(true);
     }, 3500);
 
+    void refreshGitBranches();
+    const gitTimer = window.setInterval(() => {
+      void refreshGitBranches();
+    }, 8000);
+    const onWinFocus = () => {
+      void refreshGitBranches();
+    };
+    window.addEventListener('focus', onWinFocus);
+
     return () => {
       unsubState();
       unsubLogs();
       window.clearInterval(pollTimer);
+      window.clearInterval(gitTimer);
+      window.removeEventListener('focus', onWinFocus);
     };
-  }, [isNative, refreshSnapshots]);
+  }, [isNative, refreshGitBranches, refreshSnapshots]);
+
+  const gitDirsFingerprint = useMemo(() => gitDirsToQuery.join('|'), [gitDirsToQuery]);
+  useEffect(() => {
+    if (!isNative || !gitDirsFingerprint) return;
+    void refreshGitBranches();
+  }, [gitDirsFingerprint, isNative, refreshGitBranches]);
 
   const queryFingerprint = useMemo(
     () =>
@@ -1040,10 +1167,14 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
     const q = searchQuery.trim().toLowerCase();
     return config.projects
       .map((project) => {
+        const projectBranch = project.rootDir?.trim()
+          ? gitBranchMap[project.rootDir.trim()]?.branch || ''
+          : '';
         const projectMatchesQuery =
           !q ||
           project.name.toLowerCase().includes(q) ||
-          project.rootDir.toLowerCase().includes(q);
+          project.rootDir.toLowerCase().includes(q) ||
+          projectBranch.toLowerCase().includes(q);
         const items = allServices
           .filter((s) => s.project.id === project.id)
           .filter((item) => {
@@ -1053,10 +1184,14 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
             if (statusFilter === 'running' && !isActive) return false;
             if (statusFilter === 'stopped' && isActive) return false;
             if (q && !projectMatchesQuery) {
+              const svcBranch = item.cwd?.trim()
+                ? gitBranchMap[item.cwd.trim()]?.branch || ''
+                : '';
               const hit =
                 item.service.name.toLowerCase().includes(q) ||
                 item.effectiveCommand.toLowerCase().includes(q) ||
                 item.cwd.toLowerCase().includes(q) ||
+                svcBranch.toLowerCase().includes(q) ||
                 String(item.effectivePort || '').includes(q);
               if (!hit) return false;
             }
@@ -1071,7 +1206,7 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
         (x): x is { project: LaunchProjectConfig; items: FlattenedService[] } =>
           x !== null
       );
-  }, [allServices, config.projects, runtimeMap, searchQuery, statusFilter]);
+  }, [allServices, config.projects, gitBranchMap, runtimeMap, searchQuery, statusFilter]);
 
   const handleSaveTitle = useCallback(() => {
     setEditingTitle(false);
@@ -1339,7 +1474,7 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="筛选项目 / 命令 / 端口"
+                placeholder="筛选项目 / 分支 / 端口"
                 className="w-36 sm:w-44 h-8 pl-8 pr-7 text-xs rounded-lg bg-subtle/70 border border-hairline text-ink placeholder:text-ink-muted/75 outline-none focus:bg-surface focus:border-accent transition-colors"
               />
               {searchQuery && (
@@ -1356,10 +1491,13 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
             {isNative && (
               <button
                 type="button"
-                onClick={() => void refreshSnapshots(false)}
+                onClick={() => {
+                  void refreshSnapshots(false);
+                  void refreshGitBranches();
+                }}
                 disabled={refreshing}
                 className="h-8 inline-flex items-center gap-1.5 px-2.5 text-xs rounded-lg bg-surface border border-hairline text-ink-secondary hover:text-ink hover:bg-hover transition-colors disabled:opacity-50 cursor-pointer"
-                title="刷新端口与进程状态"
+                title="刷新端口、进程与 Git 分支状态"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
                 <span className="hidden md:inline">刷新</span>
@@ -1558,6 +1696,9 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
                 return st === 'running' || st === 'external-running' || st === 'starting';
               }).length;
               const allActive = items.length > 0 && activeCount === items.length;
+              const projectGit = project.rootDir?.trim()
+                ? gitBranchMap[project.rootDir.trim()]
+                : undefined;
 
               return (
                 <section key={project.id} className="space-y-3">
@@ -1581,13 +1722,29 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
                           <ChevronDown className="w-4 h-4" />
                         )}
                       </button>
-                      <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
                         <h3 className="text-[15px] font-semibold tracking-tight text-ink truncate">
                           {project.name}
                         </h3>
                         <span className="text-[11px] font-medium text-ink-muted">
                           {activeCount}/{project.services.length} 运行
                         </span>
+                        {projectGit?.branch && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void openBranchSwitcher(project.name, project.rootDir)
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono font-medium bg-violet-500/10 text-violet-700 dark:text-violet-300 border border-violet-500/20 hover:bg-violet-500/18 transition-colors max-w-[260px] cursor-pointer"
+                            title={`当前分支：${projectGit.branch}${
+                              projectGit.detached ? '（游离 HEAD）' : ''
+                            }\n点击切换或复制分支`}
+                          >
+                            <GitBranch className="w-3 h-3 shrink-0" />
+                            <span className="truncate">{projectGit.branch}</span>
+                            <ChevronDown className="w-3 h-3 shrink-0 opacity-70" />
+                          </button>
+                        )}
                         {project.rootDir && (
                           <button
                             type="button"
@@ -1681,6 +1838,18 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
                             : '';
                         const hasProfiles =
                           Boolean(item.service.profiles && item.service.profiles.length > 0);
+                        const serviceGit = item.cwd?.trim()
+                          ? gitBranchMap[item.cwd.trim()]
+                          : undefined;
+                        const showServiceBranch = Boolean(
+                          serviceGit?.branch &&
+                            (!projectGit?.branch ||
+                              serviceGit.branch !== projectGit.branch ||
+                              (serviceGit.repoRoot &&
+                                projectGit.repoRoot &&
+                                serviceGit.repoRoot.toLowerCase() !==
+                                  projectGit.repoRoot.toLowerCase()))
+                        );
 
                         return (
                           <article
@@ -1791,6 +1960,25 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
                                       依赖 {item.service.dependsOn.length}
                                     </span>
                                   )}
+                                {showServiceBranch && serviceGit?.branch && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void openBranchSwitcher(
+                                        `${project.name} · ${item.service.name}`,
+                                        item.cwd
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10.5px] font-mono font-medium bg-violet-500/10 text-violet-700 dark:text-violet-300 border border-violet-500/20 hover:bg-violet-500/18 transition-colors max-w-[180px] cursor-pointer"
+                                    title={`子仓库分支：${serviceGit.branch}${
+                                      serviceGit.repoRoot ? `\n仓库：${serviceGit.repoRoot}` : ''
+                                    }\n点击切换或复制分支`}
+                                  >
+                                    <GitBranch className="w-2.5 h-2.5 shrink-0" />
+                                    <span className="truncate">{serviceGit.branch}</span>
+                                    <ChevronDown className="w-2.5 h-2.5 shrink-0 opacity-70" />
+                                  </button>
+                                )}
                                 {item.service.cwd && item.service.cwd !== '.' && (
                                   <span
                                     className="text-[10.5px] font-mono text-ink-muted/85 truncate max-w-full"
@@ -2999,6 +3187,161 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
                 >
                   保存
                 </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Git Branch Switcher Modal */}
+      {branchModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] p-4"
+          onClick={() => !branchModal.switchingBranch && setBranchModal(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-surface border border-hairline shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && !branchModal.switchingBranch) {
+                setBranchModal(null);
+              }
+            }}
+          >
+            <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <GitBranch className="w-4 h-4 text-violet-500 shrink-0" />
+                <h4 className="text-sm font-semibold text-ink truncate">
+                  切换分支 · {branchModal.title}
+                </h4>
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(branchModal.switchingBranch)}
+                onClick={() => setBranchModal(null)}
+                className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-hover disabled:opacity-40 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-5 py-3.5 space-y-3 text-xs">
+              {branchModal.data && (
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-ink-muted shrink-0">当前:</span>
+                    <code className="px-1.5 py-0.5 rounded bg-violet-500/10 text-violet-700 dark:text-violet-300 font-mono text-[11px] truncate">
+                      {branchModal.data.currentBranch || '未知'}
+                    </code>
+                    {branchModal.data.currentBranch && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopyBranchName(branchModal.data!.currentBranch!)
+                        }
+                        className="p-1 rounded text-ink-muted hover:text-ink hover:bg-hover cursor-pointer"
+                        title="复制当前分支名"
+                      >
+                        <Copy className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                  {branchModal.data.dirtyCount > 0 && (
+                    <span
+                      className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/20"
+                      title="工作区存在已跟踪文件的未提交改动，若与目标分支冲突 Git 将自动阻止切换以保护改动"
+                    >
+                      <AlertTriangle className="w-3 h-3" />
+                      {branchModal.data.dirtyCount} 处未提交
+                    </span>
+                  )}
+                </div>
+              )}
+
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={branchModal.query}
+                  onChange={(e) =>
+                    setBranchModal({ ...branchModal, query: e.target.value })
+                  }
+                  placeholder="搜索本地分支..."
+                  className="w-full h-8 pl-8 pr-7 text-xs rounded-lg bg-subtle/70 border border-hairline text-ink placeholder:text-ink-muted/75 outline-none focus:bg-surface focus:border-accent"
+                />
+                {branchModal.query && (
+                  <button
+                    type="button"
+                    onClick={() => setBranchModal({ ...branchModal, query: '' })}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              {branchModal.error && (
+                <div className="px-3 py-2 rounded-lg bg-rose-500/10 border border-rose-500/25 text-[11px] text-rose-700 dark:text-rose-300 whitespace-pre-wrap break-all max-h-28 overflow-y-auto">
+                  {branchModal.error}
+                </div>
+              )}
+
+              <div className="max-h-64 overflow-y-auto rounded-xl border border-hairline bg-subtle/45 divide-y divide-hairline/70">
+                {branchModal.loading ? (
+                  <div className="py-8 flex items-center justify-center gap-2 text-ink-muted">
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>正在读取分支列表...</span>
+                  </div>
+                ) : (() => {
+                  const q = branchModal.query.trim().toLowerCase();
+                  const list = (branchModal.data?.branches || []).filter(
+                    (b) => !q || b.toLowerCase().includes(q)
+                  );
+                  if (list.length === 0) {
+                    return (
+                      <div className="py-8 text-center text-ink-muted">
+                        未找到匹配的本地分支
+                      </div>
+                    );
+                  }
+                  return list.map((b) => {
+                    const isCurrent =
+                      !branchModal.data?.detached &&
+                      branchModal.data?.currentBranch === b;
+                    const isSwitchingThis = branchModal.switchingBranch === b;
+                    return (
+                      <button
+                        key={b}
+                        type="button"
+                        disabled={isCurrent || Boolean(branchModal.switchingBranch)}
+                        onClick={() => void handleCheckoutBranch(b)}
+                        className={`w-full px-3.5 py-2 flex items-center justify-between gap-2 text-left transition-colors ${
+                          isCurrent
+                            ? 'bg-violet-500/8 text-violet-700 dark:text-violet-300 cursor-default'
+                            : 'text-ink hover:bg-hover disabled:opacity-50 cursor-pointer'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0 font-mono text-[11.5px]">
+                          <GitBranch className="w-3 h-3 shrink-0 opacity-70" />
+                          <span className="truncate">{b}</span>
+                        </span>
+                        {isSwitchingThis ? (
+                          <span className="shrink-0 inline-flex items-center gap-1 text-[10.5px] text-accent">
+                            <RefreshCw className="w-3 h-3 animate-spin" />
+                            切换中
+                          </span>
+                        ) : isCurrent ? (
+                          <Check className="w-3.5 h-3.5 shrink-0 text-violet-600 dark:text-violet-400" />
+                        ) : (
+                          <span className="shrink-0 text-[10.5px] text-ink-muted">
+                            切换
+                          </span>
+                        )}
+                      </button>
+                    );
+                  });
+                })()}
               </div>
             </div>
           </div>

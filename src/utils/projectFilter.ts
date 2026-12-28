@@ -9,6 +9,7 @@ export type ProjectFileTypeId =
   | 'log'
   | 'todo'
   | 'diary'
+  | 'daily'
   | 'launch'
   | 'dxf'
   | 'image'
@@ -22,6 +23,7 @@ export type SidebarFilterCategoryId =
   | 'config'
   | 'todo'
   | 'diary'
+  | 'daily'
   | 'launch'
   | 'cad'
   | 'image'
@@ -128,6 +130,14 @@ export const PROJECT_FILE_TYPES: readonly ProjectFileTypeOption[] = [
     quickCategory: 'diary',
   },
   {
+    id: 'daily',
+    label: '工作日报',
+    labelEn: 'Daily Worklogs',
+    extensionsLabel: '.daily',
+    sampleFileName: '2026-worklog.daily',
+    quickCategory: 'daily',
+  },
+  {
     id: 'launch',
     label: '项目启动台',
     labelEn: 'Project Launchers',
@@ -190,7 +200,7 @@ export const PROJECT_TYPE_PRESETS: readonly ProjectTypePreset[] = [
     id: 'writing',
     label: '写作与阅读',
     labelEn: 'Writing & Reading',
-    types: ['markdown', 'txt', 'docx', 'pdf', 'epub', 'todo', 'diary'],
+    types: ['markdown', 'txt', 'docx', 'pdf', 'epub', 'todo', 'diary', 'daily'],
   },
   {
     id: 'office',
@@ -271,6 +281,15 @@ export const SIDEBAR_FILTER_CATEGORIES: readonly SidebarFilterCategoryOption[] =
     sampleFileName: 'journal.diary',
   },
   {
+    id: 'daily',
+    label: '工作日报',
+    labelEn: 'Worklogs',
+    shortLabel: '日报',
+    shortLabelEn: 'Daily',
+    extensionsLabel: '.daily',
+    sampleFileName: '2026-worklog.daily',
+  },
+  {
     id: 'launch',
     label: '项目启动台',
     labelEn: 'Launchers',
@@ -319,6 +338,7 @@ const PROJECT_TYPE_TO_QUICK_CATEGORY: Record<ProjectFileTypeId, SidebarFilterCat
   log: 'config',
   todo: 'todo',
   diary: 'diary',
+  daily: 'daily',
   launch: 'launch',
   dxf: 'cad',
   image: 'image',
@@ -341,6 +361,7 @@ export function detectProjectFileType(nameOrPath?: string): ProjectFileTypeId | 
   if (/\.log$/.test(lower)) return 'log';
   if (/\.todo$/.test(lower)) return 'todo';
   if (/\.diary$/.test(lower)) return 'diary';
+  if (/\.daily$/.test(lower)) return 'daily';
   if (/\.launch$/.test(lower)) return 'launch';
   if (/\.dxf$/.test(lower)) return 'dxf';
   if (/\.(png|jpe?g|webp|gif|bmp|svg|ico|avif)$/.test(lower)) return 'image';
@@ -404,6 +425,7 @@ export function createEmptyProjectTypeCounts(): Record<ProjectFileTypeId, number
     log: 0,
     todo: 0,
     diary: 0,
+    daily: 0,
     launch: 0,
     dxf: 0,
     image: 0,
@@ -454,6 +476,7 @@ export function countTreeFilesBySidebarCategory(
     config: 0,
     todo: 0,
     diary: 0,
+    daily: 0,
     launch: 0,
     cad: 0,
     image: 0,
@@ -700,6 +723,7 @@ export type ProjectDefaultFileTypeId =
   | 'md'
   | 'todo'
   | 'diary'
+  | 'daily'
   | 'launch'
   | 'docx'
   | 'xlsx'
@@ -711,6 +735,7 @@ const VALID_DEFAULT_FILE_TYPE_SET = new Set<string>([
   'md',
   'todo',
   'diary',
+  'daily',
   'launch',
   'docx',
   'xlsx',
@@ -740,6 +765,8 @@ export function mapDefaultFileTypeToProjectFileType(
       return 'todo';
     case 'diary':
       return 'diary';
+    case 'daily':
+      return 'daily';
     case 'launch':
       return 'launch';
     case 'docx':
