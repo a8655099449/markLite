@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CommandPaletteModal, type PaletteCommandItem } from './CommandPaletteModal';
 import {
   focusQuickLauncherWindowNative,
@@ -73,6 +73,7 @@ function resolveInitialPanelMode(): StandaloneInitialMode {
 export const StandaloneQuickLauncher: React.FC = () => {
   const { tr } = useI18n();
   const [openNonce, setOpenNonce] = useState(1);
+  const [resetNonce, setResetNonce] = useState(0);
   const [focusTrigger, setFocusTrigger] = useState(0);
   const [panelMode, setPanelMode] = useState<StandaloneInitialMode>(() =>
     resolveInitialPanelMode()
@@ -81,37 +82,64 @@ export const StandaloneQuickLauncher: React.FC = () => {
     () => resolveSavedPreferences().clipboardAutoPaste
   );
   const [diskStatus, setDiskStatus] = useState<DiskIndexStatus | null>(null);
+  const appliedThemeIdRef = useRef<ThemeId | null>(null);
 
   useEffect(() => {
     const prefs = resolveSavedPreferences();
-    applyThemeToDocument(getThemeById(prefs.themeId));
+    if (appliedThemeIdRef.current !== prefs.themeId) {
+      applyThemeToDocument(getThemeById(prefs.themeId));
+      appliedThemeIdRef.current = prefs.themeId;
+    }
     setClipboardAutoPaste(prefs.clipboardAutoPaste);
     document.documentElement.style.overflow = 'hidden';
     document.body.style.overflow = 'hidden';
 
     if (isTauriNativeClient()) {
-      void focusQuickLauncherWindowNative().then(() => {
-        setFocusTrigger((n) => n + 1);
-      });
-      void getDiskIndexStatusNative().then(setDiskStatus);
-      let unlisten: (() => void) | null = null;
-      void listenTauriEvent<string>('marklite-quick-launcher-show', (payload) => {
-        const latestPrefs = resolveSavedPreferences();
-        applyThemeToDocument(getThemeById(latestPrefs.themeId));
-        setClipboardAutoPaste(latestPrefs.clipboardAutoPaste);
-        if (typeof payload === 'string' && payload.trim()) {
-          setPanelMode(normalizePanelMode(payload.trim()));
-        }
-        setOpenNonce((n) => n + 1);
+      const isPrewarmed = Boolean(
+        (window as unknown as { __MARKLITE_PREWARMED__?: boolean }).__MARKLITE_PREWARMED__
+      );
+      // Never request focus/show on silent background pre-warm; only focus if created on-demand
+      if (!isPrewarmed) {
         void focusQuickLauncherWindowNative().then(() => {
           setFocusTrigger((n) => n + 1);
         });
+      }
+      // Fetch disk index status lazily after initial mount settles so startup stays instant
+      const idleStatusTimer = window.setTimeout(() => {
         void getDiskIndexStatusNative().then(setDiskStatus);
+      }, 250);
+
+      let unlistenShow: (() => void) | null = null;
+      let unlistenHide: (() => void) | null = null;
+      void listenTauriEvent<string>('marklite-quick-launcher-show', (payload) => {
+        const latestPrefs = resolveSavedPreferences();
+        // Skip full-document CSS variable rewrite when theme has not changed
+        if (appliedThemeIdRef.current !== latestPrefs.themeId) {
+          applyThemeToDocument(getThemeById(latestPrefs.themeId));
+          appliedThemeIdRef.current = latestPrefs.themeId;
+        }
+        setClipboardAutoPaste((prev) =>
+          prev === latestPrefs.clipboardAutoPaste ? prev : latestPrefs.clipboardAutoPaste
+        );
+        if (typeof payload === 'string' && payload.trim()) {
+          setPanelMode(normalizePanelMode(payload.trim()));
+        }
+        // Rust already called show() + SetForegroundWindow + set_focus() synchronously;
+        // bumping openNonce focuses the search input immediately in the same React commit
+        // without an extra IPC round-trip.
+        setOpenNonce((n) => n + 1);
       }).then((fn) => {
-        unlisten = fn;
+        unlistenShow = fn;
+      });
+      void listenTauriEvent<unknown>('marklite-quick-launcher-hide', () => {
+        setResetNonce((n) => n + 1);
+      }).then((fn) => {
+        unlistenHide = fn;
       });
       return () => {
-        unlisten?.();
+        window.clearTimeout(idleStatusTimer);
+        unlistenShow?.();
+        unlistenHide?.();
       };
     }
   }, []);
@@ -132,6 +160,7 @@ export const StandaloneQuickLauncher: React.FC = () => {
     <CommandPaletteModal
       open={true}
       focusNonce={openNonce}
+      resetNonce={resetNonce}
       focusTrigger={focusTrigger}
       standaloneWindow={true}
       clipboardAutoPaste={clipboardAutoPaste}
@@ -142,7 +171,10 @@ export const StandaloneQuickLauncher: React.FC = () => {
       diskSearchEnabled={true}
       diskIndexStatus={diskStatus}
       commands={commands}
-      onClose={() => void hideQuickLauncherWindowNative()}
+      onClose={() => {
+        setResetNonce((n) => n + 1);
+        void hideQuickLauncherWindowNative();
+      }}
       onSelectDoc={NOOP_SELECT_DOC}
       onOpenWorkspaceEntry={(entry) => {
         if (entry.fullPath) {

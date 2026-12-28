@@ -41,6 +41,7 @@ static QUICK_LAUNCHER_LAST_MODE: AtomicU8 = AtomicU8::new(0);
 #[cfg(windows)]
 static PREVIOUS_FOREGROUND_HWND: AtomicIsize = AtomicIsize::new(0);
 const QUICK_LAUNCHER_SHOW_EVENT: &str = "marklite-quick-launcher-show";
+const QUICK_LAUNCHER_HIDE_EVENT: &str = "marklite-quick-launcher-hide";
 const QUICK_APPEND_TODO_EVENT: &str = "marklite-quick-append-todo";
 const NATIVE_DRAG_DROP_EVENT: &str = "marklite-native-drag-drop";
 const OPEN_SETTINGS_EVENT: &str = "marklite-open-settings";
@@ -710,6 +711,46 @@ fn restore_previous_window_and_paste(target_hwnd: isize) {
 #[cfg(not(windows))]
 fn restore_previous_window_and_paste(_target_hwnd: isize) {}
 
+#[cfg(windows)]
+fn force_foreground_quick_launcher_hwnd() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> isize;
+        fn GetForegroundWindow() -> isize;
+        fn GetWindowThreadProcessId(hwnd: isize, lpdw_process_id: *mut u32) -> u32;
+        fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
+        fn BringWindowToTop(hwnd: isize) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+    let title: Vec<u16> = "MarkLite 超级面板\0".encode_utf16().collect();
+    unsafe {
+        let target = FindWindowW(std::ptr::null(), title.as_ptr());
+        if target == 0 {
+            return;
+        }
+        let fg = GetForegroundWindow();
+        let cur_tid = GetCurrentThreadId();
+        let fg_tid = if fg != 0 {
+            GetWindowThreadProcessId(fg, std::ptr::null_mut())
+        } else {
+            0
+        };
+        let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(fg_tid, cur_tid, 1) != 0;
+        let _ = BringWindowToTop(target);
+        let _ = SetForegroundWindow(target);
+        if attached {
+            let _ = AttachThreadInput(fg_tid, cur_tid, 0);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn force_foreground_quick_launcher_hwnd() {}
+
 fn focus_quick_launcher_webview(win: &tauri::WebviewWindow) {
     QUICK_LAUNCHER_LAST_SHOW_MS.store(current_epoch_ms(), Ordering::SeqCst);
     allow_foreground_activation();
@@ -717,7 +758,20 @@ fn focus_quick_launcher_webview(win: &tauri::WebviewWindow) {
     if let Ok(true) = win.is_minimized() {
         let _ = win.unminimize();
     }
+    force_foreground_quick_launcher_hwnd();
     let _ = win.set_focus();
+}
+
+fn hide_quick_launcher_webview(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
+        let _ = w.hide();
+        let _ = w.emit(QUICK_LAUNCHER_HIDE_EVENT, ());
+        schedule_idle_warm_window_reclaim(
+            app.clone(),
+            WARM_QUICK_LAUNCHER_LABEL,
+            &QUICK_LAUNCHER_HIDE_GEN,
+        );
+    }
 }
 
 fn attach_quick_launcher_window_events(app: &tauri::AppHandle, win: &tauri::WebviewWindow) {
@@ -727,14 +781,7 @@ fn attach_quick_launcher_window_events(app: &tauri::AppHandle, win: &tauri::Webv
             let life = app_handle.state::<AppLifecycleState>();
             if !life.is_quitting.load(Ordering::Relaxed) {
                 api.prevent_close();
-                if let Some(w) = app_handle.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
-                    let _ = w.hide();
-                }
-                schedule_idle_warm_window_reclaim(
-                    app_handle.clone(),
-                    WARM_QUICK_LAUNCHER_LABEL,
-                    &QUICK_LAUNCHER_HIDE_GEN,
-                );
+                hide_quick_launcher_webview(&app_handle);
             }
         }
         tauri::WindowEvent::Focused(false) => {
@@ -745,17 +792,44 @@ fn attach_quick_launcher_window_events(app: &tauri::AppHandle, win: &tauri::Webv
             }
             if let Some(w) = app_handle.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
                 if w.is_visible().unwrap_or(false) {
-                    let _ = w.hide();
-                    schedule_idle_warm_window_reclaim(
-                        app_handle.clone(),
-                        WARM_QUICK_LAUNCHER_LABEL,
-                        &QUICK_LAUNCHER_HIDE_GEN,
-                    );
+                    hide_quick_launcher_webview(&app_handle);
                 }
             }
         }
         _ => {}
     });
+}
+
+fn prewarm_quick_launcher_window_silently(app: &tauri::AppHandle) {
+    if app.get_webview_window(WARM_QUICK_LAUNCHER_LABEL).is_some() {
+        return;
+    }
+    // Strictly hidden & unfocused pre-warm: frontend checks `__MARKLITE_PREWARMED__`
+    // and `focus_quick_launcher_window` refuses to show invisible windows, guaranteeing
+    // the Super Panel NEVER pops up during app startup while making the very first
+    // hotkey summon (< 20ms) instantaneous.
+    if let Ok(win) = tauri::WebviewWindowBuilder::new(
+        app,
+        WARM_QUICK_LAUNCHER_LABEL,
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .initialization_script(
+        "window.__MARKLITE_WINDOW_MODE__ = 'quick-launcher'; window.__MARKLITE_INITIAL_PANEL_MODE__ = 'apps'; window.__MARKLITE_PREWARMED__ = true;",
+    )
+    .title("MarkLite 超级面板")
+    .inner_size(700.0, 520.0)
+    .min_inner_size(520.0, 360.0)
+    .resizable(false)
+    .decorations(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .visible(false)
+    .focused(false)
+    .center()
+    .build()
+    {
+        attach_quick_launcher_window_events(app, &win);
+    }
 }
 
 fn ensure_or_toggle_quick_launcher_window(
@@ -774,12 +848,7 @@ fn ensure_or_toggle_quick_launcher_window(
         let last_mode = QUICK_LAUNCHER_LAST_MODE.load(Ordering::SeqCst);
         if currently_visible && !force_show && (target_mode.is_none() || last_mode == requested_code)
         {
-            let _ = win.hide();
-            schedule_idle_warm_window_reclaim(
-                app.clone(),
-                WARM_QUICK_LAUNCHER_LABEL,
-                &QUICK_LAUNCHER_HIDE_GEN,
-            );
+            hide_quick_launcher_webview(app);
             return;
         }
         if !currently_visible {
@@ -787,7 +856,8 @@ fn ensure_or_toggle_quick_launcher_window(
         }
         QUICK_LAUNCHER_LAST_MODE.store(requested_code, Ordering::SeqCst);
         QUICK_LAUNCHER_HIDE_GEN.fetch_add(1, Ordering::SeqCst);
-        let _ = win.center();
+        // Emit mode update before showing so the WebView paints the right tab on the very first frame;
+        // skip redundant win.center() on warm re-shows to avoid DWM reposition jitter.
         let _ = win.emit(QUICK_LAUNCHER_SHOW_EVENT, requested_mode);
         focus_quick_launcher_webview(&win);
         return;
@@ -840,14 +910,7 @@ fn focus_quick_launcher_window(app: tauri::AppHandle) {
 
 #[tauri::command]
 fn hide_quick_launcher(app: tauri::AppHandle) {
-    if let Some(win) = app.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
-        let _ = win.hide();
-        schedule_idle_warm_window_reclaim(
-            app,
-            WARM_QUICK_LAUNCHER_LABEL,
-            &QUICK_LAUNCHER_HIDE_GEN,
-        );
-    }
+    hide_quick_launcher_webview(&app);
 }
 
 const DEFAULT_QUICK_LAUNCHER_HOTKEY: &str = "Alt+Space";
@@ -1923,9 +1986,7 @@ fn get_clipboard_hotkey_config(
 
 #[tauri::command]
 async fn quick_launcher_open_file(app: tauri::AppHandle, file_path: String) -> Result<(), String> {
-    if let Some(ql) = app.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
-        let _ = ql.hide();
-    }
+    hide_quick_launcher_webview(&app);
     let target = PathBuf::from(file_path.trim());
     if !target.exists() {
         return Err("目标文件或路径不存在".to_string());
@@ -1948,9 +2009,7 @@ fn quick_launcher_append_todo(app: tauri::AppHandle, task_text: String) -> Resul
     if trimmed.is_empty() {
         return Err("待办内容不能为空".to_string());
     }
-    if let Some(ql) = app.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
-        let _ = ql.hide();
-    }
+    hide_quick_launcher_webview(&app);
     let _ = ensure_main_window(&app);
     let _ = app.emit(QUICK_APPEND_TODO_EVENT, trimmed);
     Ok(())
@@ -2066,6 +2125,9 @@ fn collect_installed_apps_in_dir(
 
 #[derive(Default)]
 struct AppIconCache(Mutex<HashMap<String, Option<String>>>);
+
+#[derive(Default)]
+struct InstalledAppsCache(Mutex<Option<Vec<InstalledAppEntry>>>);
 
 #[cfg(windows)]
 mod raw_png_codec {
@@ -3597,14 +3659,7 @@ async fn paste_native_clipboard_item(
     state: tauri::State<'_, Arc<SystemClipboardState>>,
 ) -> Result<bool, String> {
     let wrote = write_clipboard_entry_to_os(&id, &state).await?;
-    if let Some(ql) = app.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
-        let _ = ql.hide();
-        schedule_idle_warm_window_reclaim(
-            app.clone(),
-            WARM_QUICK_LAUNCHER_LABEL,
-            &QUICK_LAUNCHER_HIDE_GEN,
-        );
-    }
+    hide_quick_launcher_webview(&app);
     if wrote && auto_paste.unwrap_or(true) {
         #[cfg(windows)]
         {
@@ -3662,64 +3717,84 @@ async fn get_app_icons_batch(
     .map_err(|e| e.to_string())?
 }
 
+fn scan_installed_apps_blocking() -> Vec<InstalledAppEntry> {
+    let mut seen: HashMap<String, InstalledAppEntry> = HashMap::new();
+
+    #[cfg(windows)]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let user_start = Path::new(&appdata).join(r"Microsoft\Windows\Start Menu\Programs");
+            collect_installed_apps_in_dir(&user_start, 0, 3, "开始菜单", &mut seen);
+        }
+        if let Ok(progdata) = std::env::var("ProgramData") {
+            let common_start = Path::new(&progdata).join(r"Microsoft\Windows\Start Menu\Programs");
+            collect_installed_apps_in_dir(&common_start, 0, 3, "系统应用", &mut seen);
+        }
+        if let Ok(userprofile) = std::env::var("USERPROFILE") {
+            let desktop = Path::new(&userprofile).join("Desktop");
+            collect_installed_apps_in_dir(&desktop, 0, 1, "桌面快捷方式", &mut seen);
+        }
+        if let Ok(public_dir) = std::env::var("PUBLIC") {
+            let public_desktop = Path::new(&public_dir).join("Desktop");
+            collect_installed_apps_in_dir(&public_desktop, 0, 1, "公共桌面", &mut seen);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        collect_installed_apps_in_dir(Path::new("/Applications"), 0, 2, "Applications", &mut seen);
+        collect_installed_apps_in_dir(
+            Path::new("/System/Applications"),
+            0,
+            2,
+            "System",
+            &mut seen,
+        );
+        if let Ok(home) = std::env::var("HOME") {
+            let user_apps = Path::new(&home).join("Applications");
+            collect_installed_apps_in_dir(&user_apps, 0, 2, "~/Applications", &mut seen);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        collect_installed_apps_in_dir(
+            Path::new("/usr/share/applications"),
+            0,
+            1,
+            "Applications",
+            &mut seen,
+        );
+        if let Ok(home) = std::env::var("HOME") {
+            let local_apps = Path::new(&home).join(".local/share/applications");
+            collect_installed_apps_in_dir(&local_apps, 0, 1, "User Apps", &mut seen);
+        }
+    }
+
+    let mut out: Vec<InstalledAppEntry> = seen.into_values().collect();
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
 #[tauri::command]
-async fn list_installed_apps() -> Result<Vec<InstalledAppEntry>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let mut seen: HashMap<String, InstalledAppEntry> = HashMap::new();
-
-        #[cfg(windows)]
-        {
-            if let Ok(appdata) = std::env::var("APPDATA") {
-                let user_start = Path::new(&appdata).join(r"Microsoft\Windows\Start Menu\Programs");
-                collect_installed_apps_in_dir(&user_start, 0, 3, "开始菜单", &mut seen);
-            }
-            if let Ok(progdata) = std::env::var("ProgramData") {
-                let common_start = Path::new(&progdata).join(r"Microsoft\Windows\Start Menu\Programs");
-                collect_installed_apps_in_dir(&common_start, 0, 3, "系统应用", &mut seen);
-            }
-            if let Ok(userprofile) = std::env::var("USERPROFILE") {
-                let desktop = Path::new(&userprofile).join("Desktop");
-                collect_installed_apps_in_dir(&desktop, 0, 1, "桌面快捷方式", &mut seen);
-            }
-            if let Ok(public_dir) = std::env::var("PUBLIC") {
-                let public_desktop = Path::new(&public_dir).join("Desktop");
-                collect_installed_apps_in_dir(&public_desktop, 0, 1, "公共桌面", &mut seen);
+async fn list_installed_apps(
+    force_refresh: Option<bool>,
+    cache: tauri::State<'_, Arc<InstalledAppsCache>>,
+) -> Result<Vec<InstalledAppEntry>, String> {
+    let force = force_refresh.unwrap_or(false);
+    if !force {
+        if let Ok(guard) = cache.0.lock() {
+            if let Some(cached) = guard.as_ref() {
+                return Ok(cached.clone());
             }
         }
-
-        #[cfg(target_os = "macos")]
-        {
-            collect_installed_apps_in_dir(Path::new("/Applications"), 0, 2, "Applications", &mut seen);
-            collect_installed_apps_in_dir(
-                Path::new("/System/Applications"),
-                0,
-                2,
-                "System",
-                &mut seen,
-            );
-            if let Ok(home) = std::env::var("HOME") {
-                let user_apps = Path::new(&home).join("Applications");
-                collect_installed_apps_in_dir(&user_apps, 0, 2, "~/Applications", &mut seen);
-            }
+    }
+    let cache_arc = Arc::clone(&cache);
+    tauri::async_runtime::spawn_blocking(move || {
+        let out = scan_installed_apps_blocking();
+        if let Ok(mut guard) = cache_arc.0.lock() {
+            *guard = Some(out.clone());
         }
-
-        #[cfg(target_os = "linux")]
-        {
-            collect_installed_apps_in_dir(
-                Path::new("/usr/share/applications"),
-                0,
-                1,
-                "Applications",
-                &mut seen,
-            );
-            if let Ok(home) = std::env::var("HOME") {
-                let local_apps = Path::new(&home).join(".local/share/applications");
-                collect_installed_apps_in_dir(&local_apps, 0, 1, "User Apps", &mut seen);
-            }
-        }
-
-        let mut out: Vec<InstalledAppEntry> = seen.into_values().collect();
-        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
         out
     })
     .await
@@ -3774,14 +3849,7 @@ fn launch_path_with_os(target: &Path) -> Result<(), String> {
 fn launch_installed_app(app: tauri::AppHandle, app_path: String) -> Result<bool, String> {
     let target = PathBuf::from(app_path.trim());
     launch_path_with_os(&target)?;
-    if let Some(ql) = app.get_webview_window(WARM_QUICK_LAUNCHER_LABEL) {
-        let _ = ql.hide();
-        schedule_idle_warm_window_reclaim(
-            app,
-            WARM_QUICK_LAUNCHER_LABEL,
-            &QUICK_LAUNCHER_HIDE_GEN,
-        );
-    }
+    hide_quick_launcher_webview(&app);
     Ok(true)
 }
 
@@ -10341,6 +10409,7 @@ fn main() {
             app.manage(Mutex::new(StandaloneImageWindows::default()));
             app.manage(Arc::new(DiskFileIndexState::new()));
             app.manage(Arc::new(AppIconCache::default()));
+            app.manage(Arc::new(InstalledAppsCache::default()));
             app.manage(PendingOpenSettings(AtomicBool::new(false)));
             let hotkey_state = GlobalHotkeyState::new(app.handle().clone(), data_dir.clone());
             app.manage(hotkey_state);
@@ -10462,6 +10531,30 @@ fn main() {
                 for img_path in &image_paths {
                     open_standalone_image_window(app.handle(), img_path);
                 }
+            }
+
+            // Quietly warm the installed-app cache & hidden Super Panel window after main startup settles
+            // (strictly visible(false) + __MARKLITE_PREWARMED__ so it NEVER pops up on startup).
+            if image_paths.is_empty() || !other_files.is_empty() {
+                let prewarm_handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1800));
+                    let life = prewarm_handle.state::<AppLifecycleState>();
+                    if life.is_quitting.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let scanned = scan_installed_apps_blocking();
+                    if let Ok(mut guard) = prewarm_handle.state::<Arc<InstalledAppsCache>>().0.lock() {
+                        *guard = Some(scanned);
+                    }
+                    if life.is_quitting.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let h = prewarm_handle.clone();
+                    let _ = prewarm_handle.run_on_main_thread(move || {
+                        prewarm_quick_launcher_window_silently(&h);
+                    });
+                });
             }
 
             #[cfg(target_os = "macos")]

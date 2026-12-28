@@ -125,6 +125,7 @@ export interface CommandPaletteModalProps {
   standaloneWindow?: boolean;
   clipboardAutoPaste?: boolean;
   focusNonce?: number;
+  resetNonce?: number;
   focusTrigger?: number;
   onClose: () => void;
   onSelectDoc: (docId: string) => void;
@@ -360,6 +361,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   standaloneWindow = false,
   clipboardAutoPaste = true,
   focusNonce = 0,
+  resetNonce = 0,
   focusTrigger = 0,
   onClose,
   onSelectDoc,
@@ -404,6 +406,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const activeTileRef = useRef<HTMLButtonElement | null>(null);
+  const nativeClipboardLoadedRef = useRef(false);
+  const installedAppsLoadedRef = useRef(false);
   const isNative = isTauriNativeClient();
   const { tr, isEn } = useI18n();
 
@@ -427,6 +431,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const refreshNativeClipboardHistory = useCallback(async () => {
     if (!isNative) return;
     const rows = await listNativeClipboardHistoryNative();
+    nativeClipboardLoadedRef.current = true;
     const mapped = mapNativeClipboardEntries(rows);
     setClipHistory(mapped);
     const latestTextItem = mapped.find((x) => x.kind === 'text');
@@ -465,6 +470,23 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     };
   }, [isNative, refreshNativeClipboardHistory]);
 
+  // Clear search input and transient results immediately whenever the panel closes or hides
+  const lastResetNonceRef = useRef(resetNonce);
+  useEffect(() => {
+    const resetTriggered = resetNonce !== lastResetNonceRef.current;
+    lastResetNonceRef.current = resetNonce;
+    if (!open || resetTriggered) {
+      setRawInput('');
+      setActiveIdx(0);
+      setDiskFileHits([]);
+      setDiskContentHits([]);
+      setPreviewImageEntry(null);
+      setPreviewImageDataUrl(null);
+      setPreviewImageLoading(false);
+      setCopiedRowId(null);
+    }
+  }, [open, resetNonce]);
+
   // Initialize state when opened
   useEffect(() => {
     if (!open) return;
@@ -495,7 +517,17 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     setAppUsageMap(loadAppUsageMap());
 
     if (isNative) {
-      void refreshNativeClipboardHistory();
+      // Clipboard history stays live via `subscribeNativeClipboardChanged`;
+      // avoid re-serializing all clipboard thumbnails over IPC on every warm hotkey summon.
+      if (!nativeClipboardLoadedRef.current) {
+        void refreshNativeClipboardHistory();
+      }
+      if (!installedAppsLoadedRef.current) {
+        void listInstalledAppsNative().then((apps) => {
+          installedAppsLoadedRef.current = true;
+          setInstalledApps(apps);
+        });
+      }
     } else {
       // Seed auto-clipboard smart detection from tracked clipboard history (and non-intrusive browser read if granted)
       const latestHist = loadClipboardHistory();
@@ -518,31 +550,15 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           });
       }
     }
-
-    if (isNative) {
-      void listInstalledAppsNative().then(setInstalledApps);
-    }
   }, [focusNonce, initialMode, isNative, open, refreshNativeClipboardHistory]);
 
-  // Focus the search input reliably whenever the modal opens, re-opens, or receives a native focus handoff
+  // Focus the search input immediately on open/re-open without redundant timer churn
   useEffect(() => {
     if (!open) return;
-    const focusSearchInput = (allowStealFromDialog = false) => {
+    const focusSearchInput = () => {
       const el = inputRef.current;
       if (!el) return;
-      const active = document.activeElement;
-      if (
-        !allowStealFromDialog &&
-        active &&
-        active !== el &&
-        active !== document.body &&
-        active !== document.documentElement &&
-        dialogRef.current?.contains(active) &&
-        active !== dialogRef.current
-      ) {
-        return;
-      }
-      if (active !== el) {
+      if (document.activeElement !== el) {
         el.focus({ preventScroll: true });
       }
       const len = el.value.length;
@@ -553,15 +569,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       }
     };
 
-    focusSearchInput(true);
-    const rafId = requestAnimationFrame(() => focusSearchInput(true));
-    const timer1 = window.setTimeout(() => focusSearchInput(false), 50);
-    const timer2 = window.setTimeout(() => focusSearchInput(false), 160);
+    focusSearchInput();
+    const rafId = requestAnimationFrame(focusSearchInput);
 
     return () => {
       cancelAnimationFrame(rafId);
-      window.clearTimeout(timer1);
-      window.clearTimeout(timer2);
     };
   }, [focusNonce, focusTrigger, open]);
 
@@ -1169,7 +1181,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       .map((it) => it.app.path);
   }, [effectiveTab, items]);
 
-  // Lazily extract & cache real OS application icons for visible app tiles
+  // Lazily extract & cache real OS application icons in two fast progressive batches
+  // (first 12 above-the-fold tiles appear immediately, remaining icons hydrate on next frame).
   useEffect(() => {
     if (!open || !isNative || visibleAppPaths.length === 0) return;
     let cancelled = false;
@@ -1184,13 +1197,35 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       }
     }
     if (Object.keys(initialCached).length > 0) {
-      setAppIcons((prev) => ({ ...prev, ...initialCached }));
+      setAppIcons((prev) => {
+        let changed = false;
+        for (const k of Object.keys(initialCached)) {
+          if (prev[k] !== initialCached[k]) {
+            changed = true;
+            break;
+          }
+        }
+        return changed ? { ...prev, ...initialCached } : prev;
+      });
     }
     if (toFetch.length === 0) return;
 
-    void getAppIconsBatchNative(toFetch).then((fetched) => {
-      if (cancelled || Object.keys(fetched).length === 0) return;
-      setAppIcons((prev) => ({ ...prev, ...fetched }));
+    const firstBatch = toFetch.slice(0, 12);
+    const restBatch = toFetch.slice(12);
+    void getAppIconsBatchNative(firstBatch).then((fetched) => {
+      if (cancelled) return;
+      if (Object.keys(fetched).length > 0) {
+        setAppIcons((prev) => ({ ...prev, ...fetched }));
+      }
+      if (restBatch.length > 0) {
+        requestAnimationFrame(() => {
+          if (cancelled) return;
+          void getAppIconsBatchNative(restBatch).then((more) => {
+            if (cancelled || Object.keys(more).length === 0) return;
+            setAppIcons((prev) => ({ ...prev, ...more }));
+          });
+        });
+      }
     });
     return () => {
       cancelled = true;

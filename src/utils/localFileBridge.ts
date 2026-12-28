@@ -3386,7 +3386,9 @@ export async function listInstalledAppsNative(forceRefresh = false): Promise<Ins
   const invoke = getTauriInvoke();
   if (!invoke) return [];
   try {
-    const apps = await invoke<InstalledAppEntry[]>('list_installed_apps');
+    const apps = await invoke<InstalledAppEntry[]>('list_installed_apps', {
+      forceRefresh,
+    });
     cachedInstalledApps = Array.isArray(apps) ? apps : [];
     return cachedInstalledApps;
   } catch {
