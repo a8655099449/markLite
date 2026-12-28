@@ -2,6 +2,11 @@
 
 Key feature iterations, performance optimizations, and bug fixes across MarkLite Desktop and Web releases.
 
+## v0.7.9 (2026-12-28)
+
+### Added & Improved
+- feat(launch): [L3] 新增 .launch 项目启动台支持前后端服务可视化启停与实时日志 (40c0f56)
+
 ## v0.7.8 (2026-12-28)
 
 ### Added & Improved
