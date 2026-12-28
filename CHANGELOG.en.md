@@ -2,6 +2,18 @@
 
 Key feature iterations, performance optimizations, and bug fixes across MarkLite Desktop and Web releases.
 
+## v0.7.6 (2026-12-28)
+
+### Added & Improved
+- **Fixed Mermaid Bidirectional Labeled Edges & Architecture Diagram Readability**:
+  - Fixed flowchart arrow parsing for bidirectional labeled links (`<-->|label|`, `<-.->|label|`, `<==>|label|`, and `<-- label -->`) that previously swallowed labels into phantom nodes and detached target subgraphs.
+  - Switched flat multi-node subgraphs from ultra-wide 6-column strips to a balanced **3-column grid**, raised the minimum readable auto-fit floor, and routed cross-subgraph detour lines through clean inter-layer channels for crisp legibility.
+- **Refined `.todo` & Split Pane Visual Hierarchy**:
+  - Added subtle grouping between the header view switcher and utility icons, removed the overly loud default blue highlight on the badge toggle, and unified the filter-bar actions (`Collapse`, `New Split`, `Copy`) into clean borderless ghost controls.
+  - Softened active Split card borders and streamlined per-split secondary actions (priority, description, copy, archive, close) into compact hover-reveal icon buttons, keeping every feature accessible while drastically reducing visual clutter.
+- **Auto-Scroll Active Document Tab into View**:
+  - Selecting or opening a document from the sidebar, global search, quick launcher, or shortcuts now smoothly scrolls the top tab bar horizontally so the active tab is always clearly visible.
+
 ## v0.7.5 (2026-12-26)
 
 ### Added & Improved
