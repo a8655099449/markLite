@@ -2,6 +2,11 @@
 
 记录 MarkLite 桌面端与网页版各版本的重点功能迭代与问题修复。
 
+## v0.8.6 (2026-12-29)
+
+### 新增与优化
+- feat(markdown): [L2] 支持 ::: info / tip / warning / danger / details 容器提示块渲染与 WYSIWYG 无损回写 (ea44db9)
+
 ## v0.8.5 (2026-12-29)
 
 ### 新增与优化

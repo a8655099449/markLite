@@ -2,6 +2,11 @@
 
 Key feature iterations, performance optimizations, and bug fixes across MarkLite Desktop and Web releases.
 
+## v0.8.6 (2026-12-29)
+
+### Added & Improved
+- feat(markdown): [L2] 支持 ::: info / tip / warning / danger / details 容器提示块渲染与 WYSIWYG 无损回写 (ea44db9)
+
 ## v0.8.5 (2026-12-29)
 
 ### Added & Improved
