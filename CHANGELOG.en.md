@@ -2,6 +2,11 @@
 
 Key feature iterations, performance optimizations, and bug fixes across MarkLite Desktop and Web releases.
 
+## v0.8.3 (2026-12-29)
+
+### Added & Improved
+- feat(sync,preview): [L2] 升级智能 Git 冲突保护同步、重构云同步极简 UI 并新增 carousel 轮播块预览 (b60d719)
+
 ## v0.8.2 (2026-12-28)
 
 ### Added & Improved
