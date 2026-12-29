@@ -18,6 +18,8 @@ export interface GitQuickSyncResult {
   pushed: boolean;
   pulled: boolean;
   message: string;
+  backupPath?: string;
+  conflictFiles?: string[];
 }
 
 export interface GitCloneResult {
@@ -35,6 +37,8 @@ export interface GitInitLinkResult {
   branch: string;
   remoteUrl: string;
   message: string;
+  backupPath?: string;
+  conflictFiles?: string[];
 }
 
 export interface WebDavConfig {
@@ -86,12 +90,17 @@ export async function queryWorkspaceGitStatus(
 }
 
 /**
- * Runs a 1-click Git commit (+ optional pull --rebase & push if upstream exists) on Tauri Desktop.
+ * Runs a 1-click smart Git sync on Tauri Desktop:
+ * - Links/updates `origin` when `remoteUrl` is supplied
+ * - Backs up remote content locally before force-pushing if histories are completely unrelated
+ * - Preserves both local and remote copies on partial file conflicts and pushes cleanly
  */
 export async function runWorkspaceGitQuickSync(params: {
   repoDir: string;
   commitMessage?: string;
   token?: string;
+  remoteUrl?: string;
+  branch?: string;
 }): Promise<GitQuickSyncResult> {
   const invoke = getInvoke();
   if (!invoke) {
@@ -101,6 +110,8 @@ export async function runWorkspaceGitQuickSync(params: {
     repoDir: params.repoDir.trim(),
     commitMessage: params.commitMessage?.trim() || null,
     token: params.token?.trim() || null,
+    remoteUrl: params.remoteUrl?.trim() || null,
+    branch: params.branch?.trim() || null,
   });
 }
 
@@ -111,6 +122,7 @@ export async function runWorkspaceGitPull(params: {
   repoDir: string;
   branch?: string;
   token?: string;
+  remoteUrl?: string;
 }): Promise<GitQuickSyncResult> {
   const invoke = getInvoke();
   if (!invoke) {
@@ -120,6 +132,7 @@ export async function runWorkspaceGitPull(params: {
     repoDir: params.repoDir.trim(),
     branch: params.branch?.trim() || null,
     token: params.token?.trim() || null,
+    remoteUrl: params.remoteUrl?.trim() || null,
   });
 }
 

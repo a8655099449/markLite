@@ -9326,6 +9326,10 @@ struct GitQuickSyncPayload {
     pushed: bool,
     pulled: bool,
     message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backup_path: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    conflict_files: Vec<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -9347,6 +9351,10 @@ struct GitInitLinkPayload {
     branch: String,
     remote_url: String,
     message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backup_path: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    conflict_files: Vec<String>,
 }
 
 fn validate_git_remote_url(raw: &str) -> Result<String, String> {
@@ -9450,6 +9458,7 @@ fn run_git_cmd_with_token(
     }
     cmd.args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(windows)]
@@ -9459,6 +9468,709 @@ fn run_git_cmd_with_token(
 
 fn run_git_cmd(repo_dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
     run_git_cmd_with_token(repo_dir, args, None)
+}
+
+fn format_sync_timestamp_tag() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    let second = rem % 60;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}{m:02}{d:02}-{hour:02}{minute:02}{second:02}")
+}
+
+fn git_output_err_text(out: &std::process::Output, token: Option<&str>) -> String {
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let raw = if stderr.is_empty() { stdout } else { stderr };
+    redact_git_secret(&raw, token)
+}
+
+fn ensure_local_git_identity(dir: &Path) {
+    let has_name = run_git_cmd(dir, &["config", "user.name"])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+        .unwrap_or(false);
+    if !has_name {
+        let _ = run_git_cmd(dir, &["config", "--local", "user.name", "MarkLite"]);
+    }
+    let has_email = run_git_cmd(dir, &["config", "user.email"])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+        .unwrap_or(false);
+    if !has_email {
+        let _ = run_git_cmd(dir, &["config", "--local", "user.email", "marklite@local"]);
+    }
+}
+
+fn cleanup_incomplete_git_ops(dir: &Path) {
+    let git_dir = dir.join(".git");
+    if git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists() {
+        let _ = run_git_cmd(dir, &["rebase", "--abort"]);
+    }
+    if git_dir.join("MERGE_HEAD").exists() {
+        let _ = run_git_cmd(dir, &["merge", "--abort"]);
+    }
+}
+
+fn ensure_gitignore_has_backup_dir(dir: &Path) {
+    let gitignore_path = dir.join(".gitignore");
+    let existing = fs::read_to_string(&gitignore_path).unwrap_or_default();
+    if existing.lines().any(|l| l.trim() == ".marklite-remote-backup/") {
+        return;
+    }
+    let mut updated = existing;
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    updated.push_str(".marklite-remote-backup/\n");
+    let _ = fs::write(&gitignore_path, updated);
+}
+
+fn ensure_repo_initialized_and_remote(
+    dir: &Path,
+    remote_url: Option<&str>,
+    preferred_branch: Option<&str>,
+    auto_init_if_missing: bool,
+    token: Option<&str>,
+) -> Result<(bool, String), String> {
+    let target_branch = match preferred_branch.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(b) => Some(validate_git_branch_name(b)?),
+        None => None,
+    };
+    let valid_remote = match remote_url.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(u) => Some(validate_git_remote_url(u)?),
+        None => None,
+    };
+
+    let inside = run_git_cmd(dir, &["rev-parse", "--is-inside-work-tree"])?;
+    let mut initialized = false;
+    if !inside.status.success() {
+        if !auto_init_if_missing && valid_remote.is_none() {
+            return Err("当前工作区尚未初始化 Git 仓库。".to_string());
+        }
+        let init_out = run_git_cmd(dir, &["init"])?;
+        if !init_out.status.success() {
+            return Err(format!(
+                "Git 初始化失败: {}",
+                git_output_err_text(&init_out, token)
+            ));
+        }
+        initialized = true;
+        let init_branch = target_branch.as_deref().unwrap_or("main");
+        let _ = run_git_cmd(dir, &["checkout", "-B", init_branch]);
+
+        let gitignore_path = dir.join(".gitignore");
+        if !gitignore_path.exists() {
+            let _ = fs::write(
+                &gitignore_path,
+                ".DS_Store\nThumbs.db\n*.tmp\nnode_modules/\n.marklite-remote-backup/\n",
+            );
+        }
+    }
+
+    if let Some(ref url) = valid_remote {
+        let current_origin = run_git_cmd(dir, &["remote", "get-url", "origin"])
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+        let remote_out = match current_origin {
+            Some(ref existing) if existing == url => None,
+            Some(_) => Some(run_git_cmd(dir, &["remote", "set-url", "origin", "--", url])?),
+            None => Some(run_git_cmd(dir, &["remote", "add", "origin", "--", url])?),
+        };
+        if let Some(out) = remote_out {
+            if !out.status.success() {
+                return Err(format!(
+                    "配置 Git 远程仓库失败: {}",
+                    git_output_err_text(&out, token)
+                ));
+            }
+        }
+    }
+
+    let current_branch = run_git_cmd(dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty() && s != "HEAD");
+
+    let resolved_branch = target_branch
+        .or(current_branch)
+        .unwrap_or_else(|| "main".to_string());
+    Ok((initialized, resolved_branch))
+}
+
+fn stage_and_commit_local_changes(
+    dir: &Path,
+    message: &str,
+    token: Option<&str>,
+) -> Result<bool, String> {
+    let status_out = run_git_cmd(dir, &["status", "--porcelain"])?;
+    let has_changes = String::from_utf8_lossy(&status_out.stdout)
+        .lines()
+        .any(|l| !l.trim().is_empty());
+    if !has_changes {
+        return Ok(false);
+    }
+
+    ensure_local_git_identity(dir);
+    let add_out = run_git_cmd(dir, &["add", "-A"])?;
+    if !add_out.status.success() {
+        return Err(format!(
+            "Git 暂存文件失败: {}",
+            git_output_err_text(&add_out, token)
+        ));
+    }
+    let commit_out = run_git_cmd(dir, &["commit", "-m", message])?;
+    if commit_out.status.success() {
+        return Ok(true);
+    }
+    let err = String::from_utf8_lossy(&commit_out.stderr).trim().to_string();
+    let out = String::from_utf8_lossy(&commit_out.stdout).trim().to_string();
+    if out.contains("nothing to commit") || err.contains("nothing to commit") {
+        return Ok(false);
+    }
+    let detail = if err.is_empty() { out } else { err };
+    Err(format!(
+        "Git 提交失败: {}",
+        redact_git_secret(&detail, token)
+    ))
+}
+
+fn remote_branch_has_commits(
+    dir: &Path,
+    branch: &str,
+    token: Option<&str>,
+) -> Result<bool, String> {
+    let ref_pattern = format!("refs/heads/{branch}");
+    let out = run_git_cmd_with_token(dir, &["ls-remote", "--heads", "origin", &ref_pattern], token)?;
+    if !out.status.success() {
+        return Err(format!(
+            "连接远程仓库失败，请检查仓库地址或 Token 权限: {}",
+            git_output_err_text(&out, token)
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    Ok(!stdout.trim().is_empty())
+}
+
+fn backup_fetch_head_to_local(dir: &Path, ts: &str) -> Result<String, String> {
+    // Also preserve a local Git recovery branch pointing to the previous remote commit.
+    let backup_branch = format!("backup/remote-{ts}");
+    let _ = run_git_cmd(dir, &["branch", "-f", &backup_branch, "FETCH_HEAD"]);
+
+    let folder_name = dir
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "workspace".to_string());
+
+    let mut chosen_dir: Option<PathBuf> = None;
+    if let Some(parent) = dir.parent() {
+        for idx in 0..20usize {
+            let candidate_name = if idx == 0 {
+                format!("{folder_name}_远程备份_{ts}")
+            } else {
+                format!("{folder_name}_远程备份_{ts}-{idx}")
+            };
+            let candidate = parent.join(candidate_name);
+            if !candidate.exists() && fs::create_dir_all(&candidate).is_ok() {
+                chosen_dir = Some(candidate);
+                break;
+            }
+        }
+    }
+
+    let backup_dir = match chosen_dir {
+        Some(p) => p,
+        None => {
+            ensure_gitignore_has_backup_dir(dir);
+            let fallback = dir.join(".marklite-remote-backup").join(ts);
+            fs::create_dir_all(&fallback)
+                .map_err(|e| format!("创建远程备份目录失败: {e}"))?;
+            fallback
+        }
+    };
+
+    let tmp_index = std::env::temp_dir().join(format!(
+        "marklite_git_backup_idx_{}_{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+
+    let read_out = {
+        let mut cmd = Command::new("git");
+        cmd.current_dir(dir)
+            .env("GIT_INDEX_FILE", &tmp_index)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GCM_INTERACTIVE", "never")
+            .args(["read-tree", "FETCH_HEAD"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.output().map_err(|e| format!("读取远程快照失败: {e}"))?
+    };
+    if !read_out.status.success() {
+        let _ = fs::remove_file(&tmp_index);
+        return Err(format!(
+            "备份远程文件失败（read-tree）: {}",
+            git_output_err_text(&read_out, None)
+        ));
+    }
+
+    let mut prefix = clean_display_path(&backup_dir).replace('\\', "/");
+    if !prefix.ends_with('/') {
+        prefix.push('/');
+    }
+    let checkout_out = {
+        let mut cmd = Command::new("git");
+        cmd.current_dir(dir)
+            .env("GIT_INDEX_FILE", &tmp_index)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GCM_INTERACTIVE", "never")
+            .args(["checkout-index", "-a", "-f", &format!("--prefix={prefix}")])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.output().map_err(|e| format!("导出远程备份文件失败: {e}"))?
+    };
+    let _ = fs::remove_file(&tmp_index);
+    if !checkout_out.status.success() {
+        return Err(format!(
+            "备份远程文件失败（checkout-index）: {}",
+            git_output_err_text(&checkout_out, None)
+        ));
+    }
+
+    Ok(clean_display_path(&backup_dir))
+}
+
+fn make_conflict_copy_rel_path(dir: &Path, rel_path: &str, ts: &str) -> String {
+    let normalized = rel_path.replace('\\', "/");
+    let (parent_prefix, file_name) = match normalized.rsplit_once('/') {
+        Some((p, f)) => (format!("{p}/"), f),
+        None => (String::new(), normalized.as_str()),
+    };
+    let (stem, ext) = match file_name.rfind('.') {
+        Some(dot_idx) if dot_idx > 0 => (&file_name[..dot_idx], &file_name[dot_idx..]),
+        _ => (file_name, ""),
+    };
+    for idx in 0..100usize {
+        let suffix = if idx == 0 {
+            format!(".remote-conflict-{ts}")
+        } else {
+            format!(".remote-conflict-{ts}-{idx}")
+        };
+        let candidate_rel = format!("{parent_prefix}{stem}{suffix}{ext}");
+        let candidate_abs = dir.join(candidate_rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        if !candidate_abs.exists() {
+            return candidate_rel;
+        }
+    }
+    format!("{parent_prefix}{stem}.remote-conflict-{ts}-copy{ext}")
+}
+
+fn resolve_merge_conflicts_keep_both(
+    dir: &Path,
+    ts: &str,
+    token: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let list_out = run_git_cmd(
+        dir,
+        &["-c", "core.quotepath=false", "diff", "--name-only", "--diff-filter=U", "-z"],
+    )?;
+    if !list_out.status.success() {
+        let _ = run_git_cmd(dir, &["merge", "--abort"]);
+        return Err(format!(
+            "读取冲突文件列表失败: {}",
+            git_output_err_text(&list_out, token)
+        ));
+    }
+
+    let conflict_paths: Vec<String> = list_out
+        .stdout
+        .split(|&b| b == 0)
+        .filter(|slice| !slice.is_empty())
+        .map(|slice| String::from_utf8_lossy(slice).into_owned())
+        .collect();
+
+    let mut preserved_copies: Vec<String> = Vec::new();
+    for rel_path in &conflict_paths {
+        let stage2_spec = format!(":2:{rel_path}");
+        let stage3_spec = format!(":3:{rel_path}");
+        let ours = run_git_cmd(dir, &["show", &stage2_spec])
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| o.stdout);
+        let theirs = run_git_cmd(dir, &["show", &stage3_spec])
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| o.stdout);
+
+        let target_abs = dir.join(rel_path.replace('/', std::path::MAIN_SEPARATOR_STR));
+        match (ours, theirs) {
+            (Some(ours_bytes), Some(theirs_bytes)) => {
+                if let Some(parent) = target_abs.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                fs::write(&target_abs, &ours_bytes)
+                    .map_err(|e| format!("保留本地冲突文件失败 ({rel_path}): {e}"))?;
+
+                let copy_rel = make_conflict_copy_rel_path(dir, rel_path, ts);
+                let copy_abs = dir.join(copy_rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+                if let Some(parent) = copy_abs.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                fs::write(&copy_abs, &theirs_bytes)
+                    .map_err(|e| format!("保存远程冲突副本失败 ({copy_rel}): {e}"))?;
+
+                let add_out = run_git_cmd(dir, &["add", "--", rel_path.as_str(), copy_rel.as_str()])?;
+                if !add_out.status.success() {
+                    let _ = run_git_cmd(dir, &["merge", "--abort"]);
+                    return Err(format!(
+                        "暂存双份冲突文件失败: {}",
+                        git_output_err_text(&add_out, token)
+                    ));
+                }
+                preserved_copies.push(copy_rel);
+            }
+            (Some(ours_bytes), None) => {
+                if let Some(parent) = target_abs.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                fs::write(&target_abs, &ours_bytes)
+                    .map_err(|e| format!("保留本地文件失败 ({rel_path}): {e}"))?;
+                let _ = run_git_cmd(dir, &["add", "--", rel_path.as_str()]);
+            }
+            (None, Some(theirs_bytes)) => {
+                if let Some(parent) = target_abs.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                fs::write(&target_abs, &theirs_bytes)
+                    .map_err(|e| format!("保留远程文件失败 ({rel_path}): {e}"))?;
+                let _ = run_git_cmd(dir, &["add", "--", rel_path.as_str()]);
+            }
+            (None, None) => {
+                let _ = run_git_cmd(dir, &["rm", "-f", "--ignore-unmatch", "--", rel_path.as_str()]);
+            }
+        }
+    }
+
+    let remaining_unmerged = run_git_cmd(dir, &["ls-files", "-u"])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+        .unwrap_or(false);
+    if remaining_unmerged {
+        let _ = run_git_cmd(dir, &["add", "-A"]);
+    }
+
+    ensure_local_git_identity(dir);
+    let commit_out = run_git_cmd(
+        dir,
+        &[
+            "commit",
+            "--no-edit",
+            "-m",
+            "chore(marklite): auto-merge remote changes (keep both conflicting files)",
+        ],
+    )?;
+    if !commit_out.status.success() {
+        let err = git_output_err_text(&commit_out, token);
+        let _ = run_git_cmd(dir, &["merge", "--abort"]);
+        return Err(format!("自动合并冲突提交失败: {err}"));
+    }
+
+    Ok(preserved_copies)
+}
+
+struct SmartPushOutcome {
+    initialized: bool,
+    committed: bool,
+    pulled: bool,
+    pushed: bool,
+    branch: String,
+    remote_url: String,
+    backup_path: Option<String>,
+    conflict_files: Vec<String>,
+    message: String,
+}
+
+fn smart_sync_push_to_remote(
+    dir: &Path,
+    remote_url: Option<&str>,
+    preferred_branch: Option<&str>,
+    commit_message: &str,
+    auto_init_if_missing: bool,
+    push_now: bool,
+    token: Option<&str>,
+) -> Result<SmartPushOutcome, String> {
+    cleanup_incomplete_git_ops(dir);
+
+    let (initialized, target_branch) = ensure_repo_initialized_and_remote(
+        dir,
+        remote_url,
+        preferred_branch,
+        auto_init_if_missing,
+        token,
+    )?;
+
+    let committed = stage_and_commit_local_changes(dir, commit_message, token)?;
+
+    let resolved_remote = run_git_cmd(dir, &["remote", "get-url", "origin"])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| sanitize_remote_url_for_display(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default();
+
+    let has_origin = !resolved_remote.is_empty();
+    let has_head = run_git_cmd(dir, &["rev-parse", "--verify", "HEAD"])
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    if !push_now || !has_origin {
+        let message = if !has_origin {
+            if committed {
+                "已完成本地 Git 提交（当前仓库尚未配置远程 origin）".to_string()
+            } else if initialized {
+                format!("已完成本地 Git 仓库初始化（分支 {target_branch}）")
+            } else {
+                "工作区无新增变更，已是最新状态".to_string()
+            }
+        } else {
+            format!("已完成本地 Git 初始化并关联远程 origin（分支 {target_branch}）")
+        };
+        return Ok(SmartPushOutcome {
+            initialized,
+            committed,
+            pulled: false,
+            pushed: false,
+            branch: target_branch,
+            remote_url: resolved_remote,
+            backup_path: None,
+            conflict_files: Vec::new(),
+            message,
+        });
+    }
+
+    if !has_head {
+        return Ok(SmartPushOutcome {
+            initialized,
+            committed,
+            pulled: false,
+            pushed: false,
+            branch: target_branch,
+            remote_url: resolved_remote,
+            backup_path: None,
+            conflict_files: Vec::new(),
+            message: "当前目录暂无可提交推送的文件，请先新建或放入文档后再同步".to_string(),
+        });
+    }
+
+    let push_refspec = format!("HEAD:{target_branch}");
+    let remote_has_commits = remote_branch_has_commits(dir, &target_branch, token)?;
+    if !remote_has_commits {
+        let push_out = run_git_cmd_with_token(
+            dir,
+            &["push", "-u", "origin", &push_refspec],
+            token,
+        )?;
+        if !push_out.status.success() {
+            return Err(format!(
+                "Git 推送远程失败: {}",
+                git_output_err_text(&push_out, token)
+            ));
+        }
+        return Ok(SmartPushOutcome {
+            initialized,
+            committed,
+            pulled: false,
+            pushed: true,
+            branch: target_branch.clone(),
+            remote_url: resolved_remote,
+            backup_path: None,
+            conflict_files: Vec::new(),
+            message: format!("已将本地文件推送到远程仓库 {target_branch} 分支"),
+        });
+    }
+
+    // Remote branch exists: fetch FETCH_HEAD first to compare history safely.
+    let fetch_out = run_git_cmd_with_token(dir, &["fetch", "origin", &target_branch], token)?;
+    if !fetch_out.status.success() {
+        return Err(format!(
+            "拉取远程分支信息失败: {}",
+            git_output_err_text(&fetch_out, token)
+        ));
+    }
+
+    let local_oid = run_git_cmd(dir, &["rev-parse", "HEAD"])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    let remote_oid = run_git_cmd(dir, &["rev-parse", "FETCH_HEAD"])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+
+    if !local_oid.is_empty() && local_oid == remote_oid {
+        let upstream = format!("origin/{target_branch}");
+        let _ = run_git_cmd(dir, &["branch", "--set-upstream-to", &upstream]);
+        return Ok(SmartPushOutcome {
+            initialized,
+            committed,
+            pulled: true,
+            pushed: false,
+            branch: target_branch,
+            remote_url: resolved_remote,
+            backup_path: None,
+            conflict_files: Vec::new(),
+            message: "本地与远程仓库内容已完全一致，无需重复推送".to_string(),
+        });
+    }
+
+    // Fast path: remote commit is already an ancestor of local HEAD -> normal push.
+    let is_fast_forward = run_git_cmd(dir, &["merge-base", "--is-ancestor", "FETCH_HEAD", "HEAD"])
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if is_fast_forward {
+        let push_out = run_git_cmd_with_token(
+            dir,
+            &["push", "-u", "origin", &push_refspec],
+            token,
+        )?;
+        if !push_out.status.success() {
+            return Err(format!(
+                "Git 推送远程失败: {}",
+                git_output_err_text(&push_out, token)
+            ));
+        }
+        return Ok(SmartPushOutcome {
+            initialized,
+            committed,
+            pulled: false,
+            pushed: true,
+            branch: target_branch.clone(),
+            remote_url: resolved_remote,
+            backup_path: None,
+            conflict_files: Vec::new(),
+            message: format!("已完成提交并推送至远程 {target_branch} 分支"),
+        });
+    }
+
+    // Check whether local and remote share any common history.
+    let has_common_ancestor = run_git_cmd(dir, &["merge-base", "HEAD", "FETCH_HEAD"])
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    let ts = format_sync_timestamp_tag();
+    if !has_common_ancestor {
+        // Completely unrelated histories:
+        // 1) Export remote FETCH_HEAD snapshot to a local backup folder (and local backup branch)
+        // 2) Only after backup succeeds, force-push local HEAD to remote.
+        let backup_dir = backup_fetch_head_to_local(dir, &ts)?;
+        let force_push_out = run_git_cmd_with_token(
+            dir,
+            &["push", "--force", "-u", "origin", &push_refspec],
+            token,
+        )?;
+        if !force_push_out.status.success() {
+            return Err(format!(
+                "已将远程旧内容备份至 {backup_dir}，但强制推送失败: {}",
+                git_output_err_text(&force_push_out, token)
+            ));
+        }
+        return Ok(SmartPushOutcome {
+            initialized,
+            committed,
+            pulled: true,
+            pushed: true,
+            branch: target_branch.clone(),
+            remote_url: resolved_remote,
+            backup_path: Some(backup_dir.clone()),
+            conflict_files: Vec::new(),
+            message: format!(
+                "本地与远程历史完全不匹配：已将远程原内容完整备份至 {backup_dir}，并将本地内容强制推送到 {target_branch} 分支"
+            ),
+        });
+    }
+
+    // Related histories with divergence: merge remote changes; on any file conflict, keep both versions!
+    ensure_local_git_identity(dir);
+    let merge_out = run_git_cmd(dir, &["merge", "--no-edit", "FETCH_HEAD"])?;
+    let mut conflict_files: Vec<String> = Vec::new();
+    if !merge_out.status.success() {
+        if dir.join(".git").join("MERGE_HEAD").exists() {
+            conflict_files = resolve_merge_conflicts_keep_both(dir, &ts, token)?;
+        } else {
+            return Err(format!(
+                "合并远程更新失败: {}",
+                git_output_err_text(&merge_out, token)
+            ));
+        }
+    }
+
+    let push_out = run_git_cmd_with_token(dir, &["push", "-u", "origin", &push_refspec], token)?;
+    if !push_out.status.success() {
+        return Err(format!(
+            "Git 推送远程失败: {}",
+            git_output_err_text(&push_out, token)
+        ));
+    }
+
+    let message = if !conflict_files.is_empty() {
+        let preview = conflict_files
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("、");
+        let more = if conflict_files.len() > 3 {
+            format!(" 等 {} 个文件", conflict_files.len())
+        } else {
+            String::new()
+        };
+        format!(
+            "检测到部分文件冲突，已自动保留本地与远程双份文件（远程副本：{preview}{more}）并推送至 {target_branch}"
+        )
+    } else {
+        format!("已自动合并远程更新并推送至 {target_branch} 分支")
+    };
+
+    Ok(SmartPushOutcome {
+        initialized,
+        committed,
+        pulled: true,
+        pushed: true,
+        branch: target_branch,
+        remote_url: resolved_remote,
+        backup_path: None,
+        conflict_files,
+        message,
+    })
 }
 
 #[tauri::command]
@@ -9568,108 +10280,44 @@ async fn git_quick_sync(
     repo_dir: String,
     commit_message: Option<String>,
     token: Option<String>,
+    remote_url: Option<String>,
+    branch: Option<String>,
 ) -> Result<GitQuickSyncPayload, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let dir = PathBuf::from(repo_dir.trim());
         let token_ref = token.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let remote_ref = remote_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let branch_ref = branch.as_deref().map(str::trim).filter(|s| !s.is_empty());
         if !dir.is_dir() {
             return Err("工作区目录不存在。".to_string());
         }
-        let inside = run_git_cmd(&dir, &["rev-parse", "--is-inside-work-tree"])?;
-        if !inside.status.success() {
-            return Err("当前工作区尚未初始化 Git 仓库。".to_string());
-        }
+        let msg = commit_message
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("chore(marklite): quick sync notes");
 
-        let status_out = run_git_cmd(&dir, &["status", "--porcelain"])?;
-        let has_changes = String::from_utf8_lossy(&status_out.stdout)
-            .lines()
-            .any(|l| !l.trim().is_empty());
-
-        let mut committed = false;
-        if has_changes {
-            let add_out = run_git_cmd(&dir, &["add", "-A"])?;
-            if !add_out.status.success() {
-                let err = redact_git_secret(&String::from_utf8_lossy(&add_out.stderr), token_ref);
-                return Err(format!("Git 暂存失败: {}", err.trim()));
-            }
-            let msg = commit_message
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("chore(marklite): quick sync notes");
-            let commit_out = run_git_cmd(&dir, &["commit", "-m", msg])?;
-            if commit_out.status.success() {
-                committed = true;
-            } else {
-                let err = String::from_utf8_lossy(&commit_out.stderr).trim().to_string();
-                let out = String::from_utf8_lossy(&commit_out.stdout).trim().to_string();
-                if !out.contains("nothing to commit") && !err.contains("nothing to commit") {
-                    let detail = if err.is_empty() { out } else { err };
-                    return Err(format!("Git 提交失败: {}", redact_git_secret(&detail, token_ref)));
-                }
-            }
-        }
-
-        let has_upstream = run_git_cmd(
+        let outcome = smart_sync_push_to_remote(
             &dir,
-            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
-        )
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-
-        let has_origin = run_git_cmd(&dir, &["remote", "get-url", "origin"])
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-
-        let current_branch = run_git_cmd(&dir, &["rev-parse", "--abbrev-ref", "HEAD"])
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|s| !s.is_empty() && s != "HEAD")
-            .unwrap_or_else(|| "main".to_string());
-
-        let mut pulled = false;
-        let mut pushed = false;
-        if has_upstream {
-            let pull_out = run_git_cmd_with_token(&dir, &["pull", "--rebase", "--autostash"], token_ref)?;
-            if !pull_out.status.success() {
-                let err = redact_git_secret(&String::from_utf8_lossy(&pull_out.stderr), token_ref);
-                return Err(format!("Git 拉取远程失败: {}", err.trim()));
-            }
-            pulled = true;
-
-            let push_out = run_git_cmd_with_token(&dir, &["push"], token_ref)?;
-            if !push_out.status.success() {
-                let err = redact_git_secret(&String::from_utf8_lossy(&push_out.stderr), token_ref);
-                return Err(format!("Git 推送远程失败: {}", err.trim()));
-            }
-            pushed = true;
-        } else if has_origin {
-            let push_out = run_git_cmd_with_token(
-                &dir,
-                &["push", "-u", "origin", &current_branch],
-                token_ref,
-            )?;
-            if !push_out.status.success() {
-                let err = redact_git_secret(&String::from_utf8_lossy(&push_out.stderr), token_ref);
-                return Err(format!("Git 推送远程失败: {}", err.trim()));
-            }
-            pushed = true;
-        }
-
-        let message = match (committed, pushed) {
-            (true, true) => "已完成本地 Git 提交并推送至远程仓库".to_string(),
-            (true, false) => "已完成本地 Git 提交（当前仓库尚未配置远程 origin）".to_string(),
-            (false, true) => "已与远程 Git 仓库完成拉取与推送同步".to_string(),
-            (false, false) => "工作区无新增变更，已是最新状态".to_string(),
-        };
+            remote_ref,
+            branch_ref,
+            msg,
+            remote_ref.is_some(),
+            true,
+            token_ref,
+        )?;
 
         Ok(GitQuickSyncPayload {
             ok: true,
-            committed,
-            pushed,
-            pulled,
-            message,
+            committed: outcome.committed,
+            pushed: outcome.pushed,
+            pulled: outcome.pulled,
+            message: outcome.message,
+            backup_path: outcome.backup_path,
+            conflict_files: outcome.conflict_files,
         })
     })
     .await
@@ -9681,41 +10329,165 @@ async fn git_pull_repo(
     repo_dir: String,
     branch: Option<String>,
     token: Option<String>,
+    remote_url: Option<String>,
 ) -> Result<GitQuickSyncPayload, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let dir = PathBuf::from(repo_dir.trim());
         let token_ref = token.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let remote_ref = remote_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let branch_ref = branch.as_deref().map(str::trim).filter(|s| !s.is_empty());
         if !dir.is_dir() {
             return Err("工作区目录不存在。".to_string());
         }
-        let inside = run_git_cmd(&dir, &["rev-parse", "--is-inside-work-tree"])?;
-        if !inside.status.success() {
-            return Err("当前工作区尚未初始化 Git 仓库，请先初始化或克隆。".to_string());
+
+        cleanup_incomplete_git_ops(&dir);
+        let (_initialized, target_branch) = ensure_repo_initialized_and_remote(
+            &dir,
+            remote_ref,
+            branch_ref,
+            remote_ref.is_some(),
+            token_ref,
+        )?;
+
+        let has_origin = run_git_cmd(&dir, &["remote", "get-url", "origin"])
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !has_origin {
+            return Err("当前工作区尚未关联远程仓库，请先填写 GitHub 仓库地址。".to_string());
         }
 
-        let clean_branch = match branch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(b) => Some(validate_git_branch_name(b)?),
-            None => None,
-        };
+        let remote_has_commits = remote_branch_has_commits(&dir, &target_branch, token_ref)?;
+        if !remote_has_commits {
+            return Ok(GitQuickSyncPayload {
+                ok: true,
+                committed: false,
+                pushed: false,
+                pulled: false,
+                message: format!(
+                    "远程仓库 {target_branch} 分支目前为空，暂无可拉取内容；可直接点击「推送到远程」上传本地文件"
+                ),
+                backup_path: None,
+                conflict_files: Vec::new(),
+            });
+        }
 
-        let out = if let Some(ref b) = clean_branch {
-            run_git_cmd_with_token(&dir, &["pull", "--rebase", "--autostash", "origin", b], token_ref)?
+        let fetch_out = run_git_cmd_with_token(&dir, &["fetch", "origin", &target_branch], token_ref)?;
+        if !fetch_out.status.success() {
+            return Err(format!(
+                "Git 拉取远程失败: {}",
+                git_output_err_text(&fetch_out, token_ref)
+            ));
+        }
+
+        let committed = stage_and_commit_local_changes(
+            &dir,
+            "chore(marklite): save local changes before pull",
+            token_ref,
+        )?;
+
+        let has_head = run_git_cmd(&dir, &["rev-parse", "--verify", "HEAD"])
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !has_head {
+            let co_out = run_git_cmd(&dir, &["checkout", "-B", &target_branch, "FETCH_HEAD"])?;
+            if !co_out.status.success() {
+                return Err(format!(
+                    "检出远程文件失败: {}",
+                    git_output_err_text(&co_out, token_ref)
+                ));
+            }
+            let upstream = format!("origin/{target_branch}");
+            let _ = run_git_cmd(&dir, &["branch", "--set-upstream-to", &upstream]);
+            return Ok(GitQuickSyncPayload {
+                ok: true,
+                committed,
+                pushed: false,
+                pulled: true,
+                message: format!("已从远程 {target_branch} 分支拉取全部文件"),
+                backup_path: None,
+                conflict_files: Vec::new(),
+            });
+        }
+
+        let local_oid = run_git_cmd(&dir, &["rev-parse", "HEAD"])
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        let remote_oid = run_git_cmd(&dir, &["rev-parse", "FETCH_HEAD"])
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        if !local_oid.is_empty() && local_oid == remote_oid {
+            return Ok(GitQuickSyncPayload {
+                ok: true,
+                committed,
+                pushed: false,
+                pulled: true,
+                message: "本地已是远程最新内容".to_string(),
+                backup_path: None,
+                conflict_files: Vec::new(),
+            });
+        }
+
+        let has_common_ancestor = run_git_cmd(&dir, &["merge-base", "HEAD", "FETCH_HEAD"])
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+
+        ensure_local_git_identity(&dir);
+        let merge_out = if has_common_ancestor {
+            run_git_cmd(&dir, &["merge", "--no-edit", "FETCH_HEAD"])?
         } else {
-            run_git_cmd_with_token(&dir, &["pull", "--rebase", "--autostash"], token_ref)?
+            run_git_cmd(
+                &dir,
+                &["merge", "--allow-unrelated-histories", "--no-edit", "FETCH_HEAD"],
+            )?
         };
-        if !out.status.success() {
-            let err = redact_git_secret(&String::from_utf8_lossy(&out.stderr), token_ref);
-            let stdout = redact_git_secret(&String::from_utf8_lossy(&out.stdout), token_ref);
-            let detail = if err.trim().is_empty() { stdout.trim().to_string() } else { err.trim().to_string() };
-            return Err(format!("Git 拉取远程失败: {detail}"));
+
+        let mut conflict_files: Vec<String> = Vec::new();
+        if !merge_out.status.success() {
+            if dir.join(".git").join("MERGE_HEAD").exists() {
+                let ts = format_sync_timestamp_tag();
+                conflict_files = resolve_merge_conflicts_keep_both(&dir, &ts, token_ref)?;
+            } else {
+                return Err(format!(
+                    "合并远程内容失败: {}",
+                    git_output_err_text(&merge_out, token_ref)
+                ));
+            }
         }
+
+        let message = if !conflict_files.is_empty() {
+            let preview = conflict_files
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("、");
+            let more = if conflict_files.len() > 3 {
+                format!(" 等 {} 个文件", conflict_files.len())
+            } else {
+                String::new()
+            };
+            format!(
+                "已拉取远程更新；检测到冲突文件，已自动保留双份（远程副本：{preview}{more}）"
+            )
+        } else {
+            format!("已通过本地 Git 拉取并合并远程 {target_branch} 最新内容")
+        };
 
         Ok(GitQuickSyncPayload {
             ok: true,
-            committed: false,
+            committed,
             pushed: false,
             pulled: true,
-            message: "已通过本地 Git 拉取远程最新内容".to_string(),
+            message,
+            backup_path: None,
+            conflict_files,
         })
     })
     .await
@@ -9808,128 +10580,40 @@ async fn git_init_and_link_remote(
     tauri::async_runtime::spawn_blocking(move || {
         let dir = PathBuf::from(repo_dir.trim());
         let token_ref = token.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let remote_ref = remote_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let branch_ref = branch.as_deref().map(str::trim).filter(|s| !s.is_empty());
         if !dir.is_dir() {
             return Err("工作区目录不存在。".to_string());
         }
-        let target_branch = match branch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(b) => validate_git_branch_name(b)?,
-            None => "main".to_string(),
-        };
-        let valid_remote = match remote_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(u) => Some(validate_git_remote_url(u)?),
-            None => None,
-        };
-
-        let inside = run_git_cmd(&dir, &["rev-parse", "--is-inside-work-tree"])?;
-        let mut initialized = false;
-        if !inside.status.success() {
-            let init_out = run_git_cmd(&dir, &["init"])?;
-            if !init_out.status.success() {
-                let err = redact_git_secret(&String::from_utf8_lossy(&init_out.stderr), token_ref);
-                return Err(format!("Git 初始化失败: {}", err.trim()));
-            }
-            initialized = true;
-            let _ = run_git_cmd(&dir, &["checkout", "-B", &target_branch]);
-
-            // Create a sensible default .gitignore if absent
-            let gitignore_path = dir.join(".gitignore");
-            if !gitignore_path.exists() {
-                let _ = fs::write(
-                    &gitignore_path,
-                    ".DS_Store\nThumbs.db\n*.tmp\nnode_modules/\n",
-                );
-            }
-        }
-
-        if let Some(ref url) = valid_remote {
-            let has_origin = run_git_cmd(&dir, &["remote", "get-url", "origin"])
-                .map(|o| o.status.success())
-                .unwrap_or(false);
-            let remote_out = if has_origin {
-                run_git_cmd(&dir, &["remote", "set-url", "origin", "--", url])?
-            } else {
-                run_git_cmd(&dir, &["remote", "add", "origin", "--", url])?
-            };
-            if !remote_out.status.success() {
-                let err = redact_git_secret(&String::from_utf8_lossy(&remote_out.stderr), token_ref);
-                return Err(format!("配置 Git 远程仓库失败: {}", err.trim()));
-            }
-        }
-
-        let mut committed = false;
-        let status_out = run_git_cmd(&dir, &["status", "--porcelain"])?;
-        let has_changes = String::from_utf8_lossy(&status_out.stdout)
-            .lines()
-            .any(|l| !l.trim().is_empty());
-        if has_changes {
-            let add_out = run_git_cmd(&dir, &["add", "-A"])?;
-            if !add_out.status.success() {
-                let err = redact_git_secret(&String::from_utf8_lossy(&add_out.stderr), token_ref);
-                return Err(format!("Git 暂存文件失败: {}", err.trim()));
-            }
-            let msg = commit_message
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("chore(marklite): initial sync");
-            let commit_out = run_git_cmd(&dir, &["commit", "-m", msg])?;
-            if commit_out.status.success() {
-                committed = true;
-            } else {
-                let err = String::from_utf8_lossy(&commit_out.stderr).trim().to_string();
-                let out = String::from_utf8_lossy(&commit_out.stdout).trim().to_string();
-                if !out.contains("nothing to commit") && !err.contains("nothing to commit") {
-                    let detail = if err.is_empty() { out } else { err };
-                    return Err(format!(
-                        "Git 提交失败（若首次使用 Git 请先配置 git config --global user.name / user.email）: {}",
-                        redact_git_secret(&detail, token_ref)
-                    ));
-                }
-            }
-        }
-
-        let current_branch = run_git_cmd(&dir, &["rev-parse", "--abbrev-ref", "HEAD"])
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|s| !s.is_empty() && s != "HEAD")
-            .unwrap_or_else(|| target_branch.clone());
-
-        let mut pushed = false;
-        if push_now.unwrap_or(true) && valid_remote.is_some() {
-            let push_out = run_git_cmd_with_token(
-                &dir,
-                &["push", "-u", "origin", &current_branch],
-                token_ref,
-            )?;
-            if !push_out.status.success() {
-                let err = redact_git_secret(&String::from_utf8_lossy(&push_out.stderr), token_ref);
-                return Err(format!("Git 推送远程失败: {}", err.trim()));
-            }
-            pushed = true;
-        }
-
-        let resolved_remote = valid_remote
+        let msg = commit_message
             .as_deref()
-            .map(sanitize_remote_url_for_display)
-            .unwrap_or_default();
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("chore(marklite): initial sync");
 
-        let message = if pushed {
-            format!("已完成本地 Git 初始化并推送到 {current_branch} 分支")
-        } else if valid_remote.is_some() {
-            format!("已完成本地 Git 初始化并关联远程 origin（分支 {current_branch}）")
-        } else {
-            format!("已完成本地 Git 仓库初始化（分支 {current_branch}）")
-        };
+        let outcome = smart_sync_push_to_remote(
+            &dir,
+            remote_ref,
+            branch_ref,
+            msg,
+            true,
+            push_now.unwrap_or(true) && remote_ref.is_some(),
+            token_ref,
+        )?;
 
         Ok(GitInitLinkPayload {
             ok: true,
-            initialized,
-            committed,
-            pushed,
-            branch: current_branch,
-            remote_url: resolved_remote,
-            message,
+            initialized: outcome.initialized,
+            committed: outcome.committed,
+            pushed: outcome.pushed,
+            branch: outcome.branch,
+            remote_url: outcome.remote_url,
+            message: outcome.message,
+            backup_path: outcome.backup_path,
+            conflict_files: outcome.conflict_files,
         })
     })
     .await

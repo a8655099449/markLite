@@ -11,6 +11,7 @@ import {
   pushFilesToGitHubRepo,
   redactSecretFromText,
   sanitizeGitHubRepoName,
+  suggestGitHubRepoName,
   verifyGitHubToken,
 } from './githubSync';
 
@@ -55,6 +56,12 @@ test('isValidGitBranchName, sanitizeGitHubRepoName, isSyncableRepoPath, and reda
 
   assert.equal(sanitizeGitHubRepoName('My Notes 2026!'), 'My-Notes-2026');
   assert.equal(sanitizeGitHubRepoName('中文笔记库', 'marklite-notes'), 'marklite-notes');
+  assert.equal(suggestGitHubRepoName('My Notes 2026!'), 'My-Notes-2026');
+  const slugA = suggestGitHubRepoName('待办任务');
+  const slugB = suggestGitHubRepoName('工作记录');
+  assert.match(slugA, /^notes-[0-9a-f]{6}$/);
+  assert.match(slugB, /^notes-[0-9a-f]{6}$/);
+  assert.notEqual(slugA, slugB);
 
   assert.equal(isSyncableRepoPath('README.md').allowed, true);
   assert.equal(isSyncableRepoPath('docs/sprint.todo').allowed, true);

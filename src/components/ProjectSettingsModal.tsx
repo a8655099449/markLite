@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   CloudDownload,
   CloudUpload,
   GitBranch,
@@ -11,7 +13,7 @@ import {
   Lock,
   Plus,
   RefreshCw,
-  Terminal,
+  SlidersHorizontal,
   X,
 } from './ThemedIcons';
 import { useI18n } from '../i18n';
@@ -36,7 +38,7 @@ import { isTauriNativeClient } from '../utils/localFileBridge';
 import {
   parseGitHubRepoInput,
   redactSecretFromText,
-  sanitizeGitHubRepoName,
+  suggestGitHubRepoName,
   verifyGitHubToken,
   type GitHubInitCreateRequest,
   type GitHubProjectSyncRequest,
@@ -116,8 +118,10 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
   const [gitStatus, setGitStatus] = useState<GitRepoStatusResult | null>(null);
   const [gitStatusLoading, setGitStatusLoading] = useState(false);
 
-  // Create & Init GitHub Repo form
-  const [showCreateForm, setShowCreateForm] = useState(false);
+  // Setup / edit remote & progressive disclosure
+  const [setupMode, setSetupMode] = useState<'link' | 'create'>('link');
+  const [editingRemote, setEditingRemote] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [newRepoName, setNewRepoName] = useState('');
   const [newRepoDesc, setNewRepoDesc] = useState('');
   const [newRepoPrivate, setNewRepoPrivate] = useState(true);
@@ -129,6 +133,8 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
   const [syncNotice, setSyncNotice] = useState<{
     kind: 'success' | 'error';
     text: string;
+    backupPath?: string;
+    conflictFiles?: string[];
   } | null>(null);
 
   const activeFolderId = folder?.id ?? null;
@@ -149,10 +155,12 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
         ? folder.githubSync?.mode !== 'github-api'
         : false
     );
-    setNewRepoName(sanitizeGitHubRepoName(folder.folderName, 'my-notes'));
+    setNewRepoName(suggestGitHubRepoName(folder.folderName));
     setNewRepoDesc('');
     setNewRepoPrivate(true);
-    setShowCreateForm(!folder.githubSync?.repo);
+    setSetupMode('link');
+    setEditingRemote(false);
+    setShowAdvanced(false);
     setSyncNotice(null);
     setVerifiedLogin(null);
     // Only reset modal form state when opening a different folder or switching modal launch tab,
@@ -220,6 +228,11 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
   const isAllSelected = selectedSet.size === ALL_PROJECT_FILE_TYPE_IDS.length;
   const isEmptySelection = selectedSet.size === 0;
   const canUseLocalGit = isNativeDesktop && Boolean(folder.rootPath);
+  const rawLinkedRemote = (folder.githubSync?.repo || gitStatus?.remoteUrl || '').trim();
+  const parsedLinkedRemote = rawLinkedRemote ? parseGitHubRepoInput(rawLinkedRemote) : null;
+  const detectedRemoteDisplay = parsedLinkedRemote ? parsedLinkedRemote.fullName : rawLinkedRemote;
+  const isLinkedRemote = Boolean(detectedRemoteDisplay);
+  const showSetupCard = !isLinkedRemote || editingRemote;
 
   const toggleType = (typeId: ProjectFileTypeId) => {
     setSelectedSet((prev) => {
@@ -349,9 +362,14 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
       });
       if (res.repo) setRepoInput(res.repo);
       if (res.branch) setBranchInput(res.branch);
+      if (res.ok) {
+        setEditingRemote(false);
+      }
       setSyncNotice({
         kind: res.ok ? 'success' : 'error',
         text: res.message,
+        backupPath: res.backupPath,
+        conflictFiles: res.conflictFiles,
       });
       if (canUseLocalGit) {
         void refreshLocalGitStatus();
@@ -387,7 +405,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
     try {
       const res = await onInitAndCreateGitHubRepo({
         folderId: folder.id,
-        repoName: newRepoName.trim() || sanitizeGitHubRepoName(folder.folderName),
+        repoName: newRepoName.trim() || suggestGitHubRepoName(folder.folderName),
         description: newRepoDesc.trim() || undefined,
         isPrivate: newRepoPrivate,
         branch: branchInput.trim() || 'main',
@@ -397,11 +415,14 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
       if (res.repo) setRepoInput(res.repo);
       if (res.branch) setBranchInput(res.branch);
       if (res.ok) {
-        setShowCreateForm(false);
+        setEditingRemote(false);
+        setSetupMode('link');
       }
       setSyncNotice({
         kind: res.ok ? 'success' : 'error',
         text: res.message,
+        backupPath: res.backupPath,
+        conflictFiles: res.conflictFiles,
       });
       if (canUseLocalGit) {
         void refreshLocalGitStatus();
@@ -751,260 +772,298 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
               </section>
             </>
           ) : (
-            /* Tab 2: Per-Project GitHub & Local Git Sync */
-            <div className="space-y-4">
-              {/* Local Git Status (Desktop) */}
-              {canUseLocalGit && (
-                <div className="rounded-xl border border-hairline bg-subtle/40 px-3.5 py-2.5 flex items-center justify-between gap-2">
-                  <div className="min-w-0 flex items-center gap-2">
-                    <Terminal className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-ink truncate">
-                        {gitStatusLoading
-                          ? tr('正在检测本地 Git 仓库状态…', 'Checking local Git status...')
-                          : gitStatus?.summary || tr('本地目录工作区', 'Local folder workspace')}
+            /* Tab 2: Per-Project GitHub & Local Git Sync (Streamlined) */
+            <div className="space-y-3.5">
+              {!showSetupCard ? (
+                /* State A: Already Linked -> Clean 2-Button Sync Card */
+                <div className="rounded-2xl border border-hairline bg-surface p-4 space-y-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span
+                          className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span className="text-sm font-semibold text-ink font-mono truncate">
+                          {detectedRemoteDisplay}
+                        </span>
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono bg-subtle text-ink-secondary border border-hairline">
+                          <GitBranch className="w-3 h-3" aria-hidden="true" />
+                          {branchInput.trim() || 'main'}
+                        </span>
                       </div>
-                      {gitStatus?.remoteUrl && (
-                        <div className="text-[11px] text-ink-muted font-mono truncate">
-                          origin: {gitStatus.remoteUrl}
-                        </div>
+                      <div className="flex items-center gap-2 flex-wrap text-xs text-ink-muted">
+                        <span>
+                          {gitStatusLoading
+                            ? tr('正在检查本地变更…', 'Checking local changes...')
+                            : canUseLocalGit && useLocalGit
+                              ? gitStatus?.changedCount
+                                ? tr(
+                                    `${gitStatus.changedCount} 项变更待同步`,
+                                    `${gitStatus.changedCount} pending changes`
+                                  )
+                                : tr('本地工作区干净', 'Working tree clean')
+                              : tr('GitHub 云端 API 模式', 'GitHub API mode')}
+                        </span>
+                        {folder.githubSync?.lastSyncedAt && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="tabular-nums">
+                              {tr('上次同步 ', 'Last sync ')}
+                              {new Date(folder.githubSync.lastSyncedAt).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {canUseLocalGit && (
+                        <button
+                          type="button"
+                          onClick={() => void refreshLocalGitStatus()}
+                          title={tr('刷新状态', 'Refresh status')}
+                          className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${gitStatusLoading ? 'animate-spin' : ''}`}
+                          />
+                        </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!repoInput.trim()) {
+                            setRepoInput(detectedRemoteDisplay);
+                          }
+                          setSetupMode('link');
+                          setEditingRemote(true);
+                          setSyncNotice(null);
+                        }}
+                        className="px-2.5 py-1 rounded-lg border border-hairline bg-subtle/40 hover:bg-subtle text-xs text-ink-secondary hover:text-ink transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        {tr('更换仓库', 'Switch Repo')}
+                      </button>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <label className="inline-flex items-center gap-1.5 text-[11px] text-ink-secondary cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={useLocalGit}
-                        onChange={(e) => setUseLocalGit(e.target.checked)}
-                        className="accent-current"
-                      />
-                      <span>{tr('使用本地 Git 指令', 'Use local Git CLI')}</span>
-                    </label>
+
+                  {/* Primary Actions: Just Push & Pull */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <button
                       type="button"
-                      onClick={() => void refreshLocalGitStatus()}
-                      title={tr('刷新 Git 状态', 'Refresh Git status')}
-                      className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-hover transition-colors cursor-pointer"
-                    >
-                      <RefreshCw
-                        className={`w-3.5 h-3.5 ${gitStatusLoading ? 'animate-spin' : ''}`}
-                      />
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Session-only GitHub Token */}
-              <div className="rounded-xl border border-hairline bg-subtle/25 p-3.5 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <label
-                    htmlFor="project-sync-token-input"
-                    className="text-xs font-medium text-ink flex items-center gap-1.5"
-                  >
-                    <Lock className="w-3.5 h-3.5 text-ink-secondary" />
-                    <span>{tr('GitHub Token（仅当前会话有效）', 'GitHub Token (Session Only)')}</span>
-                  </label>
-                  {verifiedLogin && (
-                    <span className="inline-flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
-                      <CheckCircle2 className="w-3 h-3" />@{verifiedLogin}
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-2">
-                  <input
-                    id="project-sync-token-input"
-                    data-testid="project-sync-token-input"
-                    type="password"
-                    autoComplete="off"
-                    value={githubToken}
-                    onChange={(e) => {
-                      onGithubTokenChange?.(e.target.value);
-                      if (verifiedLogin) setVerifiedLogin(null);
-                    }}
-                    placeholder="ghp_xxx / github_pat_xxx"
-                    className="flex-1 min-w-0 px-3 py-1.5 rounded-lg border border-hairline bg-surface text-xs text-ink font-mono focus:outline-none focus:border-accent"
-                  />
-                  <button
-                    type="button"
-                    disabled={verifyingToken || !githubToken.trim()}
-                    onClick={() => void handleVerifyToken()}
-                    className="px-3 py-1.5 rounded-lg border border-hairline bg-surface text-xs text-ink-secondary hover:text-ink hover:bg-subtle disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    {verifyingToken
-                      ? tr('验证中…', 'Checking...')
-                      : tr('验证 Token', 'Verify')}
-                  </button>
-                </div>
-                <p className="text-[11px] text-ink-muted leading-relaxed">
-                  {tr(
-                    '拉取公开仓库或本机已配好 SSH/Git 凭据时可留空；创建仓库、推送或访问私有仓库时需填写具备 repo 权限的 Token。Token 仅暂存于内存，不会写入本地磁盘或浏览器缓存。',
-                    'Optional for public repos or when local Git SSH/credentials are configured. Required for creating repos or pushing via API. Stored in memory only.'
-                  )}
-                </p>
-              </div>
-
-              {/* Linked GitHub Repo + Pull / Push */}
-              <div className="rounded-xl border border-hairline bg-surface p-3.5 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-xs font-medium text-ink flex items-center gap-1.5">
-                    <Link2 className="w-3.5 h-3.5 text-ink-secondary" />
-                    <span>{tr('关联远程仓库与同步', 'Linked Remote Repository')}</span>
-                  </div>
-                  {folder.githubSync?.lastSyncedAt && (
-                    <span className="text-[10px] text-ink-muted tabular-nums">
-                      {tr('上次同步：', 'Last sync: ')}
-                      {new Date(folder.githubSync.lastSyncedAt).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
-                    </span>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <div className="sm:col-span-2">
-                    <label className="block text-[11px] text-ink-muted mb-1">
-                      {tr('仓库地址或 owner/repo', 'Repository (owner/repo or URL)')}
-                    </label>
-                    <input
-                      data-testid="project-sync-repo-input"
-                      type="text"
-                      value={repoInput}
-                      onChange={(e) => setRepoInput(e.target.value)}
-                      placeholder="owner/repo 或 https://github.com/owner/repo"
-                      className="w-full px-3 py-1.5 rounded-lg border border-hairline bg-subtle/30 text-xs text-ink font-mono focus:outline-none focus:border-accent"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-ink-muted mb-1">
-                      {tr('分支', 'Branch')}
-                    </label>
-                    <input
-                      data-testid="project-sync-branch-input"
-                      type="text"
-                      value={branchInput}
-                      onChange={(e) => setBranchInput(e.target.value)}
-                      placeholder="main"
-                      className="w-full px-3 py-1.5 rounded-lg border border-hairline bg-subtle/30 text-xs text-ink font-mono focus:outline-none focus:border-accent"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] text-ink-muted mb-1">
-                    {tr('提交说明（可选）', 'Commit Message (optional)')}
-                  </label>
-                  <input
-                    type="text"
-                    value={commitMessage}
-                    onChange={(e) => setCommitMessage(e.target.value)}
-                    placeholder="chore(marklite): sync notes"
-                    className="w-full px-3 py-1.5 rounded-lg border border-hairline bg-subtle/30 text-xs text-ink focus:outline-none focus:border-accent"
-                  />
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                  <button
-                    type="button"
-                    data-testid="project-sync-pull-btn"
-                    disabled={Boolean(syncBusyAction) || (!repoInput.trim() && !gitStatus?.hasRemote)}
-                    onClick={() => void handleRunProjectSync('pull')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-hairline bg-subtle/60 hover:bg-subtle text-xs font-medium text-ink disabled:opacity-40 transition-colors cursor-pointer"
-                  >
-                    <CloudDownload className="w-3.5 h-3.5" />
-                    <span>
-                      {syncBusyAction === 'pull'
-                        ? tr('拉取中…', 'Pulling...')
-                        : tr('拉取远程同步', 'Pull Remote')}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="project-sync-push-btn"
-                    disabled={Boolean(syncBusyAction) || (!repoInput.trim() && !gitStatus?.hasRemote)}
-                    onClick={() => void handleRunProjectSync('push')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-accent-fg hover:opacity-90 text-xs font-medium disabled:opacity-40 transition-opacity cursor-pointer"
-                  >
-                    <CloudUpload className="w-3.5 h-3.5" />
-                    <span>
-                      {syncBusyAction === 'push'
-                        ? tr('推送中…', 'Pushing...')
-                        : tr('推送到远程', 'Push Changes')}
-                    </span>
-                  </button>
-
-                  {canUseLocalGit && (
-                    <button
-                      type="button"
-                      data-testid="project-sync-init-local-btn"
+                      data-testid="project-sync-push-btn"
                       disabled={Boolean(syncBusyAction)}
-                      onClick={() => void handleRunProjectSync('init-local-git')}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-hairline bg-surface hover:bg-subtle text-xs text-ink-secondary hover:text-ink disabled:opacity-40 transition-colors cursor-pointer"
+                      onClick={() => void handleRunProjectSync('push')}
+                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-accent text-accent-fg hover:opacity-90 text-xs font-medium disabled:opacity-40 transition-opacity cursor-pointer"
                     >
-                      <Terminal className="w-3.5 h-3.5" />
+                      <CloudUpload className="w-4 h-4" />
                       <span>
-                        {syncBusyAction === 'init-local-git'
-                          ? tr('执行中…', 'Initializing...')
-                          : tr('本地 Git 初始化并关联', 'Init Local Git & Link')}
+                        {syncBusyAction === 'push'
+                          ? tr('正在推送同步…', 'Pushing...')
+                          : tr('推送到远程', 'Push to Remote')}
                       </span>
                     </button>
-                  )}
-                </div>
-              </div>
 
-              {/* Create & Initialize New GitHub Repository */}
-              <div className="rounded-xl border border-hairline bg-subtle/20 p-3.5 space-y-3">
-                <button
-                  type="button"
-                  onClick={() => setShowCreateForm((v) => !v)}
-                  className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-medium text-ink">
-                    <Plus className="w-3.5 h-3.5 text-accent" />
-                    <span>
-                      {tr('一键初始化项目并创建 GitHub 仓库', 'Initialize Project & Create GitHub Repo')}
-                    </span>
+                    <button
+                      type="button"
+                      data-testid="project-sync-pull-btn"
+                      disabled={Boolean(syncBusyAction)}
+                      onClick={() => void handleRunProjectSync('pull')}
+                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-hairline bg-subtle/50 hover:bg-subtle text-xs font-medium text-ink disabled:opacity-40 transition-colors cursor-pointer"
+                    >
+                      <CloudDownload className="w-4 h-4" />
+                      <span>
+                        {syncBusyAction === 'pull'
+                          ? tr('正在拉取远程…', 'Pulling...')
+                          : tr('从远程拉取', 'Pull from Remote')}
+                      </span>
+                    </button>
                   </div>
-                  <span className="text-[11px] text-ink-muted">
-                    {showCreateForm ? tr('收起', 'Hide') : tr('展开', 'Expand')}
-                  </span>
-                </button>
-
-                {showCreateForm && (
-                  <div className="space-y-2.5 pt-1 border-t border-hairline/70">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <div>
-                        <label className="block text-[11px] text-ink-muted mb-1">
-                          {tr('新仓库名称', 'New Repository Name')}
-                        </label>
-                        <input
-                          data-testid="project-init-repo-name"
-                          type="text"
-                          value={newRepoName}
-                          onChange={(e) => setNewRepoName(e.target.value)}
-                          placeholder="my-marklite-notes"
-                          className="w-full px-3 py-1.5 rounded-lg border border-hairline bg-surface text-xs text-ink font-mono focus:outline-none focus:border-accent"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] text-ink-muted mb-1">
-                          {tr('仓库简介（可选）', 'Description (optional)')}
-                        </label>
-                        <input
-                          type="text"
-                          value={newRepoDesc}
-                          onChange={(e) => setNewRepoDesc(e.target.value)}
-                          placeholder={tr('MarkLite 云同步笔记库', 'Notes synced with MarkLite')}
-                          className="w-full px-3 py-1.5 rounded-lg border border-hairline bg-surface text-xs text-ink focus:outline-none focus:border-accent"
-                        />
-                      </div>
+                </div>
+              ) : (
+                /* State B: Not Linked Yet or Switching Repo -> Clean 2-Way Choice */
+                <div className="rounded-2xl border border-hairline bg-surface p-4 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div
+                      role="tablist"
+                      aria-label={tr('仓库绑定方式', 'Repository setup mode')}
+                      className="inline-flex p-0.5 rounded-xl bg-subtle border border-hairline"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={setupMode === 'link'}
+                        onClick={() => {
+                          setSetupMode('link');
+                          setSyncNotice(null);
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
+                          setupMode === 'link'
+                            ? 'bg-surface text-ink font-medium shadow-sm'
+                            : 'text-ink-secondary hover:text-ink'
+                        }`}
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                        <span>{tr('关联已有仓库', 'Link Existing Repo')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={setupMode === 'create'}
+                        onClick={() => {
+                          setSetupMode('create');
+                          setSyncNotice(null);
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
+                          setupMode === 'create'
+                            ? 'bg-surface text-ink font-medium shadow-sm'
+                            : 'text-ink-secondary hover:text-ink'
+                        }`}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>{tr('新建 GitHub 仓库', 'Create New Repo')}</span>
+                      </button>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-3 text-xs">
-                        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-ink-secondary">
+                    {isLinkedRemote && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRepoInput(detectedRemoteDisplay);
+                          setEditingRemote(false);
+                          setSyncNotice(null);
+                        }}
+                        className="text-xs text-ink-muted hover:text-ink transition-colors cursor-pointer"
+                      >
+                        {tr('取消更换', 'Cancel')}
+                      </button>
+                    )}
+                  </div>
+
+                  {setupMode === 'link' ? (
+                    <div className="space-y-3">
+                      <div>
+                        <label className="block text-xs font-medium text-ink mb-1.5">
+                          {tr('输入 GitHub 仓库地址', 'GitHub Repository')}
+                        </label>
+                        <input
+                          data-testid="project-sync-repo-input"
+                          type="text"
+                          value={repoInput}
+                          onChange={(e) => setRepoInput(e.target.value)}
+                          placeholder="粘贴链接或输入 owner/repo，例如 a8655099449/my-notes"
+                          className="w-full px-3 py-2 rounded-xl border border-hairline bg-subtle/30 text-xs text-ink font-mono focus:outline-none focus:border-accent"
+                        />
+                        <p className="text-[11px] text-ink-muted mt-1.5">
+                          {tr(
+                            '粘贴地址后直接点下方按钮即可，MarkLite 会自动完成本地初始化、关联远程并同步。',
+                            'Paste any GitHub repo URL or owner/repo and click below — MarkLite initializes Git, links origin, and syncs automatically.'
+                          )}
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          data-testid="project-sync-push-btn"
+                          disabled={Boolean(syncBusyAction) || !repoInput.trim()}
+                          onClick={() => void handleRunProjectSync('push')}
+                          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-accent text-accent-fg hover:opacity-90 text-xs font-medium disabled:opacity-40 transition-opacity cursor-pointer"
+                        >
+                          <CloudUpload className="w-4 h-4" />
+                          <span>
+                            {syncBusyAction === 'push'
+                              ? tr('正在关联并推送…', 'Linking & Pushing...')
+                              : tr('关联并推送本地文件', 'Link & Push Local')}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-testid="project-sync-pull-btn"
+                          disabled={Boolean(syncBusyAction) || !repoInput.trim()}
+                          onClick={() => void handleRunProjectSync('pull')}
+                          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-hairline bg-subtle/50 hover:bg-subtle text-xs font-medium text-ink disabled:opacity-40 transition-colors cursor-pointer"
+                        >
+                          <CloudDownload className="w-4 h-4" />
+                          <span>
+                            {syncBusyAction === 'pull'
+                              ? tr('正在关联并拉取…', 'Linking & Pulling...')
+                              : tr('关联并拉取远程文件', 'Link & Pull Remote')}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-xs font-medium text-ink mb-1.5">
+                            {tr('新仓库名称（英文）', 'New Repository Name')}
+                          </label>
+                          <input
+                            data-testid="project-init-repo-name"
+                            type="text"
+                            value={newRepoName}
+                            onChange={(e) => setNewRepoName(e.target.value)}
+                            placeholder="my-notes"
+                            className="w-full px-3 py-2 rounded-xl border border-hairline bg-subtle/30 text-xs text-ink font-mono focus:outline-none focus:border-accent"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-ink mb-1.5">
+                            {tr('仓库简介（可选）', 'Description (optional)')}
+                          </label>
+                          <input
+                            type="text"
+                            value={newRepoDesc}
+                            onChange={(e) => setNewRepoDesc(e.target.value)}
+                            placeholder={tr('MarkLite 云同步笔记库', 'Notes synced with MarkLite')}
+                            className="w-full px-3 py-2 rounded-xl border border-hairline bg-subtle/30 text-xs text-ink focus:outline-none focus:border-accent"
+                          />
+                        </div>
+                      </div>
+
+                      {!githubToken.trim() && (
+                        <div className="rounded-xl border border-hairline bg-subtle/35 p-3 space-y-2">
+                          <div className="text-[11px] font-medium text-ink flex items-center gap-1.5">
+                            <Lock className="w-3.5 h-3.5 text-ink-secondary" />
+                            <span>
+                              {tr(
+                                '新建 GitHub 仓库需填写一次 Token（仅暂存内存）',
+                                'GitHub Token required to create a new repository (session memory only)'
+                              )}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="password"
+                              autoComplete="off"
+                              value={githubToken}
+                              onChange={(e) => {
+                                onGithubTokenChange?.(e.target.value);
+                                if (verifiedLogin) setVerifiedLogin(null);
+                              }}
+                              placeholder="ghp_xxx / github_pat_xxx"
+                              className="flex-1 min-w-0 px-3 py-1.5 rounded-lg border border-hairline bg-surface text-xs text-ink font-mono focus:outline-none focus:border-accent"
+                            />
+                            <button
+                              type="button"
+                              disabled={verifyingToken || !githubToken.trim()}
+                              onClick={() => void handleVerifyToken()}
+                              className="px-3 py-1.5 rounded-lg border border-hairline bg-surface text-xs text-ink-secondary hover:text-ink hover:bg-subtle disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              {verifyingToken ? tr('验证中…', 'Checking...') : tr('验证', 'Verify')}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-xs text-ink-secondary">
                           <input
                             type="checkbox"
                             checked={newRepoPrivate}
@@ -1012,38 +1071,39 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                             className="accent-current"
                           />
                           {newRepoPrivate ? (
-                            <Lock className="w-3 h-3 text-ink-muted" />
+                            <Lock className="w-3.5 h-3.5 text-ink-muted" />
                           ) : (
-                            <Globe className="w-3 h-3 text-ink-muted" />
+                            <Globe className="w-3.5 h-3.5 text-ink-muted" />
                           )}
-                          <span>{tr('设为私有仓库 (Private)', 'Private repository')}</span>
+                          <span>{tr('设为私有仓库（推荐）', 'Private repository (recommended)')}</span>
                         </label>
+
+                        <button
+                          type="button"
+                          data-testid="project-init-create-btn"
+                          disabled={Boolean(syncBusyAction) || !newRepoName.trim()}
+                          onClick={() => void handleCreateAndInit()}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-accent text-accent-fg text-xs font-medium hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer"
+                        >
+                          <GitBranch className="w-3.5 h-3.5" />
+                          <span>
+                            {syncBusyAction === 'create-repo'
+                              ? tr('正在创建并推送…', 'Creating & pushing...')
+                              : tr('创建仓库并推送', 'Create Repo & Push')}
+                          </span>
+                        </button>
                       </div>
-
-                      <button
-                        type="button"
-                        data-testid="project-init-create-btn"
-                        disabled={Boolean(syncBusyAction) || !newRepoName.trim()}
-                        onClick={() => void handleCreateAndInit()}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-accent text-accent-fg text-xs font-medium hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer"
-                      >
-                        <GitBranch className="w-3.5 h-3.5" />
-                        <span>
-                          {syncBusyAction === 'create-repo'
-                            ? tr('正在创建并初始化…', 'Creating & pushing...')
-                            : tr('创建仓库并推送项目', 'Create Repo & Push')}
-                        </span>
-                      </button>
                     </div>
-                  </div>
-                )}
-              </div>
+                  )}
+                </div>
+              )}
 
+              {/* Sync Result Notice (with Backup Path / Conflict Copies details) */}
               {syncNotice && (
                 <div
                   role={syncNotice.kind === 'error' ? 'alert' : 'status'}
                   data-testid="project-sync-notice"
-                  className={`flex items-start gap-2 px-3 py-2 rounded-xl border text-xs leading-relaxed ${
+                  className={`flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl border text-xs leading-relaxed ${
                     syncNotice.kind === 'success'
                       ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                       : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
@@ -1054,9 +1114,165 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                   ) : (
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                   )}
-                  <span className="break-all">{syncNotice.text}</span>
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="break-all">{syncNotice.text}</div>
+                    {syncNotice.backupPath && (
+                      <div className="text-[11px] font-mono bg-surface/70 border border-current/15 rounded-lg px-2 py-1 break-all">
+                        {tr('远程备份目录：', 'Remote backup: ')}
+                        {syncNotice.backupPath}
+                      </div>
+                    )}
+                    {syncNotice.conflictFiles && syncNotice.conflictFiles.length > 0 && (
+                      <div className="text-[11px] bg-surface/70 border border-current/15 rounded-lg px-2 py-1 space-y-0.5">
+                        <div className="font-medium">
+                          {tr('已保留的远程冲突副本：', 'Preserved remote conflict copies:')}
+                        </div>
+                        {syncNotice.conflictFiles.slice(0, 5).map((f) => (
+                          <div key={f} className="font-mono break-all">
+                            · {f}
+                          </div>
+                        ))}
+                        {syncNotice.conflictFiles.length > 5 && (
+                          <div>
+                            {tr(
+                              `… 等共 ${syncNotice.conflictFiles.length} 个文件`,
+                              `... and ${syncNotice.conflictFiles.length - 5} more`
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
+
+              {/* Subtle 1-line safety guarantee */}
+              <div className="px-1 text-[11px] text-ink-muted leading-relaxed">
+                {tr(
+                  '冲突自动保护：若远程与本地历史完全对不上，会先完整备份远程文件到本地旁侧目录再强制推送；若仅部分文件冲突，则自动保留双份文件并完成推送。',
+                  'Auto conflict protection: unrelated remote histories are backed up locally before force-pushing; partial conflicts automatically keep both local and remote copies.'
+                )}
+              </div>
+
+              {/* Collapsible Advanced Options (Collapsed by default so 95% of users never need it) */}
+              <div className="rounded-xl border border-hairline bg-subtle/20 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvanced((v) => !v)}
+                  className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-subtle/40 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-2 text-xs text-ink-secondary">
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-ink-muted" />
+                    <span className="font-medium">{tr('高级选项', 'Advanced Options')}</span>
+                    <span className="text-[11px] text-ink-muted">
+                      {tr('Token / 分支 / 提交说明 / 引擎', 'Token, branch, commit message')}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[11px] text-ink-muted shrink-0">
+                    {verifiedLogin && (
+                      <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                        @{verifiedLogin}
+                      </span>
+                    )}
+                    {showAdvanced ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    )}
+                  </div>
+                </button>
+
+                {showAdvanced && (
+                  <div className="px-3.5 pb-3.5 pt-2.5 border-t border-hairline/70 space-y-3">
+                    {/* Token */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="project-sync-token-input"
+                          className="text-[11px] font-medium text-ink-secondary"
+                        >
+                          {tr(
+                            'GitHub Token（仅本机无 Git 凭据或新建仓库时需要）',
+                            'GitHub Token (only needed for creating repos or without local Git credentials)'
+                          )}
+                        </label>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          id="project-sync-token-input"
+                          data-testid="project-sync-token-input"
+                          type="password"
+                          autoComplete="off"
+                          value={githubToken}
+                          onChange={(e) => {
+                            onGithubTokenChange?.(e.target.value);
+                            if (verifiedLogin) setVerifiedLogin(null);
+                          }}
+                          placeholder="ghp_xxx / github_pat_xxx"
+                          className="flex-1 min-w-0 px-3 py-1.5 rounded-lg border border-hairline bg-surface text-xs text-ink font-mono focus:outline-none focus:border-accent"
+                        />
+                        <button
+                          type="button"
+                          disabled={verifyingToken || !githubToken.trim()}
+                          onClick={() => void handleVerifyToken()}
+                          className="px-3 py-1.5 rounded-lg border border-hairline bg-surface text-xs text-ink-secondary hover:text-ink hover:bg-subtle disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          {verifyingToken
+                            ? tr('验证中…', 'Checking...')
+                            : tr('验证 Token', 'Verify')}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Branch + Commit Message */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-[11px] text-ink-muted mb-1">
+                          {tr('分支', 'Branch')}
+                        </label>
+                        <input
+                          data-testid="project-sync-branch-input"
+                          type="text"
+                          value={branchInput}
+                          onChange={(e) => setBranchInput(e.target.value)}
+                          placeholder="main"
+                          className="w-full px-3 py-1.5 rounded-lg border border-hairline bg-surface text-xs text-ink font-mono focus:outline-none focus:border-accent"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] text-ink-muted mb-1">
+                          {tr('自定义提交说明（可选）', 'Commit Message (optional)')}
+                        </label>
+                        <input
+                          type="text"
+                          value={commitMessage}
+                          onChange={(e) => setCommitMessage(e.target.value)}
+                          placeholder="留空自动生成提交记录"
+                          className="w-full px-3 py-1.5 rounded-lg border border-hairline bg-surface text-xs text-ink focus:outline-none focus:border-accent"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Engine Toggle (Desktop only) */}
+                    {canUseLocalGit && (
+                      <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={useLocalGit}
+                          onChange={(e) => setUseLocalGit(e.target.checked)}
+                          className="accent-current"
+                        />
+                        <span>
+                          {tr(
+                            '优先使用本机 Git 客户端同步（推荐，免填 Token 且支持完整冲突保护）',
+                            'Prefer local Git CLI (recommended: reuses OS credentials & smart conflict protection)'
+                          )}
+                        </span>
+                      </label>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>

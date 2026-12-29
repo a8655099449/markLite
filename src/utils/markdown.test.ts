@@ -451,3 +451,38 @@ test('nested blockquotes parse recursively and export as nested <blockquote> HTM
     )
   );
 });
+
+test('carousel fenced blocks split slides cleanly, ignore nested fenced markers, and expose images to extractImageSources', async () => {
+  const { extractImageSources, splitCarouselSlides } = await import('./markdown');
+  const md = [
+    '### 对比展示',
+    '````carousel',
+    '![改造前](C:/Users/86550/audit/before.png)',
+    '<!-- slide -->',
+    '![改造后](images/after.png)',
+    '<!-- slide -->',
+    '```html',
+    '<!-- slide -->',
+    '<div>keep inside code fence</div>',
+    '```',
+    '````',
+  ].join('\n');
+
+  const blocks = parseMarkdownBlocks(md);
+  assert.equal(blocks.length, 2);
+  assert.equal(blocks[1].type, 'code');
+  if (blocks[1].type === 'code') {
+    assert.equal(blocks[1].language, 'carousel');
+    const slides = splitCarouselSlides(blocks[1].code);
+    assert.equal(slides.length, 3);
+    assert.equal(slides[0], '![改造前](C:/Users/86550/audit/before.png)');
+    assert.equal(slides[1], '![改造后](images/after.png)');
+    assert.ok(slides[2].includes('<!-- slide -->'));
+    assert.ok(slides[2].includes('<div>keep inside code fence</div>'));
+  }
+
+  assert.deepEqual(extractImageSources(md), [
+    'C:/Users/86550/audit/before.png',
+    'images/after.png',
+  ]);
+});

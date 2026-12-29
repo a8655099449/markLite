@@ -67,6 +67,68 @@ export function resolveImageSrc(
   return safe;
 }
 
+export function splitCarouselSlides(code: string): string[] {
+  const lines = code.replace(/\r\n?/g, '\n').split('\n');
+  const slides: string[] = [];
+  let current: string[] = [];
+  let activeFenceChar: '`' | '~' | null = null;
+  let activeFenceLen = 0;
+
+  const flush = () => {
+    const joined = current.join('\n').trim();
+    if (joined) {
+      slides.push(joined);
+    }
+    current = [];
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (activeFenceChar) {
+      if (
+        trimmed.length >= activeFenceLen &&
+        [...trimmed].every((ch) => ch === activeFenceChar)
+      ) {
+        activeFenceChar = null;
+        activeFenceLen = 0;
+      }
+      current.push(line);
+      continue;
+    }
+
+    const fenceOpen = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fenceOpen) {
+      activeFenceChar = fenceOpen[1][0] as '`' | '~';
+      activeFenceLen = fenceOpen[1].length;
+      current.push(line);
+      continue;
+    }
+
+    if (/^<!--\s*slide\s*-->$/i.test(trimmed)) {
+      flush();
+      continue;
+    }
+
+    if (/<!--\s*slide\s*-->/i.test(line)) {
+      const parts = line.split(/<!--\s*slide\s*-->/i);
+      for (let idx = 0; idx < parts.length; idx++) {
+        if (parts[idx].trim()) {
+          current.push(parts[idx]);
+        }
+        if (idx < parts.length - 1) {
+          flush();
+        }
+      }
+      continue;
+    }
+
+    current.push(line);
+  }
+
+  flush();
+  return slides;
+}
+
 export function extractImageSources(markdown: string): string[] {
   const sources = new Set<string>();
   const blocks = parseMarkdownBlocks(markdown);
@@ -110,6 +172,13 @@ export function extractImageSources(markdown: string): string[] {
       } else if (block.type === 'table') {
         block.headers.forEach(collectTokens);
         block.rows.forEach((row) => row.forEach(collectTokens));
+      } else if (
+        block.type === 'code' &&
+        block.language.trim().toLowerCase() === 'carousel'
+      ) {
+        for (const slideMd of splitCarouselSlides(block.code)) {
+          walkBlocks(parseMarkdownBlocks(slideMd));
+        }
       }
     }
   };
@@ -798,11 +867,20 @@ function parseMarkdownBlocksInternal(
     const fenceMatch = isFenceStart(line);
     if (fenceMatch) {
       const fence = fenceMatch[2];
+      const fenceChar = fence[0];
       const language = fenceMatch[3] || '';
       const startLine = i;
       i += 1;
       const codeLines: string[] = [];
-      while (i < lines.length && !lines[i].trim().startsWith(fence)) {
+      const isClosingFence = (rawLine: string) => {
+        const trimmed = rawLine.trim();
+        if (trimmed.length < fence.length) return false;
+        for (let k = 0; k < trimmed.length; k++) {
+          if (trimmed[k] !== fenceChar) return false;
+        }
+        return true;
+      };
+      while (i < lines.length && !isClosingFence(lines[i])) {
         codeLines.push(lines[i]);
         i += 1;
       }

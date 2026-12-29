@@ -211,6 +211,25 @@ export function sanitizeGitHubRepoName(raw: string, fallback = 'marklite-notes')
 }
 
 /**
+ * Suggests a collision-resistant GitHub repository slug from a local folder name.
+ * Non-ASCII folder names (e.g. Chinese names) get a stable short hash suffix so
+ * different local folders don't silently collide onto the same default repository.
+ */
+export function suggestGitHubRepoName(folderName: string, prefix = 'notes'): string {
+  const cleaned = sanitizeGitHubRepoName(folderName, '');
+  if (cleaned) return cleaned;
+  const trimmed = (folderName || '').trim();
+  if (!trimmed) return `${prefix}-workspace`;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < trimmed.length; i++) {
+    hash ^= trimmed.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  const hex = hash.toString(16).padStart(8, '0').slice(0, 6);
+  return `${prefix}-${hex}`;
+}
+
+/**
  * Determines whether a relative repository file path is safe and supported by MarkLite cloud sync.
  */
 export function isSyncableRepoPath(relativePath: string): {
@@ -833,5 +852,7 @@ export interface GitHubSyncActionResult {
   branch?: string;
   htmlUrl?: string;
   folderId?: string;
+  backupPath?: string;
+  conflictFiles?: string[];
 }
 

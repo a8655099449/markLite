@@ -12,7 +12,9 @@ import {
   AlertTriangle,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
+  Code2,
   Copy,
   ImageOff,
   Info,
@@ -47,6 +49,7 @@ import {
   parseMarkdownBlocks,
   replaceBlockLines,
   resolveImageSrc,
+  splitCarouselSlides,
   toggleTaskAtLine,
   type ListTreeGroup,
 } from '../utils/markdown';
@@ -1119,6 +1122,517 @@ const CodeBlockCard: React.FC<{
   );
 };
 
+interface CarouselSlideInlineProps {
+  imageAssets?: Record<string, string>;
+  docFilePath?: string;
+  enableRichDiagrams?: boolean;
+  searchQuery?: string;
+  searchCaseSensitive?: boolean;
+  isActiveSearchBlock?: boolean;
+  commentStatusMap?: Record<string, 'open' | 'resolved'>;
+  activeCommentId?: string | null;
+  onSelectComment?: (commentId: string) => void;
+  onZoomImage?: (resolvedSrc: string, alt: string) => void;
+  onOpenRelativeDoc?: (href: string) => void;
+}
+
+interface ParsedCarouselSlide {
+  raw: string;
+  blocks: ParsedBlock[];
+  singleImage: { src: string; alt: string } | null;
+  label: string;
+}
+
+function parseSingleImageFromBlocks(
+  blocks: ParsedBlock[]
+): { src: string; alt: string } | null {
+  if (blocks.length !== 1) return null;
+  const first = blocks[0];
+  if (first.type !== 'paragraph' || first.lines.length !== 1) return null;
+  const nonEmptyTokens = first.lines[0].filter(
+    (tok) => !(tok.type === 'text' && tok.value.trim() === '')
+  );
+  if (nonEmptyTokens.length === 1 && nonEmptyTokens[0].type === 'image') {
+    return {
+      src: nonEmptyTokens[0].src,
+      alt: nonEmptyTokens[0].alt,
+    };
+  }
+  return null;
+}
+
+function extractSlideLabel(
+  blocks: ParsedBlock[],
+  singleImage: { src: string; alt: string } | null
+): string {
+  if (singleImage?.alt.trim()) return singleImage.alt.trim();
+  for (const blk of blocks) {
+    if (blk.type === 'heading') {
+      const text = blk.raw.replace(/^#{1,6}\s+/, '').trim();
+      if (text) return text;
+    }
+    if (blk.type === 'code' && blk.language) {
+      return blk.language.toUpperCase();
+    }
+  }
+  return '';
+}
+
+const CarouselImageStage: React.FC<{
+  src: string;
+  alt: string;
+  imageAssets?: Record<string, string>;
+  docFilePath?: string;
+  onZoom?: (resolvedSrc: string, alt: string) => void;
+  compact?: boolean;
+}> = ({ src, alt, imageAssets, docFilePath, onZoom, compact = false }) => {
+  const { tr } = useI18n();
+  const resolvedSrc = useMemo(
+    () => resolveImageSrc(src, imageAssets, docFilePath),
+    [src, imageAssets, docFilePath]
+  );
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [resolvedSrc]);
+
+  if (failed || !resolvedSrc || resolvedSrc === '#') {
+    return (
+      <div className="flex flex-col items-center justify-center gap-2 py-10 px-4 text-ink-muted text-xs">
+        <ImageOff className="w-6 h-6 opacity-70" aria-hidden="true" />
+        <span className="text-center break-all">
+          {alt || src || tr('图片加载失败', 'Image unavailable')}
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="group/cimg relative flex flex-col items-center w-full">
+      <div className="relative flex items-center justify-center w-full bg-canvas/40 rounded-lg overflow-hidden border border-hairline/70">
+        <img
+          src={resolvedSrc}
+          alt={alt || tr('轮播图片', 'Carousel image')}
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+          onClick={(e) => {
+            if (onZoom) {
+              e.stopPropagation();
+              onZoom(resolvedSrc, alt || tr('轮播图片', 'Carousel image'));
+            }
+          }}
+          className={`block w-auto max-w-full object-contain !my-0 !border-0 !rounded-none ${
+            compact ? 'max-h-[42vh]' : 'max-h-[68vh]'
+          } ${onZoom ? 'cursor-zoom-in' : ''}`}
+        />
+        {onZoom && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onZoom(resolvedSrc, alt || tr('轮播图片', 'Carousel image'));
+            }}
+            aria-label={tr('放大查看图片', 'Zoom image')}
+            title={tr('放大查看', 'Zoom in')}
+            className="no-print opacity-0 group-hover/cimg:opacity-100 focus:opacity-100 absolute right-2.5 bottom-2.5 w-7 h-7 rounded-lg bg-surface/90 border border-hairline text-ink-secondary hover:text-ink flex items-center justify-center shadow-sm transition-opacity cursor-pointer"
+          >
+            <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        )}
+      </div>
+      {alt.trim() && (
+        <div className="mt-2.5 text-xs text-ink-secondary text-center leading-relaxed px-2 break-words">
+          {alt.trim()}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const CarouselCardBlock: React.FC<{
+  block: Extract<ParsedBlock, { type: 'code' }>;
+  editable: boolean;
+  inlineProps: CarouselSlideInlineProps;
+  renderRawCode: (onExitRaw: () => void) => React.ReactNode;
+}> = ({ block, editable, inlineProps, renderRawCode }) => {
+  const { tr } = useI18n();
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [compareMode, setCompareMode] = useState(false);
+  const [showRaw, setShowRaw] = useState(false);
+
+  const slides = useMemo<ParsedCarouselSlide[]>(() => {
+    return splitCarouselSlides(block.code).map((rawSlide) => {
+      const blocks = parseMarkdownBlocks(rawSlide);
+      const singleImage = parseSingleImageFromBlocks(blocks);
+      const label = extractSlideLabel(blocks, singleImage);
+      return { raw: rawSlide, blocks, singleImage, label };
+    });
+  }, [block.code]);
+
+  useEffect(() => {
+    if (slides.length === 0) {
+      setActiveIndex(0);
+    } else if (activeIndex >= slides.length) {
+      setActiveIndex(slides.length - 1);
+    }
+  }, [activeIndex, slides.length]);
+
+  useEffect(() => {
+    if (slides.length < 2 && compareMode) {
+      setCompareMode(false);
+    }
+  }, [compareMode, slides.length]);
+
+  if (showRaw || slides.length === 0) {
+    return <>{renderRawCode(() => setShowRaw(false))}</>;
+  }
+
+  const safeIndex = Math.min(activeIndex, slides.length - 1);
+  const currentSlide = slides[safeIndex];
+  const canCompare = slides.length >= 2 && slides.length <= 4;
+
+  const goPrev = () => {
+    setActiveIndex((prev) => (prev - 1 + slides.length) % slides.length);
+  };
+  const goNext = () => {
+    setActiveIndex((prev) => (prev + 1) % slides.length);
+  };
+
+  const renderSlideBlock = (
+    sBlk: ParsedBlock,
+    key: string
+  ): React.ReactNode => {
+    switch (sBlk.type) {
+      case 'heading': {
+        const Tag = `h${sBlk.level}` as 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6';
+        return (
+          <Tag key={key} className="!mt-2 !mb-2">
+            <InlineTokensView tokens={sBlk.tokens} {...inlineProps} />
+          </Tag>
+        );
+      }
+      case 'paragraph':
+        return (
+          <p key={key} className="!my-2">
+            {sBlk.lines.map((lineTokens, lIdx) => (
+              <React.Fragment key={lIdx}>
+                {lIdx > 0 && <br />}
+                <InlineTokensView tokens={lineTokens} {...inlineProps} />
+              </React.Fragment>
+            ))}
+          </p>
+        );
+      case 'code':
+        return (
+          <CodeBlockCard
+            key={key}
+            block={sBlk}
+            editable={false}
+            searchQuery={inlineProps.searchQuery}
+            searchCaseSensitive={inlineProps.searchCaseSensitive}
+            isActiveSearchBlock={inlineProps.isActiveSearchBlock}
+          />
+        );
+      case 'list': {
+        const ListTag = sBlk.ordered ? 'ol' : 'ul';
+        return (
+          <ListTag key={key} className="!my-2">
+            {sBlk.items.map((item, iIdx) => (
+              <li key={iIdx}>
+                <InlineTokensView tokens={item.tokens} {...inlineProps} />
+              </li>
+            ))}
+          </ListTag>
+        );
+      }
+      case 'blockquote':
+        return (
+          <blockquote key={key} className="!my-2">
+            {sBlk.children && sBlk.children.length > 0
+              ? sBlk.children.map((sub, idx) =>
+                  renderSlideBlock(sub, `${key}-bq-${idx}`)
+                )
+              : sBlk.paragraphs.map((p, idx) => (
+                  <p key={idx}>
+                    <InlineTokensView tokens={p} {...inlineProps} />
+                  </p>
+                ))}
+          </blockquote>
+        );
+      case 'callout': {
+        const cfg = CALLOUT_STYLES[sBlk.variant];
+        const CalloutIcon = cfg.Icon;
+        return (
+          <div
+            key={key}
+            className={`ml-callout my-2 rounded-xl border px-3.5 py-2.5 ${cfg.borderBg}`}
+          >
+            <div
+              className={`flex items-center gap-1.5 text-xs font-semibold mb-1 ${cfg.titleCls}`}
+            >
+              <CalloutIcon className="w-3.5 h-3.5 shrink-0" />
+              <span>{sBlk.title}</span>
+            </div>
+            <div className="space-y-1 text-[13px] text-ink">
+              {sBlk.paragraphs.map((p, pIdx) => (
+                <p key={pIdx} className="!my-0">
+                  <InlineTokensView tokens={p} {...inlineProps} />
+                </p>
+              ))}
+            </div>
+          </div>
+        );
+      }
+      case 'table':
+        return (
+          <InteractiveMarkdownTable
+            key={key}
+            raw={sBlk.raw}
+            editable={false}
+            imageAssets={inlineProps.imageAssets}
+            docFilePath={inlineProps.docFilePath}
+            onCommitTableRaw={() => {}}
+            renderCellTokens={(cellMarkdown) => (
+              <InlineTokensView
+                tokens={parseInlineTokens(cellMarkdown)}
+                {...inlineProps}
+              />
+            )}
+          />
+        );
+      case 'hr':
+        return <hr key={key} className="!my-3" />;
+      default:
+        return null;
+    }
+  };
+
+  const renderSlideContent = (
+    slide: ParsedCarouselSlide,
+    compact = false
+  ): React.ReactNode => {
+    if (slide.singleImage) {
+      return (
+        <CarouselImageStage
+          src={slide.singleImage.src}
+          alt={slide.singleImage.alt}
+          imageAssets={inlineProps.imageAssets}
+          docFilePath={inlineProps.docFilePath}
+          onZoom={inlineProps.onZoomImage}
+          compact={compact}
+        />
+      );
+    }
+    return (
+      <div className="w-full text-left space-y-1">
+        {slide.blocks.map((sBlk, idx) =>
+          renderSlideBlock(sBlk, `slide-${idx}`)
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div
+      contentEditable={false}
+      tabIndex={0}
+      data-testid="markdown-carousel-card"
+      aria-label={tr('轮播预览卡片', 'Carousel preview')}
+      onKeyDown={(e) => {
+        if (compareMode || slides.length <= 1) return;
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          goPrev();
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          goNext();
+        }
+      }}
+      className="group/carousel my-4 rounded-xl border border-hairline bg-surface overflow-hidden focus:outline-none focus:ring-1 focus:ring-accent/40"
+    >
+      {/* Header bar */}
+      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-hairline bg-subtle/45">
+        <div className="min-w-0 flex items-center gap-2">
+          <span className="shrink-0 inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium tabular-nums bg-surface border border-hairline text-ink-secondary">
+            {compareMode
+              ? tr(`共 ${slides.length} 页`, `${slides.length} slides`)
+              : `${safeIndex + 1} / ${slides.length}`}
+          </span>
+          {!compareMode && currentSlide.label && (
+            <span
+              title={currentSlide.label}
+              className="text-xs text-ink-secondary truncate"
+            >
+              {currentSlide.label}
+            </span>
+          )}
+        </div>
+
+        <div className="no-print flex items-center gap-1 shrink-0">
+          {canCompare && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setCompareMode((v) => !v);
+              }}
+              className={`px-2 py-1 rounded-md text-[11px] font-ui border transition-colors cursor-pointer whitespace-nowrap ${
+                compareMode
+                  ? 'bg-accent text-accent-fg border-accent font-medium'
+                  : 'bg-surface border-hairline text-ink-secondary hover:text-ink hover:bg-subtle'
+              }`}
+            >
+              {compareMode
+                ? tr('轮播视图', 'Slide View')
+                : tr('并排对比', 'Side by Side')}
+            </button>
+          )}
+          {!compareMode && slides.length > 1 && (
+            <div className="inline-flex items-center gap-0.5 ml-0.5">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  goPrev();
+                }}
+                aria-label={tr('上一页', 'Previous slide')}
+                title={tr('上一页 (←)', 'Previous (←)')}
+                className="p-1 rounded-md border border-hairline bg-surface text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  goNext();
+                }}
+                aria-label={tr('下一页', 'Next slide')}
+                title={tr('下一页 (→)', 'Next (→)')}
+                className="p-1 rounded-md border border-hairline bg-surface text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+              >
+                <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+          {editable && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowRaw(true);
+              }}
+              title={tr('编辑轮播源码', 'Edit carousel source')}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-ui bg-surface border border-hairline text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer ml-0.5"
+            >
+              <Code2 className="w-3 h-3" aria-hidden="true" />
+              <span>{tr('源码', 'Source')}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Stage */}
+      {compareMode ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-3.5 bg-canvas/20">
+          {slides.map((slide, idx) => (
+            <div
+              key={idx}
+              className="rounded-xl border border-hairline bg-surface p-2.5 flex flex-col gap-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-medium tabular-nums bg-subtle text-ink-secondary">
+                  #{idx + 1}
+                </span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActiveIndex(idx);
+                    setCompareMode(false);
+                  }}
+                  className="no-print text-[11px] text-ink-muted hover:text-accent transition-colors cursor-pointer"
+                >
+                  {tr('单独查看', 'Focus')}
+                </button>
+              </div>
+              {renderSlideContent(slide, true)}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="relative p-3.5">
+          {renderSlideContent(currentSlide, false)}
+
+          {slides.length > 1 && (
+            <>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  goPrev();
+                }}
+                aria-label={tr('上一页', 'Previous slide')}
+                className="no-print opacity-0 group-hover/carousel:opacity-100 focus:opacity-100 absolute left-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-surface/90 border border-hairline text-ink-secondary hover:text-ink hover:bg-surface shadow-sm flex items-center justify-center transition-opacity cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  goNext();
+                }}
+                aria-label={tr('下一页', 'Next slide')}
+                className="no-print opacity-0 group-hover/carousel:opacity-100 focus:opacity-100 absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-surface/90 border border-hairline text-ink-secondary hover:text-ink hover:bg-surface shadow-sm flex items-center justify-center transition-opacity cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Dot indicators */}
+      {!compareMode && slides.length > 1 && (
+        <div
+          role="tablist"
+          aria-label={tr('切换幻灯片', 'Slide navigation')}
+          className="no-print flex items-center justify-center gap-1.5 px-3 pb-3 pt-0.5"
+        >
+          {slides.map((slide, idx) => {
+            const active = idx === safeIndex;
+            return (
+              <button
+                key={idx}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                aria-label={
+                  slide.label
+                    ? `${idx + 1}/${slides.length}: ${slide.label}`
+                    : `${idx + 1}/${slides.length}`
+                }
+                title={slide.label || `${idx + 1} / ${slides.length}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setActiveIndex(idx);
+                }}
+                className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                  active
+                    ? 'w-5 bg-accent'
+                    : 'w-1.5 bg-ink-muted/35 hover:bg-ink-muted/65'
+                }`}
+              />
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
+
 interface MemoPreviewBlockProps {
   block: ParsedBlock;
   editableWidgets: boolean;
@@ -1169,7 +1683,8 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
   }) => {
     const commitCodeBlock = useCallback(
       (nextLang: string, nextCode: string) => {
-        const fence = nextCode.includes('```') ? '~~~~' : '```';
+        const isCarousel = nextLang.trim().toLowerCase() === 'carousel';
+        const fence = isCarousel || nextCode.includes('```') ? '````' : '```';
         const nextRaw = `${fence}${nextLang}\n${nextCode}\n${fence}`;
         onReplaceBlockLines(block.startLine, block.endLine, nextRaw);
       },
@@ -1238,6 +1753,27 @@ const MemoPreviewBlock = React.memo<MemoPreviewBlockProps>(
           );
         case 'code': {
           const langLower = block.language.trim().toLowerCase();
+          if (langLower === 'carousel') {
+            return (
+              <CarouselCardBlock
+                block={block}
+                editable={editableWidgets}
+                inlineProps={inlineCommonProps}
+                renderRawCode={(onExitRaw) => (
+                  <CodeBlockCard
+                    block={block}
+                    editable={editableWidgets}
+                    onCommitCodeBlock={commitCodeBlock}
+                    onEditorBlur={onEditorBlur}
+                    onExitRawCard={onExitRaw}
+                    searchQuery={searchQuery}
+                    searchCaseSensitive={searchCaseSensitive}
+                    isActiveSearchBlock={isActiveSearchBlock}
+                  />
+                )}
+              />
+            );
+          }
           if (enableRichDiagrams && langLower === 'mermaid') {
             return (
               <MermaidDiagramCard

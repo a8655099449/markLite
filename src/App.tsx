@@ -4866,37 +4866,39 @@ export default function App() {
       const branch = (req.branch || folder.githubSync?.branch || 'main').trim() || 'main';
 
       if (req.useLocalGit && isTauriNativeClient() && folder.rootPath) {
+        const resolvedRemoteUrl = parsed ? parsed.cloneUrl : rawRepo || undefined;
+        const persistLocalGitSync = (nextBranch: string, nextRepoDisplay?: string) => {
+          const repoLabel = parsed?.fullName || nextRepoDisplay || folder.githubSync?.repo;
+          if (!repoLabel) return;
+          const syncCfg: ProjectGitHubSyncConfig = {
+            repo: repoLabel,
+            branch: nextBranch || branch,
+            mode: 'local-git',
+            lastSyncedAt: Date.now(),
+          };
+          setWorkspaceFolders((prev) =>
+            prev.map((f) => {
+              if (f.id !== folder.id) return f;
+              persistProjectSettingsForFolder(f, {
+                allowedFileTypes: f.allowedFileTypes,
+                defaultFileType: f.defaultFileType,
+                githubSync: syncCfg,
+              });
+              return { ...f, githubSync: syncCfg };
+            })
+          );
+        };
+
         if (req.action === 'init-local-git') {
-          const remoteUrl = parsed ? parsed.cloneUrl : rawRepo || undefined;
           const initRes = await runWorkspaceGitInitAndLink({
             repoDir: folder.rootPath,
-            remoteUrl,
+            remoteUrl: resolvedRemoteUrl,
             branch,
             commitMessage: req.commitMessage || 'chore(marklite): initial sync',
             token: cleanToken,
-            pushNow: Boolean(remoteUrl),
+            pushNow: Boolean(resolvedRemoteUrl),
           });
-          const syncCfg: ProjectGitHubSyncConfig | undefined = parsed
-            ? {
-                repo: parsed.fullName,
-                branch: initRes.branch || branch,
-                mode: 'local-git',
-                lastSyncedAt: Date.now(),
-              }
-            : folder.githubSync;
-          if (syncCfg) {
-            setWorkspaceFolders((prev) =>
-              prev.map((f) => {
-                if (f.id !== folder.id) return f;
-                persistProjectSettingsForFolder(f, {
-                  allowedFileTypes: f.allowedFileTypes,
-                  defaultFileType: f.defaultFileType,
-                  githubSync: syncCfg,
-                });
-                return { ...f, githubSync: syncCfg };
-              })
-            );
-          }
+          persistLocalGitSync(initRes.branch || branch, initRes.remoteUrl);
           await handleRefreshWorkspaceFolder(folder.id, true);
           showToast(initRes.message);
           return {
@@ -4905,6 +4907,8 @@ export default function App() {
             repo: parsed?.fullName || initRes.remoteUrl,
             branch: initRes.branch,
             folderId: folder.id,
+            backupPath: initRes.backupPath,
+            conflictFiles: initRes.conflictFiles,
           };
         }
 
@@ -4913,7 +4917,9 @@ export default function App() {
             repoDir: folder.rootPath,
             branch: req.branch?.trim() || undefined,
             token: cleanToken,
+            remoteUrl: resolvedRemoteUrl,
           });
+          persistLocalGitSync(branch);
           await handleRefreshWorkspaceFolder(folder.id, true);
           showToast(pullRes.message);
           return {
@@ -4922,6 +4928,8 @@ export default function App() {
             repo: parsed?.fullName || folder.githubSync?.repo,
             branch,
             folderId: folder.id,
+            backupPath: pullRes.backupPath,
+            conflictFiles: pullRes.conflictFiles,
           };
         }
 
@@ -4929,7 +4937,10 @@ export default function App() {
           repoDir: folder.rootPath,
           commitMessage: req.commitMessage,
           token: cleanToken,
+          remoteUrl: resolvedRemoteUrl,
+          branch,
         });
+        persistLocalGitSync(branch);
         await handleRefreshWorkspaceFolder(folder.id, true);
         showToast(syncRes.message);
         return {
@@ -4938,6 +4949,8 @@ export default function App() {
           repo: parsed?.fullName || folder.githubSync?.repo,
           branch,
           folderId: folder.id,
+          backupPath: syncRes.backupPath,
+          conflictFiles: syncRes.conflictFiles,
         };
       }
 
