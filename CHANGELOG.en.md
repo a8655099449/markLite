@@ -2,6 +2,11 @@
 
 Key feature iterations, performance optimizations, and bug fixes across MarkLite Desktop and Web releases.
 
+## v0.8.4 (2026-12-29)
+
+### Added & Improved
+- feat(launcher,sync): [L2] 超级面板支持 Windows 商店应用搜索与启动，云同步仓库名支持一键打开网页 (8f4cc97)
+
 ## v0.8.3 (2026-12-29)
 
 ### Added & Improved
