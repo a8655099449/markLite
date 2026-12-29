@@ -284,8 +284,12 @@ function renderBlockToWysiwygHtml(
           return `<p class="!my-0">${inner || '<br>'}</p>`;
         })
         .join('');
+      const syntaxAttr =
+        block.syntax === 'container'
+          ? ` data-md-callout-syntax="container" data-md-callout-kind="${escapeHtml(block.containerKind || block.variant)}"`
+          : '';
       return (
-        `<div class="ml-callout my-4 rounded-xl border px-4 py-3 ${cfg.borderBg}" data-md-callout="${escapeHtml(block.variant)}" data-md-callout-title="${escapeHtml(block.title)}"${lineAttrs}>` +
+        `<div class="ml-callout my-4 rounded-xl border px-4 py-3 ${cfg.borderBg}" data-md-callout="${escapeHtml(block.variant)}" data-md-callout-title="${escapeHtml(block.title)}"${syntaxAttr}${lineAttrs}>` +
         `<div class="wysiwyg-callout-header flex items-center gap-1.5 text-xs font-semibold mb-1.5 ${cfg.titleCls} select-none" contenteditable="false">` +
         `<span>${escapeHtml(block.title)}</span>` +
         `</div>` +
@@ -958,7 +962,7 @@ function serializeBlockNode(node: HtmlNode, listDepth = 0): string {
   if (tag === 'hr') return '---\n\n';
   if (tag === 'br') return '';
 
-  // GFM Callout card: <div data-md-callout="note" data-md-callout-title="...">
+  // GFM Callout or ::: container card: <div data-md-callout="note" data-md-callout-title="...">
   if (Object.prototype.hasOwnProperty.call(attrs, 'data-md-callout')) {
     const rawVariant = (attrs['data-md-callout'] || 'note').toLowerCase();
     const variant = (
@@ -968,8 +972,8 @@ function serializeBlockNode(node: HtmlNode, listDepth = 0): string {
     ) as CalloutVariant;
     const defaultTitle = CALLOUT_VISUAL_CLASSES[variant].defaultTitle;
     const title = (attrs['data-md-callout-title'] || '').trim();
-    const headerSuffix =
-      title && title !== defaultTitle ? ` ${title}` : '';
+    const calloutSyntax = (attrs['data-md-callout-syntax'] || '').toLowerCase();
+    const calloutKind = (attrs['data-md-callout-kind'] || variant).toLowerCase();
 
     const bodyNode = (node.children || []).find(
       (c) => c.type === 'element' && hasClass(c, 'wysiwyg-callout-body')
@@ -979,6 +983,32 @@ function serializeBlockNode(node: HtmlNode, listDepth = 0): string {
       listDepth
     ).trim();
 
+    if (calloutSyntax === 'container') {
+      const containerDefaultTitles: Record<string, string> = {
+        info: '信息',
+        note: '注释',
+        tip: '提示',
+        success: '提示',
+        important: '重要',
+        warning: '注意',
+        warn: '注意',
+        danger: '警告',
+        caution: '警告',
+        error: '警告',
+      };
+      const expectedDefault = containerDefaultTitles[calloutKind] || defaultTitle;
+      const customSuffix = title && title !== expectedDefault ? ` ${title}` : '';
+      const compactBody = bodyMd.replace(/\n{2,}/g, '\n');
+      const lines = [`::: ${calloutKind}${customSuffix}`];
+      if (compactBody) {
+        lines.push(compactBody);
+      }
+      lines.push(':::');
+      return `${lines.join('\n')}\n\n`;
+    }
+
+    const headerSuffix =
+      title && title !== defaultTitle ? ` ${title}` : '';
     const lines = [`> [!${variant.toUpperCase()}]${headerSuffix}`];
     if (bodyMd) {
       for (const line of bodyMd.split('\n')) {

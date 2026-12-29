@@ -12,6 +12,22 @@ import type {
 } from '../types/editor';
 import { splitGfmTableLineCells } from './markdownTableModel';
 
+const CONTAINER_CALLOUT_MAP: Record<
+  string,
+  { variant: CalloutVariant; defaultTitle: string }
+> = {
+  info: { variant: 'note', defaultTitle: '信息' },
+  note: { variant: 'note', defaultTitle: '注释' },
+  tip: { variant: 'tip', defaultTitle: '提示' },
+  success: { variant: 'tip', defaultTitle: '提示' },
+  important: { variant: 'important', defaultTitle: '重要' },
+  warning: { variant: 'warning', defaultTitle: '注意' },
+  warn: { variant: 'warning', defaultTitle: '注意' },
+  danger: { variant: 'caution', defaultTitle: '警告' },
+  caution: { variant: 'caution', defaultTitle: '警告' },
+  error: { variant: 'caution', defaultTitle: '警告' },
+};
+
 const DEFAULT_CALLOUT_TITLES: Record<CalloutVariant, string> = {
   note: '注释',
   tip: '提示',
@@ -1021,6 +1037,98 @@ function parseMarkdownBlocksInternal(
         endLine,
       });
       continue;
+    }
+
+    // 1c-2. Container directive blocks: ::: info / tip / warning / danger / details ... :::
+    const containerOpenMatch = line
+      .trim()
+      .match(/^(:{3,})\s*([A-Za-z]+)(?:\s+(.*))?$/);
+    if (containerOpenMatch) {
+      const colonFence = containerOpenMatch[1];
+      const rawKind = containerOpenMatch[2].toLowerCase();
+      const customTitle = (containerOpenMatch[3] || '').trim();
+      const mappedCallout = CONTAINER_CALLOUT_MAP[rawKind];
+      const isDetailsContainer = rawKind === 'details';
+
+      if (mappedCallout || isDetailsContainer) {
+        const startLine = i;
+        let scanIdx = i + 1;
+        let closeIdx = -1;
+        let innerFenceChar: '`' | '~' | null = null;
+        let innerFenceLen = 0;
+
+        while (scanIdx < lines.length) {
+          const scanTrimmed = lines[scanIdx].trim();
+          if (innerFenceChar) {
+            if (
+              scanTrimmed.length >= innerFenceLen &&
+              [...scanTrimmed].every((ch) => ch === innerFenceChar)
+            ) {
+              innerFenceChar = null;
+              innerFenceLen = 0;
+            }
+            scanIdx += 1;
+            continue;
+          }
+          const innerFenceOpen = lines[scanIdx].match(/^\s*(`{3,}|~{3,})/);
+          if (innerFenceOpen) {
+            innerFenceChar = innerFenceOpen[1][0] as '`' | '~';
+            innerFenceLen = innerFenceOpen[1].length;
+            scanIdx += 1;
+            continue;
+          }
+          if (
+            scanTrimmed.length >= colonFence.length &&
+            [...scanTrimmed].every((ch) => ch === ':')
+          ) {
+            closeIdx = scanIdx;
+            break;
+          }
+          scanIdx += 1;
+        }
+
+        const endLine = closeIdx >= 0 ? closeIdx : lines.length - 1;
+        const bodyLines = lines.slice(
+          startLine + 1,
+          closeIdx >= 0 ? closeIdx : lines.length
+        );
+        i = endLine + 1;
+
+        const paragraphs: InlineToken[][] = [];
+        for (const bl of bodyLines) {
+          const trimmedLine = bl.trim();
+          if (trimmedLine) {
+            paragraphs.push(parseInlineTokens(trimmedLine));
+          }
+        }
+
+        if (isDetailsContainer) {
+          blocks.push({
+            id: `blk-${startLine}`,
+            type: 'details',
+            summary: customTitle || '展开查看详情',
+            body: bodyLines.join('\n').trim(),
+            paragraphs,
+            raw: lines.slice(startLine, endLine + 1).join('\n'),
+            startLine,
+            endLine,
+          });
+        } else if (mappedCallout) {
+          blocks.push({
+            id: `blk-${startLine}`,
+            type: 'callout',
+            variant: mappedCallout.variant,
+            title: customTitle || mappedCallout.defaultTitle,
+            paragraphs,
+            syntax: 'container',
+            containerKind: rawKind,
+            raw: lines.slice(startLine, endLine + 1).join('\n'),
+            startLine,
+            endLine,
+          });
+        }
+        continue;
+      }
     }
 
     // 1d. Footnote definition [^id]: text

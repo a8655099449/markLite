@@ -278,6 +278,8 @@ export type ParsedBlock =
       variant: CalloutVariant;
       title: string;
       paragraphs: InlineToken[][];
+      syntax?: 'gfm' | 'container';
+      containerKind?: string;
       raw: string;
       startLine: number;
       endLine: number;

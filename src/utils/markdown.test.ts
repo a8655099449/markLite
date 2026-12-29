@@ -486,3 +486,62 @@ test('carousel fenced blocks split slides cleanly, ignore nested fenced markers,
     'images/after.png',
   ]);
 });
+
+test('container directive blocks (::: info/warning/danger/details) parse cleanly and round-trip in WYSIWYG codec', async () => {
+  const { proseBlocksToWysiwygHtml, wysiwygHtmlToMarkdown } = await import(
+    './wysiwygMarkdownCodec'
+  );
+
+  const md = [
+    '::: info',
+    '**文档版本**: V2.1',
+    '**更新日期**: 2026-12-29',
+    '**所属项目**: 壹号会 (项目 ID: `14`)',
+    ':::',
+    '',
+    '::: warning 特别说明',
+    '本期不支持短信通知。',
+    ':::',
+    '',
+    '::: details 展开查看日志',
+    '第一行日志',
+    ':::',
+  ].join('\n');
+
+  const blocks = parseMarkdownBlocks(md);
+  assert.equal(blocks.length, 3);
+
+  assert.equal(blocks[0].type, 'callout');
+  if (blocks[0].type === 'callout') {
+    assert.equal(blocks[0].variant, 'note');
+    assert.equal(blocks[0].title, '信息');
+    assert.equal(blocks[0].syntax, 'container');
+    assert.equal(blocks[0].containerKind, 'info');
+    assert.equal(blocks[0].paragraphs.length, 3);
+  }
+
+  assert.equal(blocks[1].type, 'callout');
+  if (blocks[1].type === 'callout') {
+    assert.equal(blocks[1].variant, 'warning');
+    assert.equal(blocks[1].title, '特别说明');
+    assert.equal(blocks[1].syntax, 'container');
+    assert.equal(blocks[1].containerKind, 'warning');
+  }
+
+  assert.equal(blocks[2].type, 'details');
+  if (blocks[2].type === 'details') {
+    assert.equal(blocks[2].summary, '展开查看日志');
+    assert.equal(blocks[2].paragraphs.length, 1);
+  }
+
+  const wysiwygHtml = proseBlocksToWysiwygHtml([blocks[0], blocks[1]]);
+  const roundTripped = wysiwygHtmlToMarkdown(wysiwygHtml);
+  assert.ok(roundTripped.includes('::: info\n'));
+  assert.ok(roundTripped.includes('::: warning 特别说明\n'));
+  assert.ok(roundTripped.includes('**文档版本**: V2.1'));
+
+  const html = exportStandaloneHtml('Container Test', md);
+  assert.ok(html.includes('文档版本'));
+  assert.ok(html.includes('特别说明'));
+  assert.ok(!html.includes('::: info'));
+});
