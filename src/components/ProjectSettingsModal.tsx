@@ -7,6 +7,7 @@ import {
   ChevronRight,
   CloudDownload,
   CloudUpload,
+  ExternalLink,
   GitBranch,
   Globe,
   Link2,
@@ -34,7 +35,7 @@ import {
   type ProjectGitHubSyncConfig,
 } from '../utils/projectFilter';
 import { CREATABLE_FILE_TYPES } from '../utils/newFileTemplates';
-import { isTauriNativeClient } from '../utils/localFileBridge';
+import { isTauriNativeClient, openExternalUrlNative } from '../utils/localFileBridge';
 import {
   parseGitHubRepoInput,
   redactSecretFromText,
@@ -231,6 +232,18 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
   const rawLinkedRemote = (folder.githubSync?.repo || gitStatus?.remoteUrl || '').trim();
   const parsedLinkedRemote = rawLinkedRemote ? parseGitHubRepoInput(rawLinkedRemote) : null;
   const detectedRemoteDisplay = parsedLinkedRemote ? parsedLinkedRemote.fullName : rawLinkedRemote;
+  const remoteWebUrl = (() => {
+    if (parsedLinkedRemote) return parsedLinkedRemote.htmlUrl;
+    if (!rawLinkedRemote) return null;
+    const sshMatch = rawLinkedRemote.match(/^(?:ssh:\/\/)?git@([^:/]+)[:/](.+?)(?:\.git)?$/i);
+    if (sshMatch) return `https://${sshMatch[1]}/${sshMatch[2]}`;
+    if (/^https?:\/\//i.test(rawLinkedRemote)) {
+      return rawLinkedRemote
+        .replace(/^(https?:\/\/)[^/@]+@/i, '$1')
+        .replace(/\.git$/i, '');
+    }
+    return null;
+  })();
   const isLinkedRemote = Boolean(detectedRemoteDisplay);
   const showSetupCard = !isLinkedRemote || editingRemote;
 
@@ -784,9 +797,26 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                           className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"
                           aria-hidden="true"
                         />
-                        <span className="text-sm font-semibold text-ink font-mono truncate">
-                          {detectedRemoteDisplay}
-                        </span>
+                        {remoteWebUrl ? (
+                          <button
+                            type="button"
+                            onClick={() => void openExternalUrlNative(remoteWebUrl)}
+                            title={tr(`在浏览器中打开 ${remoteWebUrl}`, `Open ${remoteWebUrl}`)}
+                            className="group/repo inline-flex items-center gap-1.5 min-w-0 max-w-full text-sm font-semibold text-ink hover:text-accent font-mono transition-colors cursor-pointer"
+                          >
+                            <span className="truncate group-hover/repo:underline underline-offset-4">
+                              {detectedRemoteDisplay}
+                            </span>
+                            <ExternalLink
+                              className="w-3.5 h-3.5 shrink-0 text-ink-muted group-hover/repo:text-accent transition-colors"
+                              aria-hidden="true"
+                            />
+                          </button>
+                        ) : (
+                          <span className="text-sm font-semibold text-ink font-mono truncate">
+                            {detectedRemoteDisplay}
+                          </span>
+                        )}
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono bg-subtle text-ink-secondary border border-hairline">
                           <GitBranch className="w-3 h-3" aria-hidden="true" />
                           {branchInput.trim() || 'main'}

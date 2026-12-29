@@ -3709,7 +3709,11 @@ async fn get_app_icons_batch(
             }
 
             #[cfg(windows)]
-            let extracted = win_app_icon::extract_icon_data_url(&trimmed);
+            let extracted = if trimmed.to_ascii_lowercase().starts_with("shell:appsfolder\\") {
+                extract_uwp_icon_data_url(&trimmed)
+            } else {
+                win_app_icon::extract_icon_data_url(&trimmed)
+            };
             #[cfg(not(windows))]
             let extracted: Option<String> = None;
 
@@ -3724,6 +3728,275 @@ async fn get_app_icons_batch(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[cfg(windows)]
+fn uwp_app_meta_map() -> &'static Mutex<HashMap<String, (String, String)>> {
+    static MAP: std::sync::OnceLock<Mutex<HashMap<String, (String, String)>>> =
+        std::sync::OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[cfg(windows)]
+fn extract_xml_attr_value(haystack: &str, attr_name: &str) -> Option<String> {
+    let lower_hay = haystack.to_ascii_lowercase();
+    let needle_dq = format!("{}=\"", attr_name.to_ascii_lowercase());
+    if let Some(pos) = lower_hay.find(&needle_dq) {
+        let start = pos + needle_dq.len();
+        if let Some(end_rel) = haystack[start..].find('"') {
+            let val = haystack[start..start + end_rel].trim();
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    let needle_sq = format!("{}='", attr_name.to_ascii_lowercase());
+    if let Some(pos) = lower_hay.find(&needle_sq) {
+        let start = pos + needle_sq.len();
+        if let Some(end_rel) = haystack[start..].find('\'') {
+            let val = haystack[start..start + end_rel].trim();
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn extract_xml_tag_text(haystack: &str, tag_name: &str) -> Option<String> {
+    let lower_hay = haystack.to_ascii_lowercase();
+    let open_needle = format!("<{}", tag_name.to_ascii_lowercase());
+    let open_idx = lower_hay.find(&open_needle)?;
+    let gt_rel = haystack[open_idx..].find('>')?;
+    let body_start = open_idx + gt_rel + 1;
+    let close_needle = format!("</{}>", tag_name.to_ascii_lowercase());
+    let close_rel = lower_hay[body_start..].find(&close_needle)?;
+    let text = haystack[body_start..body_start + close_rel].trim();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.to_string())
+    }
+}
+
+#[cfg(windows)]
+fn resolve_uwp_logo_file(install_dir: &Path, rel_logo: &str) -> Option<PathBuf> {
+    let clean_rel = rel_logo.trim().replace('/', "\\");
+    if clean_rel.is_empty() || clean_rel.contains("..") {
+        return None;
+    }
+    let direct = install_dir.join(&clean_rel);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let parent = direct.parent()?;
+    let stem = direct.file_stem()?.to_string_lossy().to_ascii_lowercase();
+    let ext = direct
+        .extension()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_else(|| "png".to_string());
+    if !parent.is_dir() || stem.is_empty() {
+        return None;
+    }
+
+    let entries = fs::read_dir(parent).ok()?;
+    let mut best: Option<(u8, u64, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let fname = entry.file_name().to_string_lossy().to_string();
+        let lower = fname.to_ascii_lowercase();
+        if !lower.starts_with(&stem) || !lower.ends_with(&format!(".{ext}")) {
+            continue;
+        }
+        if lower.contains("contrast-black")
+            || lower.contains("contrast-white")
+            || lower.contains("altform-lightunplated")
+        {
+            continue;
+        }
+        let rank: u8 = if lower.contains("targetsize-48")
+            || lower.contains("scale-200")
+            || lower.contains("targetsize-64")
+        {
+            0
+        } else if lower.contains("scale-150")
+            || lower.contains("scale-125")
+            || lower.contains("targetsize-32")
+        {
+            1
+        } else if lower.contains("scale-100") || lower.contains("targetsize-24") {
+            2
+        } else {
+            3
+        };
+        let size = entry.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
+        let is_better = match &best {
+            None => true,
+            Some((best_rank, best_size, _)) => {
+                rank < *best_rank || (rank == *best_rank && size < *best_size)
+            }
+        };
+        if is_better {
+            best = Some((rank, size, path));
+        }
+    }
+    best.map(|(_, _, p)| p)
+}
+
+#[cfg(windows)]
+fn extract_uwp_icon_data_url(shell_path: &str) -> Option<String> {
+    let key = shell_path.trim().to_ascii_lowercase();
+    let (install_dir_str, app_key) = uwp_app_meta_map()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&key).cloned())?;
+    if install_dir_str.is_empty() {
+        return None;
+    }
+    let install_dir = PathBuf::from(&install_dir_str);
+    let manifest_path = install_dir.join("AppxManifest.xml");
+    let manifest = fs::read_to_string(&manifest_path).ok()?;
+
+    // Narrow to the matching <Application ... Id="..."> section when possible.
+    let mut section = manifest.as_str();
+    if !app_key.is_empty() {
+        let lower_manifest = manifest.to_ascii_lowercase();
+        let id_dq = format!("id=\"{}\"", app_key.to_ascii_lowercase());
+        let id_sq = format!("id='{}'", app_key.to_ascii_lowercase());
+        if let Some(pos) = lower_manifest.find(&id_dq).or_else(|| lower_manifest.find(&id_sq)) {
+            let end = lower_manifest[pos..]
+                .find("</application>")
+                .map(|rel| pos + rel)
+                .unwrap_or(manifest.len());
+            section = &manifest[pos..end];
+        }
+    }
+
+    let mut logo_candidates: Vec<String> = Vec::new();
+    for attr in [
+        "Square44x44Logo",
+        "Square150x150Logo",
+        "Square30x30Logo",
+        "Square310x310Logo",
+    ] {
+        if let Some(val) = extract_xml_attr_value(section, attr) {
+            logo_candidates.push(val);
+        }
+    }
+    if let Some(prop_logo) = extract_xml_tag_text(&manifest, "Logo") {
+        logo_candidates.push(prop_logo);
+    }
+
+    for rel in logo_candidates {
+        let Some(icon_file) = resolve_uwp_logo_file(&install_dir, &rel) else {
+            continue;
+        };
+        let Ok(bytes) = fs::read(&icon_file) else {
+            continue;
+        };
+        if bytes.is_empty() || bytes.len() > 512 * 1024 {
+            continue;
+        }
+        let mime = match icon_file
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("jpg") | Some("jpeg") => "image/jpeg",
+            Some("webp") => "image/webp",
+            _ => "image/png",
+        };
+        return Some(format!("data:{mime};base64,{}", encode_base64(&bytes)));
+    }
+    None
+}
+
+#[cfg(windows)]
+fn collect_windows_store_apps(seen: &mut HashMap<String, InstalledAppEntry>) {
+    let ps_script = r#"
+[Console]::OutputEncoding=[System.Text.Encoding]::UTF8
+$m=@{}
+Get-ChildItem 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages' -ErrorAction SilentlyContinue | ForEach-Object {
+  $p=Get-ItemProperty -LiteralPath $_.PSPath -Name 'PackageID','PackageRootFolder' -ErrorAction SilentlyContinue
+  if($p.PackageID -and $p.PackageRootFolder){
+    $id=[string]$p.PackageID
+    $a=$id.IndexOf('_')
+    $b=$id.LastIndexOf('_')
+    if($a -gt 0 -and $b -gt $a){
+      $m[($id.Substring(0,$a)+'_'+$id.Substring($b+1)).ToLowerInvariant()]=[string]$p.PackageRootFolder
+    }
+  }
+}
+Get-StartApps | ForEach-Object {
+  if($_.Name -and $_.AppID -and $_.AppID -like '*!*'){
+    $pfn=($_.AppID -split '!',2)[0].ToLowerInvariant()
+    $loc=if($m.ContainsKey($pfn)){$m[$pfn]}else{''}
+    Write-Output ($_.Name + [char]9 + $_.AppID + [char]9 + $loc)
+  }
+}
+"#;
+    let mut cmd = Command::new("powershell");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        ps_script,
+    ])
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .creation_flags(CREATE_NO_WINDOW);
+
+    let Ok(out) = cmd.output() else {
+        return;
+    };
+    if !out.status.success() {
+        return;
+    }
+
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut meta_updates: Vec<(String, (String, String))> = Vec::new();
+
+    for line in text.lines() {
+        let mut parts = line.split('\t');
+        let name = parts.next().unwrap_or("").trim();
+        let app_id = parts.next().unwrap_or("").trim();
+        let install_dir = parts.next().unwrap_or("").trim();
+        if name.is_empty() || app_id.is_empty() || !app_id.contains('!') {
+            continue;
+        }
+        let lower_name = name.to_lowercase();
+        if lower_name.contains("uninstall") || lower_name.contains("卸载") {
+            continue;
+        }
+        let shell_path = format!("shell:AppsFolder\\{app_id}");
+        if !install_dir.is_empty() {
+            let app_key = app_id.split_once('!').map(|(_, k)| k).unwrap_or("");
+            meta_updates.push((
+                shell_path.to_ascii_lowercase(),
+                (install_dir.to_string(), app_key.to_string()),
+            ));
+        }
+        seen.entry(lower_name).or_insert_with(|| InstalledAppEntry {
+            name: name.to_string(),
+            path: shell_path,
+            source: "商店应用".to_string(),
+        });
+    }
+
+    if !meta_updates.is_empty() {
+        if let Ok(mut guard) = uwp_app_meta_map().lock() {
+            for (k, v) in meta_updates {
+                guard.insert(k, v);
+            }
+        }
+    }
 }
 
 fn scan_installed_apps_blocking() -> Vec<InstalledAppEntry> {
@@ -3747,6 +4020,7 @@ fn scan_installed_apps_blocking() -> Vec<InstalledAppEntry> {
             let public_desktop = Path::new(&public_dir).join("Desktop");
             collect_installed_apps_in_dir(&public_desktop, 0, 1, "公共桌面", &mut seen);
         }
+        collect_windows_store_apps(&mut seen);
     }
 
     #[cfg(target_os = "macos")]
@@ -3856,7 +4130,23 @@ fn launch_path_with_os(target: &Path) -> Result<(), String> {
 
 #[tauri::command]
 fn launch_installed_app(app: tauri::AppHandle, app_path: String) -> Result<bool, String> {
-    let target = PathBuf::from(app_path.trim());
+    let trimmed = app_path.trim();
+    #[cfg(windows)]
+    if trimmed.to_ascii_lowercase().starts_with("shell:appsfolder\\") {
+        if trimmed.len() > 260
+            || trimmed.contains("..")
+            || trimmed.chars().any(|c| c.is_control())
+        {
+            return Err("应用启动标识格式不合法".to_string());
+        }
+        let mut cmd = Command::new("explorer");
+        cmd.arg(trimmed);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.spawn().map_err(|e| format!("启动商店应用失败: {e}"))?;
+        hide_quick_launcher_webview(&app);
+        return Ok(true);
+    }
+    let target = PathBuf::from(trimmed);
     launch_path_with_os(&target)?;
     hide_quick_launcher_webview(&app);
     Ok(true)
