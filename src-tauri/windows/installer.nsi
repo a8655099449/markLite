@@ -252,6 +252,10 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_DIRECTORY
 
+; 5b. Choose optional components page
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!insertmacro MUI_PAGE_COMPONENTS
+
 ; 6. Start menu shortcut page
 !if "${STARTMENUFOLDER}" != ""
   !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
@@ -313,6 +317,22 @@ LangString choowHowToInstall 0 ""
 {{#each language_files}}
   !include "{{this}}"
 {{/each}}
+
+; Component selector labels & descriptions (SimpChinese & English)
+LangString SEC_CORE_NAME ${LANG_SIMPCHINESE} "MarkLite"
+LangString SEC_CORE_NAME ${LANG_ENGLISH} "MarkLite"
+LangString SEC_CORE_DESC ${LANG_SIMPCHINESE} "MarkLite 主程序核心文件与资源组件（必选）。"
+LangString SEC_CORE_DESC ${LANG_ENGLISH} "Core MarkLite application files and resources (required)."
+
+LangString SEC_CONTEXT_NAME ${LANG_SIMPCHINESE} "资源管理器右键菜单"
+LangString SEC_CONTEXT_NAME ${LANG_ENGLISH} "Explorer Context Menu"
+LangString SEC_CONTEXT_DESC ${LANG_SIMPCHINESE} "在文档的右键菜单中加入“使用 MarkLite 打开”，在文件夹的右键菜单中加入“在 MarkLite 中打开”。之后可以在 MarkLite 的设置中关闭。"
+LangString SEC_CONTEXT_DESC ${LANG_ENGLISH} "Add 'Open with MarkLite' to document and folder context menus in File Explorer. You can disable this later in MarkLite Settings."
+
+LangString SEC_ASSOC_NAME ${LANG_SIMPCHINESE} "关联文件类型"
+LangString SEC_ASSOC_NAME ${LANG_ENGLISH} "Associate File Types"
+LangString SEC_ASSOC_DESC ${LANG_SIMPCHINESE} "将 Markdown、Word、表格、PDF、EPUB、待办、日记、配置与图片等文件类型关联到 MarkLite，并在资源管理器中显示专属文档图标与预览。"
+LangString SEC_ASSOC_DESC ${LANG_ENGLISH} "Associate Markdown, Word, Spreadsheet, PDF, EPUB, Todo, Diary, Config, and Image file types with MarkLite, including custom icons and Explorer Preview Pane."
 
 Function .onInit
   ${GetParameters} $InstallerArgs
@@ -469,7 +489,8 @@ Var FileTypeIcon
   WriteRegStr HKCU "Software\${PRODUCTNAME}\Capabilities\FileAssociations" "${EXT}" "${PROGID}"
 !macroend
 
-Section Install
+Section "$(SEC_CORE_NAME)" SecCore
+  SectionIn RO
   SetOutPath $INSTDIR
 
   !ifmacrodef NSIS_HOOK_PREINSTALL
@@ -507,16 +528,6 @@ Section Install
   ; Copy external binaries
   {{#each binaries}}
     File /a "/oname={{this}}" "{{no-escape @key}}"
-  {{/each}}
-
-  ; Create file associations with distinct per-file-type document icons
-  {{#each file_associations as |association| ~}}
-    {{#each association.ext as |ext| ~}}
-      {{#with (association-description association.description ext) as |description| ~}}
-         !insertmacro RESOLVE_FILETYPE_ICON "{{ext}}"
-         !insertmacro APP_ASSOCIATE "{{ext}}" "{{or association.name ext}}" "{{description}}" "$FileTypeIcon" "Open with ${PRODUCTNAME}" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
-      {{/with}}
-    {{/each}}
   {{/each}}
 
   ; Register deep links
@@ -586,7 +597,12 @@ Section Install
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
 
-  ; Register Explorer right-click context menu ("使用 MarkLite 打开") & Default Apps capabilities with per-file-type icons
+  WriteRegStr HKCU "Software\Classes\Applications\${MAINBINARYNAME}.exe" "FriendlyAppName" "${PRODUCTNAME}"
+  WriteRegStr HKCU "Software\Classes\Applications\${MAINBINARYNAME}.exe\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+SectionEnd
+
+Section "$(SEC_CONTEXT_NAME)" SecContextMenu
+  ; Register Explorer right-click context menu for common documents ("使用 MarkLite 打开")
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.md\shell\MarkLite" "" "使用 MarkLite 打开"
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.md\shell\MarkLite" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.md\shell\MarkLite\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
@@ -599,9 +615,38 @@ Section Install
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.pdf\shell\MarkLite" "" "使用 MarkLite 打开"
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.pdf\shell\MarkLite" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.pdf\shell\MarkLite\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.todo\shell\MarkLite" "" "使用 MarkLite 打开"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.todo\shell\MarkLite" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.todo\shell\MarkLite\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.diary\shell\MarkLite" "" "使用 MarkLite 打开"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.diary\shell\MarkLite" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.diary\shell\MarkLite\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.daily\shell\MarkLite" "" "使用 MarkLite 打开"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.daily\shell\MarkLite" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.daily\shell\MarkLite\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.launch\shell\MarkLite" "" "使用 MarkLite 打开"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.launch\shell\MarkLite" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.launch\shell\MarkLite\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
 
-  WriteRegStr HKCU "Software\Classes\Applications\${MAINBINARYNAME}.exe" "FriendlyAppName" "${PRODUCTNAME}"
-  WriteRegStr HKCU "Software\Classes\Applications\${MAINBINARYNAME}.exe\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+  ; Register Explorer folder & folder-background right-click context menu ("在 MarkLite 中打开")
+  WriteRegStr HKCU "Software\Classes\Directory\shell\MarkLite" "" "在 MarkLite 中打开"
+  WriteRegStr HKCU "Software\Classes\Directory\shell\MarkLite" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr HKCU "Software\Classes\Directory\shell\MarkLite\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+  WriteRegStr HKCU "Software\Classes\Directory\Background\shell\MarkLite" "" "在 MarkLite 中打开"
+  WriteRegStr HKCU "Software\Classes\Directory\Background\shell\MarkLite" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr HKCU "Software\Classes\Directory\Background\shell\MarkLite\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%V$\""
+SectionEnd
+
+Section "$(SEC_ASSOC_NAME)" SecFileAssoc
+  ; Create file associations with distinct per-file-type document icons
+  {{#each file_associations as |association| ~}}
+    {{#each association.ext as |ext| ~}}
+      {{#with (association-description association.description ext) as |description| ~}}
+         !insertmacro RESOLVE_FILETYPE_ICON "{{ext}}"
+         !insertmacro APP_ASSOCIATE "{{ext}}" "{{or association.name ext}}" "{{description}}" "$FileTypeIcon" "Open with ${PRODUCTNAME}" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+      {{/with}}
+    {{/each}}
+  {{/each}}
 
   ; Register dedicated ProgID per file type so Explorer displays distinct document icons
   !insertmacro REGISTER_MARKLITE_PROGID "MarkLite.Markdown" "MarkLite Markdown 文档" "$\"$INSTDIR\icons\filetypes\filetype-markdown.ico$\",0"
@@ -689,12 +734,23 @@ Section Install
 
   ; Notify Windows Shell so Explorer refreshes all per-file-type icons immediately
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+SectionEnd
+
+Section -PostInstall
+  ; Notify Windows Shell even if only context menu or core was changed
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 
   ; Auto close this page for passive mode
   ${If} $PassiveMode = 1
     SetAutoClose true
   ${EndIf}
 SectionEnd
+
+!insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecCore} $(SEC_CORE_DESC)
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecContextMenu} $(SEC_CONTEXT_DESC)
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecFileAssoc} $(SEC_ASSOC_DESC)
+!insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 ; Arguments passed with the `/ARGS` flag,
 ; forwarded to the app when it is started by the installer
@@ -836,6 +892,12 @@ Section Uninstall
     DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.markdown\shell\MarkLite"
     DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.docx\shell\MarkLite"
     DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.pdf\shell\MarkLite"
+    DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.todo\shell\MarkLite"
+    DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.diary\shell\MarkLite"
+    DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.daily\shell\MarkLite"
+    DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.launch\shell\MarkLite"
+    DeleteRegKey HKCU "Software\Classes\Directory\shell\MarkLite"
+    DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\MarkLite"
     DeleteRegKey HKCU "Software\Classes\Applications\${MAINBINARYNAME}.exe"
     DeleteRegKey HKCU "Software\Classes\MarkLite.Document"
     DeleteRegKey HKCU "Software\Classes\MarkLite.Markdown"

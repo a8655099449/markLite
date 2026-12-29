@@ -35,6 +35,7 @@ use tauri_plugin_dialog::DialogExt;
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 const UPDATE_STATE_EVENT: &str = "marklite-update:state";
 const OPEN_FILES_EVENT: &str = "marklite-open-files";
+const OPEN_FOLDERS_EVENT: &str = "marklite-open-folders";
 const IMAGE_VIEWER_OPEN_EVENT: &str = "marklite-image-viewer-open";
 const IMAGE_VIEWER_RESET_EVENT: &str = "marklite-image-viewer-reset";
 const WARM_IMAGE_VIEWER_LABEL: &str = "img-viewer-1";
@@ -247,6 +248,7 @@ fn scan_workspace_dir(
 }
 
 struct PendingOpenFiles(Mutex<Vec<LocalFilePayload>>);
+struct PendingOpenFolders(Mutex<Vec<String>>);
 struct PendingOpenSettings(AtomicBool);
 
 struct AppLifecycleState {
@@ -5227,6 +5229,38 @@ fn collect_paths_from_args(args: &[String], cwd: Option<&str>) -> (Vec<String>, 
     (image_paths, other_files)
 }
 
+fn collect_dirs_from_args(args: &[String], cwd: Option<&str>) -> Vec<String> {
+    let mut dirs = Vec::new();
+    let mut seen = Vec::<String>::new();
+    for raw in args.iter().skip(1) {
+        let trimmed = raw.trim().trim_matches('"');
+        if trimmed.is_empty() || trimmed.starts_with('-') {
+            continue;
+        }
+        let candidate = {
+            let p = Path::new(trimmed);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else if let Some(base) = cwd {
+                Path::new(base).join(p)
+            } else {
+                p.to_path_buf()
+            }
+        };
+        if !candidate.is_dir() {
+            continue;
+        }
+        let canonical = fs::canonicalize(&candidate).unwrap_or(candidate);
+        let display = clean_display_path(&canonical);
+        let key = normalize_path_key(&display);
+        if !seen.contains(&key) {
+            seen.push(key);
+            dirs.push(display);
+        }
+    }
+    dirs
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SavedImageResult {
@@ -7939,6 +7973,15 @@ fn take_pending_open_files(pending: tauri::State<'_, PendingOpenFiles>) -> Vec<L
 }
 
 #[tauri::command]
+fn take_pending_open_folders(pending: tauri::State<'_, PendingOpenFolders>) -> Vec<String> {
+    if let Ok(mut guard) = pending.0.lock() {
+        std::mem::take(&mut *guard)
+    } else {
+        Vec::new()
+    }
+}
+
+#[tauri::command]
 fn take_pending_open_settings(pending: tauri::State<'_, PendingOpenSettings>) -> bool {
     pending.0.swap(false, Ordering::Relaxed)
 }
@@ -8902,6 +8945,18 @@ fn set_markdown_context_menu(app: tauri::AppHandle, enabled: bool) -> Result<boo
                 }
             }
 
+            let dir_cmd_val = format!("\"{exe}\" \"%1\"");
+            let bg_cmd_val = format!("\"{exe}\" \"%V\"");
+            for (dir_key, dir_cmd) in [
+                (r"HKCU\Software\Classes\Directory\shell\MarkLite", dir_cmd_val.as_str()),
+                (r"HKCU\Software\Classes\Directory\Background\shell\MarkLite", bg_cmd_val.as_str()),
+            ] {
+                let cmd_key = format!(r"{dir_key}\command");
+                let _ = run_reg_hidden(&["ADD", dir_key, "/ve", "/d", "在 MarkLite 中打开", "/f"]);
+                let _ = run_reg_hidden(&["ADD", dir_key, "/v", "Icon", "/d", &icon_val, "/f"]);
+                let _ = run_reg_hidden(&["ADD", &cmd_key, "/ve", "/d", dir_cmd, "/f"]);
+            }
+
             let _ = register_windows_default_app_capabilities(&exe, &data_dir);
             Ok(true)
         } else {
@@ -8909,6 +8964,8 @@ fn set_markdown_context_menu(app: tauri::AppHandle, enabled: bool) -> Result<boo
                 let base_key = format!(r"HKCU\Software\Classes\SystemFileAssociations\{ext}\shell\MarkLite");
                 let _ = run_reg_hidden(&["DELETE", &base_key, "/f"]);
             }
+            let _ = run_reg_hidden(&["DELETE", r"HKCU\Software\Classes\Directory\shell\MarkLite", "/f"]);
+            let _ = run_reg_hidden(&["DELETE", r"HKCU\Software\Classes\Directory\Background\shell\MarkLite", "/f"]);
             Ok(false)
         }
     }
@@ -11534,19 +11591,28 @@ fn main() {
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
         let (image_paths, other_files) = collect_paths_from_args(&args, Some(cwd.as_str()));
+        let folder_paths = collect_dirs_from_args(&args, Some(cwd.as_str()));
         for img_path in &image_paths {
             open_standalone_image_window(app, img_path);
         }
-        if !other_files.is_empty() || image_paths.is_empty() {
+        if !other_files.is_empty() || !folder_paths.is_empty() || image_paths.is_empty() {
             let already_exists = app.get_webview_window("main").is_some();
             if !already_exists && !other_files.is_empty() {
                 if let Ok(mut guard) = app.state::<PendingOpenFiles>().0.lock() {
                     guard.extend(other_files.clone());
                 }
             }
+            if !already_exists && !folder_paths.is_empty() {
+                if let Ok(mut guard) = app.state::<PendingOpenFolders>().0.lock() {
+                    guard.extend(folder_paths.clone());
+                }
+            }
             let (_win, created) = ensure_main_window(app);
             if !created && !other_files.is_empty() {
                 let _ = app.emit(OPEN_FILES_EVENT, other_files);
+            }
+            if !created && !folder_paths.is_empty() {
+                let _ = app.emit(OPEN_FOLDERS_EVENT, folder_paths);
             }
         }
     }));
@@ -11691,14 +11757,20 @@ fn main() {
                 .map(|p| p.to_string_lossy().into_owned());
             let (image_paths, other_files) =
                 collect_paths_from_args(&startup_args, startup_cwd.as_deref());
+            let folder_paths = collect_dirs_from_args(&startup_args, startup_cwd.as_deref());
             app.manage(PendingOpenFiles(Mutex::new(other_files.clone())));
+            app.manage(PendingOpenFolders(Mutex::new(folder_paths.clone())));
 
-            if !image_paths.is_empty() && other_files.is_empty() {
+            if !image_paths.is_empty() && other_files.is_empty() && folder_paths.is_empty() {
                 // Image-only launch: open standalone viewer window(s) without creating the main editor
                 for img_path in &image_paths {
                     open_standalone_image_window(app.handle(), img_path);
                 }
-            } else if is_autostart && image_paths.is_empty() && other_files.is_empty() {
+            } else if is_autostart
+                && image_paths.is_empty()
+                && other_files.is_empty()
+                && folder_paths.is_empty()
+            {
                 // Autostart silently into system tray while booting main webview so global hotkey & index initialize
                 ensure_main_window_with_visibility(app.handle(), false);
             } else {
@@ -11710,7 +11782,7 @@ fn main() {
 
             // Quietly warm the installed-app cache & hidden Super Panel window after main startup settles
             // (strictly visible(false) + __MARKLITE_PREWARMED__ so it NEVER pops up on startup).
-            if image_paths.is_empty() || !other_files.is_empty() {
+            if image_paths.is_empty() || !other_files.is_empty() || !folder_paths.is_empty() {
                 let prewarm_handle = app.handle().clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_millis(1800));
@@ -11772,6 +11844,7 @@ fn main() {
             cancel_update_download,
             install_downloaded_update,
             take_pending_open_files,
+            take_pending_open_folders,
             take_pending_open_settings,
             rename_local_file,
             reveal_in_explorer,

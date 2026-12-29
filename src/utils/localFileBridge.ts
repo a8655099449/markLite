@@ -2028,6 +2028,19 @@ export async function takePendingOpenFiles(): Promise<OpenedLocalFile[]> {
   }
 }
 
+export async function takePendingOpenFolders(): Promise<string[]> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return [];
+  try {
+    const items = await invoke<string[]>('take_pending_open_folders');
+    return Array.isArray(items)
+      ? items.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 export function subscribeOpenFilesEvent(
   onFiles: (files: OpenedLocalFile[]) => void
 ): () => void {
@@ -2042,6 +2055,37 @@ export function subscribeOpenFilesEvent(
   listen<TauriLocalFilePayload[]>('marklite-open-files', (event) => {
     if (!disposed && Array.isArray(event.payload) && event.payload.length > 0) {
       onFiles(event.payload.map(normalizeTauriOpenedPayload));
+    }
+  })
+    .then((fn) => {
+      if (disposed) fn();
+      else unlistenFn = fn;
+    })
+    .catch(() => {});
+
+  return () => {
+    disposed = true;
+    if (unlistenFn) unlistenFn();
+  };
+}
+
+export function subscribeOpenFoldersEvent(
+  onFolders: (folders: string[]) => void
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const win = window as unknown as { __TAURI__?: TauriInvokeGlobal };
+  const listen = win.__TAURI__?.event?.listen;
+  if (!listen) return () => {};
+
+  let disposed = false;
+  let unlistenFn: (() => void) | null = null;
+
+  listen<string[]>('marklite-open-folders', (event) => {
+    if (!disposed && Array.isArray(event.payload) && event.payload.length > 0) {
+      const valid = event.payload.filter(
+        (p): p is string => typeof p === 'string' && p.trim().length > 0
+      );
+      if (valid.length > 0) onFolders(valid);
     }
   })
     .then((fn) => {

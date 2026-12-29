@@ -236,8 +236,10 @@ import {
   startDiskIndexNative,
   subscribeNativeDragDropEvent,
   subscribeOpenFilesEvent,
+  subscribeOpenFoldersEvent,
   subscribeOpenSettingsEvent,
   takePendingOpenFiles,
+  takePendingOpenFolders,
   takePendingOpenSettingsNative,
   trashLocalWorkspaceFile,
   type OpenedLocalFile,
@@ -4088,6 +4090,30 @@ export default function App() {
     },
     [mountWorkspaceFolderResult, openDocumentPayload, showToast]
   );
+
+  useEffect(() => {
+    if (!isTauriNativeClient()) return;
+    const mountFolders = async (dirs: string[]) => {
+      for (const dir of dirs) {
+        try {
+          const refreshed = await refreshWorkspaceFolder({ rootPath: dir });
+          if (refreshed) {
+            mountWorkspaceFolderResult(refreshed, false);
+          }
+        } catch {
+          // ignore unreadable folder
+        }
+      }
+    };
+    void takePendingOpenFolders().then((dirs) => {
+      if (dirs.length > 0) {
+        void mountFolders(dirs);
+      }
+    });
+    return subscribeOpenFoldersEvent((dirs) => {
+      void mountFolders(dirs);
+    });
+  }, [mountWorkspaceFolderResult]);
 
   useEffect(() => {
     nativeDropOpenRef.current = async ({ paths, dirs, x }) => {
