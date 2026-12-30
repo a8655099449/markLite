@@ -2,6 +2,11 @@
 
 Key feature iterations, performance optimizations, and bug fixes across MarkLite Desktop and Web releases.
 
+## v0.8.8 (2026-12-30)
+
+### Added & Improved
+- feat(editor,viewer): [L2] 支持多页签滚动记忆、关闭页签保留文件置顶及 .svgz 查看 (a056511)
+
 ## v0.8.7 (2026-12-30)
 
 ### Added & Improved
