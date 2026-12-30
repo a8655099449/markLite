@@ -9,6 +9,7 @@ import React, {
   useCallback,
   useDeferredValue,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -100,13 +101,29 @@ import {
 } from './constants/version';
 import { useDesktopUpdate } from './hooks/useDesktopUpdate';
 import type {
+  DocKind,
   EditorMode,
   EditorSettings,
   HeadingItem,
   MarkdownDocument,
+  PinnedFileEntry,
   RecentFileEntry,
   ThemeId,
 } from './types/editor';
+import {
+  isFilePathPinned,
+  mergeInitialPinnedFiles,
+  parsePinnedFiles,
+  removePinnedFile,
+  renamePinnedFile,
+  upsertPinnedFile,
+} from './utils/pinnedFiles';
+import {
+  TabScrollMemoryStore,
+  applyScrollSnapshotToViewport,
+  captureViewportScrollSnapshot,
+  resolveScrollPaneKey,
+} from './utils/tabScrollMemory';
 import {
   loadDocumentsSnapshotFromIdb,
   loadDocxPreservedContext,
@@ -379,6 +396,7 @@ const STORAGE_KEYS = {
   sidebarWidth: 'marklite_sidebar_width_v1',
   workspaceFolders: 'marklite_workspace_folders_v1',
   recentFiles: 'marklite_recent_files_v1',
+  pinnedFiles: 'marklite_pinned_files_v1',
 };
 
 function loadInitialRecentFiles(): RecentFileEntry[] {
@@ -971,6 +989,14 @@ export default function App() {
   setCurrentLanguage(appLang);
   const tr = useCallback((zh: string, en: string) => (isEn ? en : zh), [isEn]);
   const [recentFiles, setRecentFiles] = useState<RecentFileEntry[]>(loadInitialRecentFiles);
+  const [pinnedFiles, setPinnedFiles] = useState<PinnedFileEntry[]>(() =>
+    mergeInitialPinnedFiles(
+      parsePinnedFiles(safeLocalStorage.getItem(STORAGE_KEYS.pinnedFiles)),
+      documents
+    )
+  );
+  const pinnedFilesRef = useRef<PinnedFileEntry[]>(pinnedFiles);
+  pinnedFilesRef.current = pinnedFiles;
   const [workspaceFolders, setWorkspaceFolders] = useState<WorkspaceFolderState[]>(
     () => (isTauriNativeClient() ? loadInitialWorkspaceFolders() : [])
   );
@@ -1073,6 +1099,10 @@ export default function App() {
   const browserFileInputRef = useRef<HTMLInputElement>(null);
   const browserDirInputRef = useRef<HTMLInputElement | null>(null);
   const splitContainerRef = useRef<HTMLDivElement>(null);
+  const mainViewportRef = useRef<HTMLElement>(null);
+  const tabScrollMemoryRef = useRef<TabScrollMemoryStore>(new TabScrollMemoryStore());
+  const scrollRestoringUntilRef = useRef<number>(0);
+  const lastScrollDocIdRef = useRef<string>(activeDocId);
   const statsPopoverRef = useRef<HTMLDivElement>(null);
   const closedDocsRef = useRef<MarkdownDocument[]>([]);
   const attemptedLocalImagesRef = useRef<Set<string>>(new Set());
@@ -1392,6 +1422,14 @@ export default function App() {
   }, [recentFiles]);
 
   useEffect(() => {
+    try {
+      safeLocalStorage.setItem(STORAGE_KEYS.pinnedFiles, JSON.stringify(pinnedFiles));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [pinnedFiles]);
+
+  useEffect(() => {
     if (!isTauriNativeClient() && !browserFoldersHydratedRef.current && workspaceFolders.length === 0) {
       return;
     }
@@ -1608,6 +1646,164 @@ export default function App() {
   }, [documents, activeDocId]);
   activeDocIdRef.current = activeDoc.id;
   const activeDocKind = getDocumentKind(activeDoc);
+
+  const cancelScrollRestoreRef = useRef<(() => void) | null>(null);
+
+  // Capture live scroll positions for the active document across all viewer types
+  useEffect(() => {
+    const viewport = mainViewportRef.current;
+    if (!viewport) return;
+
+    const handleScrollCapture = (event: Event) => {
+      if (performance.now() < scrollRestoringUntilRef.current) return;
+      const target = event.target;
+      if (!(target instanceof HTMLElement)) return;
+      const paneKey = resolveScrollPaneKey(target);
+      if (!paneKey) return;
+      const docId = activeDocIdRef.current;
+      if (!docId) return;
+      tabScrollMemoryRef.current.setPaneOffset(docId, paneKey, {
+        scrollTop: target.scrollTop,
+        scrollLeft: target.scrollLeft,
+      });
+    };
+
+    const handleUserInteract = () => {
+      if (cancelScrollRestoreRef.current) {
+        cancelScrollRestoreRef.current();
+        cancelScrollRestoreRef.current = null;
+      }
+      scrollRestoringUntilRef.current = 0;
+    };
+
+    viewport.addEventListener('scroll', handleScrollCapture, true);
+    viewport.addEventListener('wheel', handleUserInteract, { capture: true, passive: true });
+    viewport.addEventListener('pointerdown', handleUserInteract, { capture: true, passive: true });
+    viewport.addEventListener('touchstart', handleUserInteract, { capture: true, passive: true });
+
+    return () => {
+      viewport.removeEventListener('scroll', handleScrollCapture, true);
+      viewport.removeEventListener('wheel', handleUserInteract, true);
+      viewport.removeEventListener('pointerdown', handleUserInteract, true);
+      viewport.removeEventListener('touchstart', handleUserInteract, true);
+    };
+  }, []);
+
+  // Restore saved scroll position when switching tabs or view modes
+  useLayoutEffect(() => {
+    const viewport = mainViewportRef.current;
+    const docId = activeDoc.id;
+    const docChanged = lastScrollDocIdRef.current !== docId;
+    lastScrollDocIdRef.current = docId;
+
+    if (cancelScrollRestoreRef.current) {
+      cancelScrollRestoreRef.current();
+      cancelScrollRestoreRef.current = null;
+    }
+
+    if (!viewport || !docChanged) {
+      return () => {
+        if (viewport && performance.now() >= scrollRestoringUntilRef.current) {
+          const snap = captureViewportScrollSnapshot(viewport);
+          tabScrollMemoryRef.current.mergeSnapshot(docId, snap);
+        }
+      };
+    }
+
+    const snapshot = tabScrollMemoryRef.current.get(docId);
+    const hasNonZeroTarget = Boolean(
+      snapshot &&
+        Object.values(snapshot).some((off) => off.scrollTop > 0 || off.scrollLeft > 0)
+    );
+
+    const onAfterApplyPane = (paneKey: string) => {
+      if (paneKey === 'source') {
+        sourceEditorRef.current?.syncScroll();
+      }
+    };
+
+    let disposed = false;
+    let raf1 = 0;
+    let raf2 = 0;
+    let timer = 0;
+    let mutationObserver: MutationObserver | null = null;
+    let resizeObserver: ResizeObserver | null = null;
+
+    const cleanupObservers = () => {
+      disposed = true;
+      if (raf1) window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+      if (timer) window.clearTimeout(timer);
+      mutationObserver?.disconnect();
+      resizeObserver?.disconnect();
+      mutationObserver = null;
+      resizeObserver = null;
+    };
+
+    cancelScrollRestoreRef.current = cleanupObservers;
+    scrollRestoringUntilRef.current = performance.now() + (hasNonZeroTarget ? 500 : 120);
+
+    const runRestore = (resetMissingToTop: boolean) => {
+      if (disposed) return;
+      applyScrollSnapshotToViewport(viewport, snapshot, {
+        resetMissingToTop,
+        onAfterApplyPane,
+      });
+    };
+
+    // Immediate restore on layout commit
+    runRestore(true);
+
+    if (hasNonZeroTarget) {
+      raf1 = window.requestAnimationFrame(() => {
+        runRestore(false);
+        raf2 = window.requestAnimationFrame(() => {
+          runRestore(false);
+        });
+      });
+
+      if (typeof MutationObserver !== 'undefined') {
+        mutationObserver = new MutationObserver(() => {
+          runRestore(false);
+        });
+        mutationObserver.observe(viewport, { childList: true, subtree: true });
+      }
+
+      if (typeof ResizeObserver !== 'undefined') {
+        resizeObserver = new ResizeObserver(() => {
+          runRestore(false);
+        });
+        resizeObserver.observe(viewport);
+        viewport
+          .querySelectorAll<HTMLElement>('[data-scroll-pane]')
+          .forEach((pane) => resizeObserver?.observe(pane));
+      }
+
+      timer = window.setTimeout(() => {
+        cleanupObservers();
+        if (cancelScrollRestoreRef.current === cleanupObservers) {
+          cancelScrollRestoreRef.current = null;
+        }
+        scrollRestoringUntilRef.current = 0;
+      }, 500);
+    } else {
+      raf1 = window.requestAnimationFrame(() => {
+        runRestore(true);
+        scrollRestoringUntilRef.current = 0;
+      });
+    }
+
+    return () => {
+      if (performance.now() >= scrollRestoringUntilRef.current) {
+        const snap = captureViewportScrollSnapshot(viewport);
+        tabScrollMemoryRef.current.mergeSnapshot(docId, snap);
+      }
+      cleanupObservers();
+      if (cancelScrollRestoreRef.current === cleanupObservers) {
+        cancelScrollRestoreRef.current = null;
+      }
+    };
+  }, [activeDoc.id, activeDocKind, mode]);
   const activeDocComments = useMemo(
     () =>
       activeDocKind === 'markdown'
@@ -2128,6 +2324,7 @@ export default function App() {
             : item
         )
       );
+      setPinnedFiles((prev) => renamePinnedFile(prev, oldPath, newPath, newName));
       workspaceFolders.forEach((folder) => {
         if (!folder.rootPath) return;
         const normRoot = folder.rootPath.replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '');
@@ -3681,6 +3878,15 @@ export default function App() {
         if (savedPath) {
           diskBaselineRef.current.set(targetDoc.id, savedContent);
           recordRecentFile(savedTitle, savedPath);
+          if (targetDoc.isPinned) {
+            setPinnedFiles((prev) =>
+              upsertPinnedFile(prev, {
+                filePath: savedPath,
+                title: savedTitle || '无标题',
+                docKind: targetDoc.docKind,
+              })
+            );
+          }
         }
         recordDocumentSnapshot({
           docId: targetDoc.id,
@@ -3834,7 +4040,10 @@ export default function App() {
                 !existing.isDirty && existing.content !== payload.content
                   ? payload.content
                   : existing.content,
-              isPinned: payload.pin ? true : existing.isPinned,
+              isPinned:
+                payload.pin ||
+                existing.isPinned ||
+                isFilePathPinned(pinnedFilesRef.current, payload.path),
             };
             nextDocs[existingIdx] = updatedDoc;
             lastOpenedDoc = updatedDoc;
@@ -3853,7 +4062,9 @@ export default function App() {
             content: payload.content,
             filePath: payload.path,
             isDirty: false,
-            isPinned: Boolean(payload.pin),
+            isPinned:
+              Boolean(payload.pin) ||
+              isFilePathPinned(pinnedFilesRef.current, payload.path),
             updatedAt: Date.now(),
           };
           if (payload.path && docKind === 'markdown') {
@@ -3862,6 +4073,15 @@ export default function App() {
           nextDocs.push(newDoc);
           targetActiveId = newDoc.id;
           lastOpenedDoc = newDoc;
+        }
+        if (payload.pin && payload.path) {
+          setPinnedFiles((prev) =>
+            upsertPinnedFile(prev, {
+              filePath: payload.path!,
+              title: payload.name || '无标题',
+              docKind,
+            })
+          );
         }
 
         if (payload.browserHandle) {
@@ -4551,6 +4771,7 @@ export default function App() {
             (r) => r.filePath.replace(/\\/g, '/').toLowerCase() !== normDeleted
           )
         );
+        setPinnedFiles((prev) => removePinnedFile(prev, filePath));
         if (folderId) {
           await handleRefreshWorkspaceFolder(folderId, true);
         }
@@ -4581,6 +4802,7 @@ export default function App() {
               : r
           )
         );
+        setPinnedFiles((prev) => renamePinnedFile(prev, sourcePath, nextPath));
         await handleRefreshWorkspaceFolder(folderId, true);
         showToast('文件已移动');
       } catch (err) {
@@ -5059,10 +5281,51 @@ export default function App() {
   );
 
   const handleTogglePinDoc = useCallback((docId: string) => {
+    const target = documentsRef.current.find((d) => d.id === docId);
+    if (!target) return;
+    const nextPinned = !target.isPinned;
     setDocuments((prev) =>
-      prev.map((d) => (d.id === docId ? { ...d, isPinned: !d.isPinned } : d))
+      prev.map((d) => (d.id === docId ? { ...d, isPinned: nextPinned } : d))
     );
+    if (target.filePath?.trim()) {
+      setPinnedFiles((prev) =>
+        nextPinned
+          ? upsertPinnedFile(prev, {
+              filePath: target.filePath!,
+              title: target.title || '无标题',
+              docKind: target.docKind,
+            })
+          : removePinnedFile(prev, target.filePath!)
+      );
+    }
   }, []);
+
+  const handleTogglePinFilePath = useCallback(
+    (filePath: string, title?: string, docKind?: DocKind) => {
+      const trimmed = filePath.trim();
+      if (!trimmed) return;
+      const norm = trimmed.replace(/\\/g, '/').toLowerCase();
+      const currentlyPinned = isFilePathPinned(pinnedFilesRef.current, trimmed);
+      const nextPinned = !currentlyPinned;
+      setPinnedFiles((prev) =>
+        nextPinned
+          ? upsertPinnedFile(prev, {
+              filePath: trimmed,
+              title: title || trimmed.split(/[\\/]/).pop() || '无标题',
+              docKind,
+            })
+          : removePinnedFile(prev, trimmed)
+      );
+      setDocuments((prev) =>
+        prev.map((d) =>
+          d.filePath && d.filePath.replace(/\\/g, '/').toLowerCase() === norm
+            ? { ...d, isPinned: nextPinned }
+            : d
+        )
+      );
+    },
+    []
+  );
 
   const handleOpenWorkspaceEntry = useCallback(
     async (
@@ -6025,6 +6288,7 @@ export default function App() {
       releaseBrowserFileHandle(id);
       void removeBinaryAssetsForDoc(id);
       clearDocumentSearchTextCache(id);
+      tabScrollMemoryRef.current.delete(id);
       setSecondaryDocId((cur) => (cur === id ? null : cur));
       setDocuments((prev) => {
         const idx = prev.findIndex((d) => d.id === id);
@@ -6108,6 +6372,7 @@ export default function App() {
       }
       for (const cid of cleanIds) {
         releaseBrowserFileHandle(cid);
+        tabScrollMemoryRef.current.delete(cid);
       }
       if (cleanIds.size > 0) {
         setDocuments((prev) => prev.filter((d) => !cleanIds.has(d.id)));
@@ -6131,6 +6396,7 @@ export default function App() {
         if (cleanIds.has(d.id)) {
           pushClosedDoc(d);
           releaseBrowserFileHandle(d.id);
+          tabScrollMemoryRef.current.delete(d.id);
         }
       }
       if (cleanIds.size > 0) {
@@ -7494,7 +7760,7 @@ export default function App() {
       <input
         ref={browserFileInputRef}
         type="file"
-        accept=".md,.markdown,.txt,.docx,.xlsx,.csv,.tsv,.epub,.ipa,.apk,.todo,.diary,.daily,.launch,.dxf,.har,.json,.yaml,.yml,.toml,.ini,.log,.zip,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.ico,.avif"
+        accept=".md,.markdown,.txt,.docx,.xlsx,.csv,.tsv,.epub,.ipa,.apk,.todo,.diary,.daily,.launch,.dxf,.har,.json,.yaml,.yml,.toml,.ini,.log,.zip,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.svgz,.ico,.avif"
         aria-label={tr(
           '打开本地文档（Markdown / 工作日报 / 项目启动台 / 待办卡片 / 日记本 / CAD 图纸 / Word / 表格 / EPUB / IPA / APK / PDF / 配置 / ZIP）',
           'Open local file (Markdown / Worklog / Launcher / Todo / Diary / CAD / Word / Spreadsheet / EPUB / IPA / APK / PDF / Config / ZIP)'
@@ -7717,6 +7983,18 @@ export default function App() {
             onCloseDoc={requestCloseDoc}
             onCloseOtherDocs={handleCloseOtherDocs}
             onTogglePinDoc={handleTogglePinDoc}
+            pinnedFiles={pinnedFiles}
+            onTogglePinFilePath={handleTogglePinFilePath}
+            onOpenPinnedFile={(entry) => {
+              void handleOpenRecentFile(
+                {
+                  title: entry.title,
+                  filePath: entry.filePath,
+                  openedAt: entry.pinnedAt,
+                },
+                { pin: true }
+              );
+            }}
             onRenameDoc={(id, nextTitle) => {
               void handleRenameDoc(id, nextTitle);
             }}
@@ -7841,6 +8119,7 @@ export default function App() {
           })()}
 
           <main
+            ref={mainViewportRef}
             data-sidebar-drop-target="main-viewport"
             onDragOver={(e) => {
               if (!hasSidebarOpenDrag(e.dataTransfer)) return;
@@ -8611,6 +8890,10 @@ export default function App() {
                             key={activeDoc.id}
                             ref={directPreviewRef}
                             markdown={activeDoc.content}
+                            initialScrollTop={
+                              tabScrollMemoryRef.current.getPaneOffset(activeDoc.id, 'preview')
+                                ?.scrollTop
+                            }
                             onChange={(next) => updateDocumentContent(activeDoc.id, next)}
                             onPasteImages={persistImagesForActiveDoc}
                             onEditorBlur={() => {
@@ -8771,6 +9054,10 @@ export default function App() {
                           <DirectPreview
                             ref={directPreviewRef}
                             markdown={splitPreviewDoc}
+                            initialScrollTop={
+                              tabScrollMemoryRef.current.getPaneOffset(activeDoc.id, 'preview')
+                                ?.scrollTop
+                            }
                             onChange={(next) => {
                               setSplitPreviewMarkdown(next);
                               updateActiveContent(next);

@@ -8,7 +8,12 @@ import {
   SlidersHorizontal,
   X,
 } from './ThemedIcons';
-import type { MarkdownDocument, RecentFileEntry } from '../types/editor';
+import type { DocKind, MarkdownDocument, PinnedFileEntry, RecentFileEntry } from '../types/editor';
+import {
+  isFilePathPinned,
+  mergeSidebarPinnedItems,
+  normalizePinnedFilePath,
+} from '../utils/pinnedFiles';
 import { getDocumentKind, isTodoFileName, stripDocExtension } from '../utils/docType';
 import { isFormattableMarkdownDoc } from '../utils/markdownFormat';
 import { extractMarkdownTags } from '../utils/markdown';
@@ -89,6 +94,9 @@ interface SidebarProps {
   onCloseDoc: (id: string) => void;
   onCloseOtherDocs: (keepId: string) => void;
   onTogglePinDoc: (id: string) => void;
+  pinnedFiles?: PinnedFileEntry[];
+  onTogglePinFilePath?: (filePath: string, title?: string, docKind?: DocKind) => void;
+  onOpenPinnedFile?: (entry: PinnedFileEntry) => void;
   onRenameDoc: (id: string, nextTitle: string) => void;
   onRenameFileByPath?: (filePath: string, nextTitle: string) => void;
   onSaveDoc: (id: string) => void;
@@ -166,6 +174,12 @@ type FileContextState =
   | {
       kind: 'pinned';
       doc: MarkdownDocument;
+      x: number;
+      y: number;
+    }
+  | {
+      kind: 'pinned-file';
+      entry: PinnedFileEntry;
       x: number;
       y: number;
     }
@@ -633,6 +647,9 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onCloseDoc,
   onCloseOtherDocs,
   onTogglePinDoc,
+  pinnedFiles = [],
+  onTogglePinFilePath,
+  onOpenPinnedFile,
   onRenameDoc,
   onRenameFileByPath,
   onSaveDoc,
@@ -1087,7 +1104,14 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
   if (!open) return null;
 
-  const pinnedDocs = documents.filter((d) => d.isPinned);
+  const pinnedItems = useMemo(
+    () => mergeSidebarPinnedItems(documents, pinnedFiles),
+    [documents, pinnedFiles]
+  );
+  const pinnedPathSet = useMemo(
+    () => new Set(pinnedFiles.map((item) => normalizePinnedFilePath(item.filePath))),
+    [pinnedFiles]
+  );
   const draftDocs = documents.filter((d) => !d.filePath && !d.isPinned);
 
   const expandRelativeSubDirChain = (
@@ -1219,21 +1243,84 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       >
         {/* Main Scrollable Body: Pinned + Projects + Tags */}
         <div className="flex-1 min-h-0 overflow-y-auto px-2 py-2.5 space-y-3">
-          {/* Top: Pinned Documents (置顶) */}
-          {pinnedDocs.length > 0 && (
+          {/* Top: Pinned Documents & Persisted Pinned Files (置顶) */}
+          {pinnedItems.length > 0 && (
             <div className="space-y-1">
               <div className="px-2 py-0.5 text-[11px] font-medium text-ink-muted">
                 {tr('置顶', 'Pinned')}
               </div>
               <div className="space-y-0.5">
-                {pinnedDocs.map((doc) => {
+                {pinnedItems.map((item) => {
+                  if (item.kind === 'closed-file') {
+                    const entry = item.entry;
+                    const entryTitle = entry.title || tr('无标题', 'Untitled');
+                    const isActiveByPath =
+                      Boolean(activeDocFilePath) &&
+                      normalizePinnedFilePath(activeDocFilePath || '') ===
+                        normalizePinnedFilePath(entry.filePath);
+                    return (
+                      <div
+                        key={item.key}
+                        title={entry.filePath || entryTitle}
+                        onClick={() => onOpenPinnedFile?.(entry)}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setFolderContext(null);
+                          const pos = clampMenuPos(e.clientX, e.clientY, 325);
+                          setFileContext({ kind: 'pinned-file', entry, ...pos });
+                        }}
+                        className={`group flex items-center justify-between gap-1 rounded-md px-2 py-1.5 transition-colors cursor-pointer ${
+                          isActiveByPath
+                            ? 'bg-subtle text-ink'
+                            : 'text-ink-secondary hover:bg-hover/70 hover:text-ink'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenPinnedFile?.(entry);
+                          }}
+                          className="flex-1 min-w-0 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-accent rounded flex items-center gap-1.5"
+                        >
+                          <FileTypeIcon
+                            kind={entry.docKind}
+                            fileName={entry.filePath || entryTitle}
+                            className="w-3.5 h-3.5 shrink-0 opacity-80"
+                          />
+                          <span className="text-xs truncate min-w-0 flex-1 font-normal">
+                            {entryTitle}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onTogglePinFilePath?.(entry.filePath, entryTitle, entry.docKind);
+                          }}
+                          aria-label={tr(
+                            `取消置顶 ${entryTitle}`,
+                            `Unpin ${entryTitle}`
+                          )}
+                          title={tr('取消置顶', 'Unpin')}
+                          className="p-1 rounded text-accent opacity-80 hover:opacity-100 cursor-pointer shrink-0"
+                        >
+                          <PinOff className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      </div>
+                    );
+                  }
+
+                  const doc = item.doc;
                   const isActive = doc.id === activeDocId;
                   const isRenaming =
                     renamingTarget?.kind === 'doc' && renamingTarget.key === doc.id;
                   const docTitle = doc.title || tr('无标题', 'Untitled');
                   return (
                     <div
-                      key={doc.id}
+                      key={item.key}
                       title={doc.filePath || docTitle}
                       onClick={isRenaming ? undefined : () => onSelectDoc(doc.id)}
                       onContextMenu={(e) => {
@@ -1344,7 +1431,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           {draftDocs.length > 0 && (
             <div
               className={
-                pinnedDocs.length > 0
+                pinnedItems.length > 0
                   ? 'pt-2 border-t border-hairline/70 space-y-1'
                   : 'space-y-1'
               }
@@ -1482,7 +1569,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           {/* Main: Workspace Folders / Projects (项目) */}
           <div
             className={
-              pinnedDocs.length > 0 || draftDocs.length > 0
+              pinnedItems.length > 0 || draftDocs.length > 0
                 ? 'pt-2 border-t border-hairline/70 space-y-1.5'
                 : 'space-y-1.5'
             }
@@ -2186,21 +2273,33 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           const doc =
             fileContext.kind === 'pinned'
               ? fileContext.doc
-              : fileContext.matchedDoc;
+              : fileContext.kind === 'pinned-file'
+                ? undefined
+                : fileContext.matchedDoc;
           const filePath =
             doc?.filePath ||
-            (fileContext.kind === 'workspace'
-              ? fileContext.entry.fullPath || fileContext.entry.relativePath
-              : fileContext.kind === 'recent'
-                ? fileContext.entry.filePath
-                : undefined);
+            (fileContext.kind === 'pinned-file'
+              ? fileContext.entry.filePath
+              : fileContext.kind === 'workspace'
+                ? fileContext.entry.fullPath || fileContext.entry.relativePath
+                : fileContext.kind === 'recent'
+                  ? fileContext.entry.filePath
+                  : undefined);
           const title =
             doc?.title ||
-            (fileContext.kind === 'workspace'
-              ? stripDocExtension(fileContext.entry.name)
-              : fileContext.kind === 'recent'
-                ? fileContext.entry.title || tr('无标题', 'Untitled')
-                : tr('无标题', 'Untitled'));
+            (fileContext.kind === 'pinned-file'
+              ? fileContext.entry.title || tr('无标题', 'Untitled')
+              : fileContext.kind === 'workspace'
+                ? stripDocExtension(fileContext.entry.name)
+                : fileContext.kind === 'recent'
+                  ? fileContext.entry.title || tr('无标题', 'Untitled')
+                  : tr('无标题', 'Untitled'));
+          const isPathPinned = Boolean(
+            filePath &&
+              (pinnedPathSet.has(normalizePinnedFilePath(filePath)) ||
+                isFilePathPinned(pinnedFiles, filePath))
+          );
+          const effectiveIsPinned = Boolean(doc?.isPinned || isPathPinned);
 
           return (
             <DocContextMenu
@@ -2208,8 +2307,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 docId: doc?.id,
                 title,
                 filePath,
-                docKind: doc ? getDocumentKind(doc) : undefined,
-                isPinned: Boolean(doc?.isPinned),
+                docKind: doc
+                  ? getDocumentKind(doc)
+                  : fileContext.kind === 'pinned-file'
+                    ? fileContext.entry.docKind
+                    : undefined,
+                isPinned: effectiveIsPinned,
               }}
               position={{ x: fileContext.x, y: fileContext.y }}
               isNativeDesktop={isNativeDesktop}
@@ -2218,6 +2321,14 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               onTogglePin={() => {
                 if (doc) {
                   onTogglePinDoc(doc.id);
+                } else if (fileContext.kind === 'pinned-file') {
+                  onTogglePinFilePath?.(
+                    fileContext.entry.filePath,
+                    fileContext.entry.title,
+                    fileContext.entry.docKind
+                  );
+                } else if (isPathPinned && filePath && onTogglePinFilePath) {
+                  onTogglePinFilePath(filePath, title);
                 } else if (fileContext.kind === 'workspace') {
                   onOpenWorkspaceEntry(fileContext.entry, { pin: true });
                 } else if (fileContext.kind === 'recent') {
@@ -2225,7 +2336,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 }
               }}
               onRename={
-                doc || (isNativeDesktop && filePath)
+                doc || (isNativeDesktop && filePath && fileContext.kind !== 'pinned-file')
                   ? () => {
                       setRenameDraft(title);
                       if (fileContext.kind === 'pinned' && doc) {
@@ -2260,6 +2371,15 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               onExportHtml={() => {
                 if (doc) {
                   onExportHtml(doc);
+                } else if (fileContext.kind === 'pinned-file') {
+                  onOpenRecentFile(
+                    {
+                      title: fileContext.entry.title,
+                      filePath: fileContext.entry.filePath,
+                      openedAt: fileContext.entry.pinnedAt,
+                    },
+                    { pin: true, action: 'export-html' }
+                  );
                 } else if (fileContext.kind === 'workspace') {
                   onOpenWorkspaceEntry(fileContext.entry, { action: 'export-html' });
                 } else if (fileContext.kind === 'recent') {
@@ -2274,6 +2394,15 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               onPrintPdf={() => {
                 if (doc) {
                   onPrintPdf(doc.id);
+                } else if (fileContext.kind === 'pinned-file') {
+                  onOpenRecentFile(
+                    {
+                      title: fileContext.entry.title,
+                      filePath: fileContext.entry.filePath,
+                      openedAt: fileContext.entry.pinnedAt,
+                    },
+                    { pin: true, action: 'print-pdf' }
+                  );
                 } else if (fileContext.kind === 'workspace') {
                   onOpenWorkspaceEntry(fileContext.entry, { action: 'print-pdf' });
                 } else if (fileContext.kind === 'recent') {
@@ -2291,6 +2420,15 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               onCopyRichText={() => {
                 if (doc) {
                   onCopyRichText(doc);
+                } else if (fileContext.kind === 'pinned-file') {
+                  onOpenRecentFile(
+                    {
+                      title: fileContext.entry.title,
+                      filePath: fileContext.entry.filePath,
+                      openedAt: fileContext.entry.pinnedAt,
+                    },
+                    { pin: true, action: 'copy-rich' }
+                  );
                 } else if (fileContext.kind === 'workspace') {
                   onOpenWorkspaceEntry(fileContext.entry, { action: 'copy-rich' });
                 } else if (fileContext.kind === 'recent') {

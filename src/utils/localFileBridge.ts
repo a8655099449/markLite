@@ -21,6 +21,7 @@ import {
   isZipBundleFileName,
   stripDocExtension,
 } from './docType';
+import { normalizeImageDataUrlForDisplay } from './svgz';
 import { decodeTextBufferWithEncoding } from './encodingDetect';
 import {
   buildXlsxBytes,
@@ -582,7 +583,7 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
               'application/zip': ['.zip'],
               'application/vnd.android.package-archive': ['.apk'],
               'application/octet-stream': ['.ipa', '.apk', '.dxf'],
-              'image/*': ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg', '.ico', '.avif'],
+              'image/*': ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg', '.svgz', '.ico', '.avif'],
             },
           },
           {
@@ -655,7 +656,7 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
           {
             description: '图片文件',
             accept: {
-              'image/*': ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg', '.ico', '.avif'],
+              'image/*': ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg', '.svgz', '.ico', '.avif'],
             },
           },
         ],
@@ -1769,10 +1770,11 @@ export async function readLocalImageForDocument(
   const invoke = getTauriInvoke();
   if (!invoke) return null;
   try {
-    return await invoke<string | null>('read_local_image', {
+    const raw = await invoke<string | null>('read_local_image', {
       docFilePath: docFilePath || null,
       imageSrc,
     });
+    return raw ? normalizeImageDataUrlForDisplay(raw, imageSrc) : null;
   } catch {
     return null;
   }
@@ -1781,7 +1783,8 @@ export async function readLocalImageForDocument(
 function fileToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onload = () =>
+      resolve(normalizeImageDataUrlForDisplay(String(reader.result || ''), file.name));
     reader.onerror = () => reject(reader.error || new Error('读取图片失败'));
     reader.readAsDataURL(file);
   });

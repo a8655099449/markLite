@@ -89,6 +89,7 @@ interface DirectPreviewProps {
   focusMode?: boolean;
   isSplitPane?: boolean;
   scrollRatio?: number;
+  initialScrollTop?: number;
   searchQuery?: string;
   searchCaseSensitive?: boolean;
   activeSearchBlockId?: string | null;
@@ -2138,6 +2139,7 @@ export const DirectPreview = React.forwardRef<
       enableRichDiagrams = true,
       isSplitPane = false,
       scrollRatio,
+      initialScrollTop,
       searchQuery,
       searchCaseSensitive,
       activeSearchBlockId,
@@ -2158,7 +2160,11 @@ export const DirectPreview = React.forwardRef<
     const [lightboxImage, setLightboxImage] =
       useState<LightboxImageTarget | null>(null);
     const [rawCurlIds, setRawCurlIds] = useState<Record<string, boolean>>({});
-    const [visibleBlockLimit, setVisibleBlockLimit] = useState<number>(120);
+    const [visibleBlockLimit, setVisibleBlockLimit] = useState<number>(() =>
+      initialScrollTop && initialScrollTop > 0 && blocks.length > 120
+        ? blocks.length
+        : 120
+    );
     const [readonlyCommentBubble, setReadonlyCommentBubble] = useState<{
       left: number;
       top: number;
@@ -2186,10 +2192,10 @@ export const DirectPreview = React.forwardRef<
         setVisibleBlockLimit(120);
         return;
       }
-      if (searchQuery || activeSearchBlockId) {
+      if (searchQuery || activeSearchBlockId || (initialScrollTop && initialScrollTop > 0)) {
         setVisibleBlockLimit(blocks.length);
       }
-    }, [activeSearchBlockId, blocks.length, searchQuery]);
+    }, [activeSearchBlockId, blocks.length, initialScrollTop, searchQuery]);
 
     useEffect(() => {
       if (interactive || blocks.length <= visibleBlockLimit) return;
@@ -2528,6 +2534,7 @@ export const DirectPreview = React.forwardRef<
       <>
         <div
           ref={scrollContainerRef}
+          data-scroll-pane="preview"
           onContextMenu={onContextMenu}
           onWheel={() => {
             lastUserScrollAtRef.current = performance.now();

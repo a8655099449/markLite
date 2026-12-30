@@ -1051,7 +1051,7 @@ export const DailyReportViewer: React.FC<DailyReportViewerProps> = ({
       </header>
 
       {/* Main Content Area */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5">
+      <div data-scroll-pane="daily" className="flex-1 min-h-0 overflow-y-auto px-6 py-5">
         <div className="max-w-6xl mx-auto">
           {/* ================= 1. WEEK VIEW ================= */}
           {viewMode === 'week' && (

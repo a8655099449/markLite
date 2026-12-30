@@ -133,6 +133,13 @@ export interface RecentFileEntry {
   openedAt: number;
 }
 
+export interface PinnedFileEntry {
+  title: string;
+  filePath: string;
+  docKind?: DocKind;
+  pinnedAt: number;
+}
+
 export interface ThemePalette {
   canvas: string;
   surface: string;

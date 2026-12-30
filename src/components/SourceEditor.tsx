@@ -59,6 +59,7 @@ export interface SourceEditorHandle {
   jumpToLine: (lineOneBased: number) => void;
   scrollToLineSilent: (lineOneBased: number) => void;
   getTopVisibleLine: () => number;
+  syncScroll: () => void;
   selectRange: (start: number, end: number, focusEditor?: boolean) => void;
   focus: () => void;
 }
@@ -564,6 +565,10 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
           }
         }
         return 1;
+      },
+      syncScroll: () => {
+        programmaticScrollUntilRef.current = performance.now() + 220;
+        syncScrollToMirror();
       },
       selectRange: (start: number, end: number, focusEditor: boolean = false) => {
         const el = textareaRef.current;
@@ -1690,6 +1695,7 @@ export const SourceEditor = React.forwardRef<SourceEditorHandle, SourceEditorPro
           {/* Primary Native Textarea */}
           <textarea
             ref={textareaRef}
+            data-scroll-pane="source"
             data-md-image-paste="true"
             aria-label="Markdown 源代码编辑器"
             value={value}

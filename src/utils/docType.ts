@@ -8,11 +8,12 @@ export const IMAGE_FILE_EXTENSIONS = [
   'gif',
   'bmp',
   'svg',
+  'svgz',
   'ico',
   'avif',
 ] as const;
 
-const IMAGE_EXT_REGEX = /\.(png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i;
+const IMAGE_EXT_REGEX = /\.(png|jpe?g|webp|gif|bmp|svgz?|ico|avif)$/i;
 const SHEET_EXT_REGEX = /\.(xlsx|csv|tsv)$/i;
 const STRUCTURED_TEXT_EXT_REGEX = /\.(json|ya?ml|toml|ini|log)$/i;
 const APP_PACKAGE_EXT_REGEX = /\.(ipa|apk)$/i;
@@ -23,7 +24,7 @@ const LAUNCH_EXT_REGEX = /\.launch$/i;
 const DXF_EXT_REGEX = /\.dxf$/i;
 const HAR_EXT_REGEX = /\.har$/i;
 const DOC_EXT_REGEX =
-  /\.(md|markdown|txt|json|ya?ml|toml|ini|log|todo|diary|daily|launch|dxf|har|docx|xlsx|csv|tsv|epub|pdf|ipa|apk|png|jpe?g|webp|gif|bmp|svg|ico|avif)$/i;
+  /\.(md|markdown|txt|json|ya?ml|toml|ini|log|todo|diary|daily|launch|dxf|har|docx|xlsx|csv|tsv|epub|pdf|ipa|apk|png|jpe?g|webp|gif|bmp|svgz?|ico|avif)$/i;
 
 export function isImageFileName(nameOrPath?: string): boolean {
   if (!nameOrPath) return false;
@@ -107,7 +108,7 @@ export function getMimeTypeFromImageName(nameOrPath?: string): string {
   if (lower.endsWith('.webp')) return 'image/webp';
   if (lower.endsWith('.gif')) return 'image/gif';
   if (lower.endsWith('.bmp')) return 'image/bmp';
-  if (lower.endsWith('.svg')) return 'image/svg+xml';
+  if (lower.endsWith('.svg') || lower.endsWith('.svgz')) return 'image/svg+xml';
   if (lower.endsWith('.ico')) return 'image/x-icon';
   if (lower.endsWith('.avif')) return 'image/avif';
   return 'image/png';

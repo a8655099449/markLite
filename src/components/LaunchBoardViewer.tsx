@@ -1814,7 +1814,7 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
       </header>
 
       {/* Main Grid Cards Workspace */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5">
+      <div data-scroll-pane="launch" className="flex-1 min-h-0 overflow-y-auto px-6 py-5">
         <div className="max-w-6xl mx-auto space-y-6">
           {filteredProjects.length === 0 ? (
             <div className="py-16 text-center rounded-2xl border border-dashed border-strong bg-surface/60">

@@ -25,6 +25,7 @@ import {
 } from './ThemedIcons';
 import { loadImageBytesForDoc, saveImageBytesForDoc } from '../utils/docBinaryStore';
 import { getMimeTypeFromImageName } from '../utils/docType';
+import { isSvgzFileName, normalizeImageBytesForDisplay } from '../utils/svgz';
 import {
   compressImageLosslessSmart,
   compressImageVisuallyLossless,
@@ -254,8 +255,13 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
             )
           );
         }
+        const normalized = normalizeImageBytesForDisplay(
+          stored.bytes,
+          stored.mimeType,
+          filePath || title
+        );
         if (disposed) return;
-        setHistory([{ bytes: stored.bytes, mimeType: stored.mimeType }]);
+        setHistory([{ bytes: normalized.bytes, mimeType: normalized.mimeType }]);
         setHistoryIdx(0);
       } catch (err) {
         if (!disposed) {
@@ -820,7 +826,8 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
   }, [cropRect.h, cropRect.w, naturalSize, rotation]);
 
   const fastAssetUrl = useMemo(() => {
-    if (!isNative || !filePath || fastAssetFailed) return null;
+    // `.svgz` requires client-side gunzip decompression before browser <img> can render it
+    if (!isNative || !filePath || fastAssetFailed || isSvgzFileName(filePath)) return null;
     return convertFileSrcNative(filePath);
   }, [fastAssetFailed, filePath, isNative]);
 

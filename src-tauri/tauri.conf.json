@@ -117,6 +117,7 @@
           "gif",
           "bmp",
           "svg",
+          "svgz",
           "ico",
           "avif"
         ],

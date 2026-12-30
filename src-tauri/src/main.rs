@@ -5065,6 +5065,7 @@ fn is_supported_markdown_path(path: &Path) -> bool {
                 | "gif"
                 | "bmp"
                 | "svg"
+                | "svgz"
                 | "ico"
                 | "avif"
         )
@@ -5090,7 +5091,7 @@ fn infer_doc_kind_from_path(path: &Path) -> &'static str {
         Some("launch") => "launch",
         Some("pdf") => "pdf",
         Some("zip") => "zip",
-        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ico" | "avif") => "image",
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "svgz" | "ico" | "avif") => "image",
         _ => "markdown",
     }
 }
@@ -5408,7 +5409,7 @@ fn mime_for_image_ext(ext: &str) -> Option<&'static str> {
         "bmp" => Some("image/bmp"),
         "ico" => Some("image/x-icon"),
         "avif" => Some("image/avif"),
-        "svg" => Some("image/svg+xml"),
+        "svg" | "svgz" => Some("image/svg+xml"),
         _ => None,
     }
 }
@@ -5427,7 +5428,7 @@ async fn pick_open_markdown_file(
                 &[
                     "md", "markdown", "txt", "json", "har", "todo", "diary", "daily", "launch", "dxf", "yaml", "yml", "toml", "ini", "log",
                     "docx", "xlsx", "csv", "tsv", "epub", "ipa", "apk", "pdf", "zip", "png",
-                    "jpg", "jpeg", "webp", "gif", "bmp", "svg", "ico", "avif",
+                    "jpg", "jpeg", "webp", "gif", "bmp", "svg", "svgz", "ico", "avif",
                 ],
             )
             .add_filter("工作日报 (.daily)", &["daily"])
@@ -5448,7 +5449,7 @@ async fn pick_open_markdown_file(
             .add_filter("知识库便携包 (.zip)", &["zip"])
             .add_filter(
                 "图片文件",
-                &["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "ico", "avif"],
+                &["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "svgz", "ico", "avif"],
             );
         if let Ok(doc_dir) = app.path().document_dir() {
             if doc_dir.is_dir() {
@@ -6353,6 +6354,7 @@ fn is_disk_index_supported_ext(ext_lower: &str) -> bool {
             | "webp"
             | "gif"
             | "svg"
+            | "svgz"
             | "bmp"
             | "ico"
             | "avif"
@@ -8006,7 +8008,7 @@ fn rename_local_file(old_path: String, new_name: String) -> Result<LocalFilePayl
     let has_supported_ext = [
         ".md", ".markdown", ".txt", ".json", ".har", ".todo", ".diary", ".daily", ".launch", ".dxf", ".yaml", ".yml", ".toml", ".ini", ".log",
         ".docx", ".xlsx", ".csv", ".tsv", ".epub", ".ipa", ".apk", ".pdf", ".png", ".jpg",
-        ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".ico", ".avif",
+        ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".svgz", ".ico", ".avif",
     ]
     .iter()
     .any(|ext| lower.ends_with(ext));
@@ -8508,8 +8510,8 @@ fn is_markdown_context_menu_registered() -> bool {
 }
 
 #[cfg(windows)]
-const IMAGE_ASSOC_EXTS: [&str; 9] = [
-    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".ico", ".avif",
+const IMAGE_ASSOC_EXTS: [&str; 10] = [
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".svgz", ".ico", ".avif",
 ];
 
 #[cfg(windows)]
@@ -8593,7 +8595,7 @@ const WINDOWS_FILE_TYPE_SPECS: &[WindowsFileTypeSpec] = &[
         legacy_prog_ids: &["Image File"],
         icon_file: "filetype-image.ico",
         icon_bytes: include_bytes!("../icons/filetypes/filetype-image.ico"),
-        extensions: &[".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".avif"],
+        extensions: &[".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".svgz", ".avif"],
     },
     WindowsFileTypeSpec {
         prog_id: "MarkLite.Todo",

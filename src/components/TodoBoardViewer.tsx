@@ -3737,6 +3737,7 @@ export const TodoBoardViewer: React.FC<TodoBoardViewerProps> = React.memo(
 
         {/* Scrollable Workspace Canvas */}
         <div
+          data-scroll-pane="todo"
           className="flex-1 overflow-y-auto"
           onClick={(e) => {
             if (

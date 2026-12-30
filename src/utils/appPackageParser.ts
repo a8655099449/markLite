@@ -151,7 +151,7 @@ function getImageMimeFromName(path: string): string {
   if (lower.endsWith('.webp')) return 'image/webp';
   if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
   if (lower.endsWith('.gif')) return 'image/gif';
-  if (lower.endsWith('.svg')) return 'image/svg+xml';
+  if (lower.endsWith('.svg') || lower.endsWith('.svgz')) return 'image/svg+xml';
   if (lower.endsWith('.bmp')) return 'image/bmp';
   return 'image/png';
 }
