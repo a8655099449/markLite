@@ -2,6 +2,16 @@
 
 Key feature iterations, performance optimizations, and bug fixes across MarkLite Desktop and Web releases.
 
+## v0.8.7 (2026-12-30)
+
+### Added & Improved
+- **Remote Git branch fetch, checkout, and pull in Launch Board (`.launch`)**:
+  - Added **Local / Remote** tabs and live search in the branch switcher modal, along with a one-click **Fetch Remotes** action (`git fetch --all --prune`).
+  - Clicking an un-checked-out remote branch automatically creates and switches to a tracking local branch (`git checkout --track -b`), or switches directly if a local branch with the same name already exists. Added a safe **Pull Updates** (`git pull --ff-only`) button for the current branch.
+- **Fixed missing error stack traces in Launch Board service logs**:
+  - Replaced monotonic tail filtering with sequence-aware deduplication and sorting (`mergeLaunchLogs`) so interleaved `stdout` / `stderr` batches never drop delayed error stack lines.
+  - Added a brief drain wait for `stdout` / `stderr` reader threads before emitting the process-exit log line, keeping full error traces intact and ordered before exit status.
+
 ## v0.8.6 (2026-12-29)
 
 ### Added & Improved
