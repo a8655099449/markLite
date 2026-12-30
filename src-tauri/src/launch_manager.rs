@@ -9,6 +9,7 @@ use std::os::unix::process::CommandExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::Emitter;
@@ -247,6 +248,15 @@ pub struct LaunchGitBranchList {
     pub detached: bool,
     pub dirty_count: usize,
     pub branches: Vec<String>,
+    pub remote_branches: Vec<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchGitPullResult {
+    pub info: LaunchGitBranchInfo,
+    pub message: String,
+    pub updated: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -628,6 +638,7 @@ impl LaunchManagerState {
         Self::emit_logs(app, &key, vec![sys_log]);
 
         // Spawn reader threads with 80ms / 50-line throttling so heavy dev logs never freeze UI
+        let active_readers = Arc::new(AtomicUsize::new(0));
         for (stream_name, reader_opt) in [
             ("stdout", stdout.map(|s| Box::new(BufReader::new(s)) as Box<dyn BufRead + Send>)),
             ("stderr", stderr.map(|s| Box::new(BufReader::new(s)) as Box<dyn BufRead + Send>)),
@@ -635,6 +646,8 @@ impl LaunchManagerState {
             let Some(mut reader) = reader_opt else {
                 continue;
             };
+            active_readers.fetch_add(1, Ordering::AcqRel);
+            let readers_counter = Arc::clone(&active_readers);
             let services_arc = Arc::clone(&self.services);
             let app_handle = app.clone();
             let key_clone = key.clone();
@@ -704,6 +717,7 @@ impl LaunchManagerState {
                 if !pending_batch.is_empty() {
                     Self::emit_logs(&app_handle, &key_clone, pending_batch);
                 }
+                readers_counter.fetch_sub(1, Ordering::AcqRel);
             });
         }
 
@@ -712,10 +726,11 @@ impl LaunchManagerState {
         let app_watch = app.clone();
         let key_watch = key.clone();
         let watch_port = spec.port;
+        let readers_watch = Arc::clone(&active_readers);
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_millis(350));
-                let (finished_snap, finished_log, check_port_now, still_alive) = {
+                let (finished_snap, check_port_now, still_alive) = {
                     let Ok(mut guard) = services_watch.lock() else {
                         break;
                     };
@@ -726,19 +741,48 @@ impl LaunchManagerState {
                         break;
                     }
                     if let Some(fin) = Self::reap_finished_locked(svc) {
-                        let code_msg = match fin.exit_code {
-                            Some(c) => format!("[MarkLite] 进程已退出（退出码 {c}）"),
-                            None => "[MarkLite] 进程已停止".to_string(),
-                        };
-                        let log_line = svc.push_log("system", code_msg);
-                        (Some(fin), Some(log_line), None, false)
+                        (Some(fin), None, false)
                     } else if svc.status == "starting" {
                         let target_port = svc.port.or(watch_port);
-                        (None, None, Some(target_port), true)
+                        (None, Some(target_port), true)
                     } else {
-                        (None, None, None, svc.child.is_some())
+                        (None, None, svc.child.is_some())
                     }
                 };
+
+                if let Some(mut fin) = finished_snap {
+                    // Briefly wait for stdout/stderr reader threads to drain trailing error stack traces
+                    let drain_deadline = Instant::now() + Duration::from_millis(250);
+                    while readers_watch.load(Ordering::Acquire) > 0
+                        && Instant::now() < drain_deadline
+                    {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+
+                    let finished_log = {
+                        let Ok(mut guard) = services_watch.lock() else {
+                            break;
+                        };
+                        guard.get_mut(&key_watch).and_then(|svc| {
+                            if svc.generation != run_gen {
+                                return None;
+                            }
+                            let code_msg = match fin.exit_code {
+                                Some(c) => format!("[MarkLite] 进程已退出（退出码 {c}）"),
+                                None => "[MarkLite] 进程已停止".to_string(),
+                            };
+                            let log_line = svc.push_log("system", code_msg);
+                            fin = svc.snapshot();
+                            Some(log_line)
+                        })
+                    };
+
+                    if let Some(log_line) = finished_log {
+                        Self::emit_logs(&app_watch, &key_watch, vec![log_line]);
+                        Self::emit_state_with_count(&app_watch, &services_watch, &fin);
+                    }
+                    break;
+                }
 
                 let ready_snap = match check_port_now {
                     Some(maybe_port) => {
@@ -762,15 +806,8 @@ impl LaunchManagerState {
                     None => None,
                 };
 
-                if let Some(log_line) = finished_log {
-                    Self::emit_logs(&app_watch, &key_watch, vec![log_line]);
-                }
                 if let Some(snap) = ready_snap {
                     Self::emit_state_with_count(&app_watch, &services_watch, &snap);
-                }
-                if let Some(fin) = finished_snap {
-                    Self::emit_state_with_count(&app_watch, &services_watch, &fin);
-                    break;
                 }
                 if !still_alive {
                     break;
@@ -1840,6 +1877,40 @@ fn new_silent_git_cmd(repo_root: &str) -> Command {
     cmd
 }
 
+fn is_valid_git_ref_input(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && !name.contains("..")
+        && !name.contains("@{")
+        && !name.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+fn extract_local_name_from_remote_branch(repo_root: &str, remote_branch: &str) -> Option<String> {
+    if let Ok(out) = new_silent_git_cmd(repo_root).args(["remote"]).output() {
+        if out.status.success() {
+            let mut remotes: Vec<String> = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect();
+            remotes.sort_by(|a, b| b.len().cmp(&a.len()));
+            for remote in remotes {
+                let prefix = format!("{remote}/");
+                if let Some(rest) = remote_branch.strip_prefix(&prefix) {
+                    if !rest.is_empty() {
+                        return Some(rest.to_string());
+                    }
+                }
+            }
+        }
+    }
+    remote_branch
+        .split_once('/')
+        .map(|(_, rest)| rest.to_string())
+        .filter(|s| !s.is_empty())
+}
+
 pub fn list_git_branches(raw_dir: &str) -> Result<LaunchGitBranchList, String> {
     let info = resolve_git_branch_for_dir(raw_dir);
     let Some(repo_root) = info.repo_root.clone() else {
@@ -1878,6 +1949,36 @@ pub fn list_git_branches(raw_dir: &str) -> Result<LaunchGitBranchList, String> {
         }
     }
 
+    let remote_branches: Vec<String> = new_silent_git_cmd(&repo_root)
+        .args([
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname:short)\t%(symref)",
+            "refs/remotes",
+        ])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter_map(|line| {
+                    let mut parts = line.splitn(2, '\t');
+                    let name = parts.next()?.trim();
+                    let symref = parts.next().unwrap_or("").trim();
+                    if name.is_empty()
+                        || !symref.is_empty()
+                        || !name.contains('/')
+                        || name.ends_with("/HEAD")
+                    {
+                        return None;
+                    }
+                    Some(name.to_string())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     let dirty_count = new_silent_git_cmd(&repo_root)
         .args(["status", "--porcelain", "--untracked-files=no"])
         .output()
@@ -1897,15 +1998,42 @@ pub fn list_git_branches(raw_dir: &str) -> Result<LaunchGitBranchList, String> {
         detached: info.detached,
         dirty_count,
         branches,
+        remote_branches,
     })
 }
 
-pub fn checkout_git_branch(raw_dir: &str, branch: &str) -> Result<LaunchGitBranchInfo, String> {
+pub fn fetch_git_remotes(raw_dir: &str) -> Result<LaunchGitBranchList, String> {
+    let info = resolve_git_branch_for_dir(raw_dir);
+    let Some(repo_root) = info.repo_root else {
+        return Err("当前目录不是 Git 仓库".to_string());
+    };
+
+    let out = new_silent_git_cmd(&repo_root)
+        .args(["fetch", "--all", "--prune"])
+        .output()
+        .map_err(|e| format!("无法调用 git：{e}"))?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let msg = if !stderr.is_empty() { stderr } else { stdout };
+        return Err(if msg.is_empty() {
+            "拉取远程分支失败".to_string()
+        } else {
+            msg
+        });
+    }
+
+    list_git_branches(raw_dir)
+}
+
+pub fn checkout_git_branch(
+    raw_dir: &str,
+    branch: &str,
+    is_remote: bool,
+) -> Result<LaunchGitBranchInfo, String> {
     let clean_branch = branch.trim();
-    if clean_branch.is_empty()
-        || clean_branch.starts_with('-')
-        || clean_branch.chars().any(|c| c.is_control() || c.is_whitespace())
-    {
+    if !is_valid_git_ref_input(clean_branch) {
         return Err("分支名不合法".to_string());
     }
 
@@ -1914,10 +2042,40 @@ pub fn checkout_git_branch(raw_dir: &str, branch: &str) -> Result<LaunchGitBranc
         return Err("当前目录不是 Git 仓库".to_string());
     };
 
-    let out = new_silent_git_cmd(&repo_root)
-        .args(["checkout", clean_branch])
-        .output()
-        .map_err(|e| format!("无法调用 git：{e}"))?;
+    let out = if is_remote {
+        let Some(local_name) = extract_local_name_from_remote_branch(&repo_root, clean_branch)
+        else {
+            return Err("远程分支名不合法".to_string());
+        };
+        if !is_valid_git_ref_input(&local_name) {
+            return Err("远程分支对应的本地分支名不合法".to_string());
+        }
+
+        let local_ref = format!("refs/heads/{local_name}");
+        let local_exists = new_silent_git_cmd(&repo_root)
+            .args(["show-ref", "--verify", "--quiet", &local_ref])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+
+        if local_exists {
+            new_silent_git_cmd(&repo_root)
+                .args(["checkout", &local_name])
+                .output()
+                .map_err(|e| format!("无法调用 git：{e}"))?
+        } else {
+            let remote_ref = format!("refs/remotes/{clean_branch}");
+            new_silent_git_cmd(&repo_root)
+                .args(["checkout", "--track", "-b", &local_name, &remote_ref])
+                .output()
+                .map_err(|e| format!("无法调用 git：{e}"))?
+        }
+    } else {
+        new_silent_git_cmd(&repo_root)
+            .args(["checkout", clean_branch])
+            .output()
+            .map_err(|e| format!("无法调用 git：{e}"))?
+    };
 
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -1931,4 +2089,48 @@ pub fn checkout_git_branch(raw_dir: &str, branch: &str) -> Result<LaunchGitBranc
     }
 
     Ok(resolve_git_branch_for_dir(raw_dir))
+}
+
+pub fn pull_git_branch(raw_dir: &str) -> Result<LaunchGitPullResult, String> {
+    let info = resolve_git_branch_for_dir(raw_dir);
+    let Some(repo_root) = info.repo_root else {
+        return Err("当前目录不是 Git 仓库".to_string());
+    };
+    if info.detached {
+        return Err("当前处于游离 HEAD 状态，请先切换到具体分支后再拉取更新".to_string());
+    }
+
+    let out = new_silent_git_cmd(&repo_root)
+        .args(["pull", "--ff-only"])
+        .output()
+        .map_err(|e| format!("无法调用 git：{e}"))?;
+
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+
+    if !out.status.success() {
+        let msg = if !stderr.is_empty() { stderr } else { stdout };
+        return Err(if msg.is_empty() {
+            "拉取当前分支更新失败".to_string()
+        } else {
+            msg
+        });
+    }
+
+    let lower = stdout.to_lowercase();
+    let up_to_date = lower.contains("already up to date") || lower.contains("already up-to-date");
+    let summary = if up_to_date {
+        "当前分支已是最新".to_string()
+    } else if !stdout.is_empty() {
+        let lines: Vec<&str> = stdout.lines().take(3).collect();
+        lines.join(" · ")
+    } else {
+        "已拉取最新代码".to_string()
+    };
+
+    Ok(LaunchGitPullResult {
+        info: resolve_git_branch_for_dir(raw_dir),
+        message: summary,
+        updated: !up_to_date,
+    })
 }

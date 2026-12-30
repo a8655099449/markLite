@@ -4327,6 +4327,13 @@ export interface LaunchGitBranchListNative {
   detached: boolean;
   dirtyCount: number;
   branches: string[];
+  remoteBranches: string[];
+}
+
+export interface LaunchGitPullResultNative {
+  info: LaunchGitBranchInfoNative;
+  message: string;
+  updated: boolean;
 }
 
 export async function launchGetGitBranchesNative(
@@ -4370,9 +4377,27 @@ export async function launchListGitBranchesNative(
   }
 }
 
+export async function launchFetchGitRemotesNative(
+  dir: string
+): Promise<{ ok: boolean; data?: LaunchGitBranchListNative; error?: string }> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    return { ok: false, error: '当前处于网页预览模式，拉取远程分支需在桌面客户端运行' };
+  }
+  try {
+    const data = await invoke<LaunchGitBranchListNative>('launch_fetch_git_remotes', {
+      dir,
+    });
+    return { ok: true, data };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 export async function launchCheckoutGitBranchNative(
   dir: string,
-  branch: string
+  branch: string,
+  isRemote = false
 ): Promise<{ ok: boolean; info?: LaunchGitBranchInfoNative; error?: string }> {
   const invoke = getTauriInvoke();
   if (!invoke) {
@@ -4382,8 +4407,26 @@ export async function launchCheckoutGitBranchNative(
     const info = await invoke<LaunchGitBranchInfoNative>('launch_checkout_git_branch', {
       dir,
       branch,
+      isRemote,
     });
     return { ok: true, info };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function launchPullGitBranchNative(
+  dir: string
+): Promise<{ ok: boolean; data?: LaunchGitPullResultNative; error?: string }> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    return { ok: false, error: '当前处于网页预览模式，拉取代码需在桌面客户端运行' };
+  }
+  try {
+    const data = await invoke<LaunchGitPullResultNative>('launch_pull_git_branch', {
+      dir,
+    });
+    return { ok: true, data };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }

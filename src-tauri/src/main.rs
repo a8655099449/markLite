@@ -3,10 +3,11 @@
 
 mod launch_manager;
 use launch_manager::{
-    checkout_git_branch, list_git_branches, open_directory_in_editor, open_directory_in_terminal,
-    query_git_branches, scan_project_directory, LaunchActionResult, LaunchActionSpec,
-    LaunchGitBranchInfo, LaunchGitBranchList, LaunchLogLine, LaunchManagerState,
-    LaunchScannedProject, LaunchServiceRuntimeState, LaunchSnapshotQuery, LaunchStartSpec,
+    checkout_git_branch, fetch_git_remotes, list_git_branches, open_directory_in_editor,
+    open_directory_in_terminal, pull_git_branch, query_git_branches, scan_project_directory,
+    LaunchActionResult, LaunchActionSpec, LaunchGitBranchInfo, LaunchGitBranchList,
+    LaunchGitPullResult, LaunchLogLine, LaunchManagerState, LaunchScannedProject,
+    LaunchServiceRuntimeState, LaunchSnapshotQuery, LaunchStartSpec,
 };
 
 use serde::{Deserialize, Serialize};
@@ -11147,11 +11148,27 @@ async fn launch_list_git_branches(dir: String) -> Result<LaunchGitBranchList, St
 }
 
 #[tauri::command]
+async fn launch_fetch_git_remotes(dir: String) -> Result<LaunchGitBranchList, String> {
+    tauri::async_runtime::spawn_blocking(move || fetch_git_remotes(&dir))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn launch_checkout_git_branch(
     dir: String,
     branch: String,
+    is_remote: Option<bool>,
 ) -> Result<LaunchGitBranchInfo, String> {
-    tauri::async_runtime::spawn_blocking(move || checkout_git_branch(&dir, &branch))
+    let remote = is_remote.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || checkout_git_branch(&dir, &branch, remote))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn launch_pull_git_branch(dir: String) -> Result<LaunchGitPullResult, String> {
+    tauri::async_runtime::spawn_blocking(move || pull_git_branch(&dir))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -11911,7 +11928,9 @@ fn main() {
             launch_stop_all,
             launch_get_git_branches,
             launch_list_git_branches,
+            launch_fetch_git_remotes,
             launch_checkout_git_branch,
+            launch_pull_git_branch,
             get_system_network_info,
             get_app_memory_stats,
             trim_app_working_set,

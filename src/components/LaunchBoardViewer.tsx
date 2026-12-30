@@ -12,12 +12,15 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  CloudDownload,
   Code2,
   Copy,
+  Download,
   ExternalLink,
   FileCode,
   FolderOpen,
   GitBranch,
+  Globe,
   Pencil,
   Plus,
   RefreshCw,
@@ -54,12 +57,14 @@ import {
   isTauriNativeClient,
   launchCheckoutGitBranchNative,
   launchClearLogsNative,
+  launchFetchGitRemotesNative,
   launchGetGitBranchesNative,
   launchGetLogsNative,
   launchGetSnapshotNative,
   launchListGitBranchesNative,
   launchOpenInEditorNative,
   launchOpenInTerminalNative,
+  launchPullGitBranchNative,
   launchRestartServiceNative,
   launchRunActionNative,
   launchScanProjectDirNative,
@@ -103,6 +108,58 @@ interface FlattenedService {
 
 const TRUST_STORAGE_KEY = 'marklite.launch.trusted.v1';
 const MAX_UI_LOG_LINES = 1500;
+
+function mergeLaunchLogs(
+  existing: LaunchLogLine[],
+  incoming: LaunchLogLine[]
+): LaunchLogLine[] {
+  if (incoming.length === 0) return existing;
+  if (existing.length === 0) {
+    const sorted = incoming.slice().sort((a, b) => a.seq - b.seq);
+    return sorted.length > MAX_UI_LOG_LINES
+      ? sorted.slice(sorted.length - MAX_UI_LOG_LINES)
+      : sorted;
+  }
+
+  const lastSeq = existing[existing.length - 1].seq;
+  let fastAppendable = true;
+  let prevSeq = lastSeq;
+  for (let i = 0; i < incoming.length; i += 1) {
+    const s = incoming[i].seq;
+    if (s <= prevSeq) {
+      fastAppendable = false;
+      break;
+    }
+    prevSeq = s;
+  }
+
+  if (fastAppendable) {
+    const merged = existing.concat(incoming);
+    return merged.length > MAX_UI_LOG_LINES
+      ? merged.slice(merged.length - MAX_UI_LOG_LINES)
+      : merged;
+  }
+
+  const minExistingSeq =
+    existing.length >= MAX_UI_LOG_LINES ? existing[0].seq : 0;
+  const seen = new Set<number>();
+  for (let i = 0; i < existing.length; i += 1) {
+    seen.add(existing[i].seq);
+  }
+  const fresh: LaunchLogLine[] = [];
+  for (let i = 0; i < incoming.length; i += 1) {
+    const line = incoming[i];
+    if (line.seq < minExistingSeq || seen.has(line.seq)) continue;
+    seen.add(line.seq);
+    fresh.push(line);
+  }
+  if (fresh.length === 0) return existing;
+
+  const merged = existing.concat(fresh).sort((a, b) => a.seq - b.seq);
+  return merged.length > MAX_UI_LOG_LINES
+    ? merged.slice(merged.length - MAX_UI_LOG_LINES)
+    : merged;
+}
 
 function PlayGlyph({ className = 'w-3 h-3' }: { className?: string }) {
   return (
@@ -300,9 +357,13 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
     title: string;
     dir: string;
     loading: boolean;
+    fetching: boolean;
+    pulling: boolean;
     switchingBranch: string | null;
+    tab: 'local' | 'remote';
     query: string;
     error: string | null;
+    notice: string | null;
     data: LaunchGitBranchListNative | null;
   } | null>(null);
 
@@ -443,9 +504,13 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
         title: titleLabel,
         dir,
         loading: true,
+        fetching: false,
+        pulling: false,
         switchingBranch: null,
+        tab: 'local',
         query: '',
         error: null,
+        notice: null,
         data: null,
       });
       const res = await launchListGitBranchesNative(dir);
@@ -469,14 +534,108 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
     [isNative]
   );
 
+  const handleFetchRemotes = useCallback(async () => {
+    if (
+      !branchModal ||
+      branchModal.loading ||
+      branchModal.fetching ||
+      branchModal.pulling ||
+      branchModal.switchingBranch
+    ) {
+      return;
+    }
+    const targetDir = branchModal.dir;
+    setBranchModal((prev) =>
+      prev ? { ...prev, fetching: true, error: null, notice: null } : prev
+    );
+    const res = await launchFetchGitRemotesNative(targetDir);
+    setBranchModal((prev) => {
+      if (!prev || prev.dir !== targetDir) return prev;
+      if (!res.ok || !res.data) {
+        return {
+          ...prev,
+          fetching: false,
+          error: res.error || '拉取远程分支失败',
+        };
+      }
+      const remoteCount = res.data.remoteBranches?.length ?? 0;
+      return {
+        ...prev,
+        fetching: false,
+        error: null,
+        notice: `已同步远程分支（共 ${remoteCount} 个）`,
+        data: res.data,
+      };
+    });
+    if (res.ok && res.data) {
+      onNotify?.(`已同步远程分支（共 ${res.data.remoteBranches?.length ?? 0} 个）`);
+    }
+  }, [branchModal, onNotify]);
+
+  const handlePullCurrentBranch = useCallback(async () => {
+    if (
+      !branchModal ||
+      branchModal.loading ||
+      branchModal.fetching ||
+      branchModal.pulling ||
+      branchModal.switchingBranch ||
+      branchModal.data?.detached
+    ) {
+      return;
+    }
+    const targetDir = branchModal.dir;
+    setBranchModal((prev) =>
+      prev ? { ...prev, pulling: true, error: null, notice: null } : prev
+    );
+    const res = await launchPullGitBranchNative(targetDir);
+    if (!res.ok || !res.data) {
+      setBranchModal((prev) =>
+        prev && prev.dir === targetDir
+          ? {
+              ...prev,
+              pulling: false,
+              error: res.error || '拉取当前分支更新失败',
+            }
+          : prev
+      );
+      return;
+    }
+    const refreshed = await launchListGitBranchesNative(targetDir);
+    setBranchModal((prev) => {
+      if (!prev || prev.dir !== targetDir) return prev;
+      return {
+        ...prev,
+        pulling: false,
+        error: null,
+        notice: res.data!.message || '已拉取最新代码',
+        data: refreshed.ok && refreshed.data ? refreshed.data : prev.data,
+      };
+    });
+    await refreshGitBranches();
+    onNotify?.(res.data.message || '已拉取最新代码');
+  }, [branchModal, onNotify, refreshGitBranches]);
+
   const handleCheckoutBranch = useCallback(
-    async (targetBranch: string) => {
-      if (!branchModal || branchModal.switchingBranch) return;
+    async (targetBranch: string, isRemote = false) => {
+      if (
+        !branchModal ||
+        branchModal.fetching ||
+        branchModal.pulling ||
+        branchModal.switchingBranch
+      ) {
+        return;
+      }
       const targetDir = branchModal.dir;
       setBranchModal((prev) =>
-        prev ? { ...prev, switchingBranch: targetBranch, error: null } : prev
+        prev
+          ? { ...prev, switchingBranch: targetBranch, error: null, notice: null }
+          : prev
       );
-      const res = await launchCheckoutGitBranchNative(targetDir, targetBranch);
+      const res = await launchCheckoutGitBranchNative(
+        targetDir,
+        targetBranch,
+        isRemote
+      );
       if (!res.ok) {
         setBranchModal((prev) =>
           prev
@@ -491,7 +650,12 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
       }
       setBranchModal(null);
       await refreshGitBranches();
-      onNotify?.(`已切换分支：${res.info?.branch || targetBranch}`);
+      const finalBranch = res.info?.branch || targetBranch;
+      onNotify?.(
+        isRemote
+          ? `已拉取并切换至分支：${finalBranch}`
+          : `已切换分支：${finalBranch}`
+      );
     },
     [branchModal, onNotify, refreshGitBranches]
   );
@@ -570,15 +734,9 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
     const unsubLogs = subscribeLaunchLogEvents((batch) => {
       setLogsByKey((prev) => {
         const existing = prev[batch.serviceKey] || [];
-        const seenLastSeq = existing.length > 0 ? existing[existing.length - 1].seq : 0;
-        const fresh = batch.lines.filter((l) => l.seq > seenLastSeq);
-        if (fresh.length === 0) return prev;
-        const merged = existing.concat(fresh);
-        const trimmed =
-          merged.length > MAX_UI_LOG_LINES
-            ? merged.slice(merged.length - MAX_UI_LOG_LINES)
-            : merged;
-        return { ...prev, [batch.serviceKey]: trimmed };
+        const next = mergeLaunchLogs(existing, batch.lines);
+        if (next === existing) return prev;
+        return { ...prev, [batch.serviceKey]: next };
       });
     });
 
@@ -653,10 +811,18 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
       setLogDrawerOpen(true);
       if (!isNative) return;
       const lines = await launchGetLogsNative(serviceKey, 0);
-      setLogsByKey((prev) => ({
-        ...prev,
-        [serviceKey]: lines,
-      }));
+      setLogsByKey((prev) => {
+        const existing = prev[serviceKey] || [];
+        if (lines.length === 0) {
+          return existing.length === 0 ? prev : { ...prev, [serviceKey]: [] };
+        }
+        const minSeq = lines[0].seq;
+        const relevantExisting = existing.filter((l) => l.seq >= minSeq);
+        return {
+          ...prev,
+          [serviceKey]: mergeLaunchLogs(lines, relevantExisting),
+        };
+      });
     },
     [isNative]
   );
@@ -3194,159 +3360,336 @@ export const LaunchBoardViewer: React.FC<LaunchBoardViewerProps> = ({
       )}
 
       {/* Git Branch Switcher Modal */}
-      {branchModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] p-4"
-          onClick={() => !branchModal.switchingBranch && setBranchModal(null)}
-        >
-          <div
-            className="w-full max-w-md rounded-2xl bg-surface border border-hairline shadow-2xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape' && !branchModal.switchingBranch) {
-                setBranchModal(null);
-              }
-            }}
-          >
-            <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <GitBranch className="w-4 h-4 text-violet-500 shrink-0" />
-                <h4 className="text-sm font-semibold text-ink truncate">
-                  切换分支 · {branchModal.title}
-                </h4>
-              </div>
-              <button
-                type="button"
-                disabled={Boolean(branchModal.switchingBranch)}
-                onClick={() => setBranchModal(null)}
-                className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-hover disabled:opacity-40 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      {branchModal && (() => {
+        const isBranchBusy = Boolean(
+          branchModal.fetching || branchModal.pulling || branchModal.switchingBranch
+        );
+        const localBranches = branchModal.data?.branches || [];
+        const remoteBranches = branchModal.data?.remoteBranches || [];
+        const localBranchSet = new Set(localBranches);
+        const q = branchModal.query.trim().toLowerCase();
+        const filteredLocal = localBranches.filter(
+          (b) => !q || b.toLowerCase().includes(q)
+        );
+        const filteredRemote = remoteBranches.filter(
+          (b) => !q || b.toLowerCase().includes(q)
+        );
+        const splitRemoteName = (full: string) => {
+          const idx = full.indexOf('/');
+          if (idx <= 0) return { remote: '', shortName: full };
+          return { remote: full.slice(0, idx), shortName: full.slice(idx + 1) };
+        };
 
-            <div className="px-5 py-3.5 space-y-3 text-xs">
-              {branchModal.data && (
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-ink-muted shrink-0">当前:</span>
-                    <code className="px-1.5 py-0.5 rounded bg-violet-500/10 text-violet-700 dark:text-violet-300 font-mono text-[11px] truncate">
-                      {branchModal.data.currentBranch || '未知'}
-                    </code>
-                    {branchModal.data.currentBranch && (
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] p-4"
+            onClick={() => !isBranchBusy && setBranchModal(null)}
+          >
+            <div
+              className="w-full max-w-lg rounded-2xl bg-surface border border-hairline shadow-2xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && !isBranchBusy) {
+                  setBranchModal(null);
+                }
+              }}
+            >
+              <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <GitBranch className="w-4 h-4 text-violet-500 shrink-0" />
+                  <h4 className="text-sm font-semibold text-ink truncate">
+                    切换分支 · {branchModal.title}
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  disabled={isBranchBusy}
+                  onClick={() => setBranchModal(null)}
+                  className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-hover disabled:opacity-40 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="px-5 py-3.5 space-y-3 text-xs">
+                {branchModal.data && (
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-ink-muted shrink-0">当前:</span>
+                      <code className="px-1.5 py-0.5 rounded bg-violet-500/10 text-violet-700 dark:text-violet-300 font-mono text-[11px] truncate max-w-[210px]">
+                        {branchModal.data.currentBranch || '未知'}
+                      </code>
+                      {branchModal.data.currentBranch && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCopyBranchName(branchModal.data!.currentBranch!)
+                          }
+                          className="p-1 rounded text-ink-muted hover:text-ink hover:bg-hover cursor-pointer"
+                          title="复制当前分支名"
+                        >
+                          <Copy className="w-3 h-3" />
+                        </button>
+                      )}
+                      {branchModal.data.dirtyCount > 0 && (
+                        <span
+                          className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/20"
+                          title="工作区存在已跟踪文件的未提交改动，若与目标分支冲突 Git 将自动阻止切换以保护改动"
+                        >
+                          <AlertTriangle className="w-3 h-3" />
+                          {branchModal.data.dirtyCount} 处未提交
+                        </span>
+                      )}
+                    </div>
+                    {!branchModal.data.detached && (
                       <button
                         type="button"
-                        onClick={() =>
-                          handleCopyBranchName(branchModal.data!.currentBranch!)
-                        }
-                        className="p-1 rounded text-ink-muted hover:text-ink hover:bg-hover cursor-pointer"
-                        title="复制当前分支名"
+                        disabled={isBranchBusy}
+                        onClick={() => void handlePullCurrentBranch()}
+                        className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-md border border-hairline bg-subtle/60 text-ink hover:bg-hover disabled:opacity-50 cursor-pointer text-[11px]"
+                        title="执行 git pull --ff-only 拉取当前分支最新代码"
                       >
-                        <Copy className="w-3 h-3" />
+                        {branchModal.pulling ? (
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Download className="w-3 h-3" />
+                        )}
+                        <span>{branchModal.pulling ? '拉取中...' : '拉取更新'}</span>
                       </button>
                     )}
                   </div>
-                  {branchModal.data.dirtyCount > 0 && (
-                    <span
-                      className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/20"
-                      title="工作区存在已跟踪文件的未提交改动，若与目标分支冲突 Git 将自动阻止切换以保护改动"
-                    >
-                      <AlertTriangle className="w-3 h-3" />
-                      {branchModal.data.dirtyCount} 处未提交
-                    </span>
-                  )}
-                </div>
-              )}
+                )}
 
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  autoFocus
-                  value={branchModal.query}
-                  onChange={(e) =>
-                    setBranchModal({ ...branchModal, query: e.target.value })
-                  }
-                  placeholder="搜索本地分支..."
-                  className="w-full h-8 pl-8 pr-7 text-xs rounded-lg bg-subtle/70 border border-hairline text-ink placeholder:text-ink-muted/75 outline-none focus:bg-surface focus:border-accent"
-                />
-                {branchModal.query && (
+                <div className="flex items-center justify-between gap-2">
+                  <div className="inline-flex items-center rounded-lg bg-subtle/80 border border-hairline p-0.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBranchModal((prev) =>
+                          prev ? { ...prev, tab: 'local' } : prev
+                        )
+                      }
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                        branchModal.tab === 'local'
+                          ? 'bg-surface text-ink shadow-xs'
+                          : 'text-ink-muted hover:text-ink'
+                      }`}
+                    >
+                      本地分支 ({localBranches.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBranchModal((prev) =>
+                          prev ? { ...prev, tab: 'remote' } : prev
+                        )
+                      }
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                        branchModal.tab === 'remote'
+                          ? 'bg-surface text-ink shadow-xs'
+                          : 'text-ink-muted hover:text-ink'
+                      }`}
+                    >
+                      远程分支 ({remoteBranches.length})
+                    </button>
+                  </div>
+
                   <button
                     type="button"
-                    onClick={() => setBranchModal({ ...branchModal, query: '' })}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink cursor-pointer"
+                    disabled={branchModal.loading || isBranchBusy}
+                    onClick={() => void handleFetchRemotes()}
+                    className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-hairline bg-subtle/60 text-ink hover:bg-hover disabled:opacity-50 cursor-pointer text-[11px]"
+                    title="执行 git fetch --all --prune 同步远端最新分支列表"
                   >
-                    <X className="w-3 h-3" />
+                    {branchModal.fetching ? (
+                      <RefreshCw className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <CloudDownload className="w-3 h-3" />
+                    )}
+                    <span>{branchModal.fetching ? '同步中...' : '同步远程'}</span>
                   </button>
-                )}
-              </div>
-
-              {branchModal.error && (
-                <div className="px-3 py-2 rounded-lg bg-rose-500/10 border border-rose-500/25 text-[11px] text-rose-700 dark:text-rose-300 whitespace-pre-wrap break-all max-h-28 overflow-y-auto">
-                  {branchModal.error}
                 </div>
-              )}
 
-              <div className="max-h-64 overflow-y-auto rounded-xl border border-hairline bg-subtle/45 divide-y divide-hairline/70">
-                {branchModal.loading ? (
-                  <div className="py-8 flex items-center justify-center gap-2 text-ink-muted">
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    <span>正在读取分支列表...</span>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    autoFocus
+                    value={branchModal.query}
+                    onChange={(e) =>
+                      setBranchModal({ ...branchModal, query: e.target.value })
+                    }
+                    placeholder={
+                      branchModal.tab === 'local'
+                        ? '搜索本地分支...'
+                        : '搜索远程分支（如 origin/feat/...）...'
+                    }
+                    className="w-full h-8 pl-8 pr-7 text-xs rounded-lg bg-subtle/70 border border-hairline text-ink placeholder:text-ink-muted/75 outline-none focus:bg-surface focus:border-accent"
+                  />
+                  {branchModal.query && (
+                    <button
+                      type="button"
+                      onClick={() => setBranchModal({ ...branchModal, query: '' })}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+
+                {branchModal.error && (
+                  <div className="px-3 py-2 rounded-lg bg-rose-500/10 border border-rose-500/25 text-[11px] text-rose-700 dark:text-rose-300 whitespace-pre-wrap break-all max-h-28 overflow-y-auto">
+                    {branchModal.error}
                   </div>
-                ) : (() => {
-                  const q = branchModal.query.trim().toLowerCase();
-                  const list = (branchModal.data?.branches || []).filter(
-                    (b) => !q || b.toLowerCase().includes(q)
-                  );
-                  if (list.length === 0) {
-                    return (
-                      <div className="py-8 text-center text-ink-muted">
-                        未找到匹配的本地分支
-                      </div>
-                    );
-                  }
-                  return list.map((b) => {
-                    const isCurrent =
-                      !branchModal.data?.detached &&
-                      branchModal.data?.currentBranch === b;
-                    const isSwitchingThis = branchModal.switchingBranch === b;
-                    return (
-                      <button
-                        key={b}
-                        type="button"
-                        disabled={isCurrent || Boolean(branchModal.switchingBranch)}
-                        onClick={() => void handleCheckoutBranch(b)}
-                        className={`w-full px-3.5 py-2 flex items-center justify-between gap-2 text-left transition-colors ${
-                          isCurrent
-                            ? 'bg-violet-500/8 text-violet-700 dark:text-violet-300 cursor-default'
-                            : 'text-ink hover:bg-hover disabled:opacity-50 cursor-pointer'
-                        }`}
-                      >
-                        <span className="flex items-center gap-2 min-w-0 font-mono text-[11.5px]">
-                          <GitBranch className="w-3 h-3 shrink-0 opacity-70" />
-                          <span className="truncate">{b}</span>
-                        </span>
-                        {isSwitchingThis ? (
-                          <span className="shrink-0 inline-flex items-center gap-1 text-[10.5px] text-accent">
-                            <RefreshCw className="w-3 h-3 animate-spin" />
-                            切换中
-                          </span>
-                        ) : isCurrent ? (
-                          <Check className="w-3.5 h-3.5 shrink-0 text-violet-600 dark:text-violet-400" />
-                        ) : (
-                          <span className="shrink-0 text-[10.5px] text-ink-muted">
-                            切换
-                          </span>
+                )}
+
+                {branchModal.notice && !branchModal.error && (
+                  <div className="px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-[11px] text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                    <Check className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{branchModal.notice}</span>
+                  </div>
+                )}
+
+                <div className="max-h-64 overflow-y-auto rounded-xl border border-hairline bg-subtle/45 divide-y divide-hairline/70">
+                  {branchModal.loading ? (
+                    <div className="py-8 flex items-center justify-center gap-2 text-ink-muted">
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      <span>正在读取分支列表...</span>
+                    </div>
+                  ) : branchModal.tab === 'local' ? (
+                    filteredLocal.length === 0 ? (
+                      <div className="py-8 px-4 text-center text-ink-muted space-y-2">
+                        <div>未找到匹配的本地分支</div>
+                        {q && filteredRemote.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setBranchModal((prev) =>
+                                prev ? { ...prev, tab: 'remote' } : prev
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-violet-500/10 text-violet-700 dark:text-violet-300 hover:bg-violet-500/15 cursor-pointer text-[11px]"
+                          >
+                            <Globe className="w-3 h-3" />
+                            <span>
+                              远程分支中有 {filteredRemote.length} 个匹配，点击查看
+                            </span>
+                          </button>
                         )}
+                      </div>
+                    ) : (
+                      filteredLocal.map((b) => {
+                        const isCurrent =
+                          !branchModal.data?.detached &&
+                          branchModal.data?.currentBranch === b;
+                        const isSwitchingThis = branchModal.switchingBranch === b;
+                        return (
+                          <button
+                            key={b}
+                            type="button"
+                            disabled={isCurrent || isBranchBusy}
+                            onClick={() => void handleCheckoutBranch(b, false)}
+                            className={`w-full px-3.5 py-2 flex items-center justify-between gap-2 text-left transition-colors ${
+                              isCurrent
+                                ? 'bg-violet-500/8 text-violet-700 dark:text-violet-300 cursor-default'
+                                : 'text-ink hover:bg-hover disabled:opacity-50 cursor-pointer'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2 min-w-0 font-mono text-[11.5px]">
+                              <GitBranch className="w-3 h-3 shrink-0 opacity-70" />
+                              <span className="truncate">{b}</span>
+                            </span>
+                            {isSwitchingThis ? (
+                              <span className="shrink-0 inline-flex items-center gap-1 text-[10.5px] text-accent">
+                                <RefreshCw className="w-3 h-3 animate-spin" />
+                                切换中
+                              </span>
+                            ) : isCurrent ? (
+                              <Check className="w-3.5 h-3.5 shrink-0 text-violet-600 dark:text-violet-400" />
+                            ) : (
+                              <span className="shrink-0 text-[10.5px] text-ink-muted">
+                                切换
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })
+                    )
+                  ) : filteredRemote.length === 0 ? (
+                    <div className="py-8 px-4 text-center text-ink-muted space-y-2">
+                      <div>
+                        {q
+                          ? '未找到匹配的远程分支'
+                          : '暂无已缓存的远程分支，点击「同步远程」从远端拉取'}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isBranchBusy}
+                        onClick={() => void handleFetchRemotes()}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-hairline bg-surface text-ink hover:bg-hover disabled:opacity-50 cursor-pointer text-[11px]"
+                      >
+                        <CloudDownload className="w-3 h-3" />
+                        <span>立即同步远程分支</span>
                       </button>
-                    );
-                  });
-                })()}
+                    </div>
+                  ) : (
+                    filteredRemote.map((rb) => {
+                      const { remote, shortName } = splitRemoteName(rb);
+                      const isCurrent =
+                        !branchModal.data?.detached &&
+                        branchModal.data?.currentBranch === shortName;
+                      const hasLocal = localBranchSet.has(shortName);
+                      const isSwitchingThis = branchModal.switchingBranch === rb;
+                      return (
+                        <button
+                          key={rb}
+                          type="button"
+                          disabled={isCurrent || isBranchBusy}
+                          onClick={() => void handleCheckoutBranch(rb, true)}
+                          className={`w-full px-3.5 py-2 flex items-center justify-between gap-2 text-left transition-colors ${
+                            isCurrent
+                              ? 'bg-violet-500/8 text-violet-700 dark:text-violet-300 cursor-default'
+                              : 'text-ink hover:bg-hover disabled:opacity-50 cursor-pointer'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 min-w-0 font-mono text-[11.5px]">
+                            <Globe className="w-3 h-3 shrink-0 opacity-70" />
+                            <span className="truncate">
+                              {remote && (
+                                <span className="text-ink-muted">{remote}/</span>
+                              )}
+                              <span>{shortName}</span>
+                            </span>
+                          </span>
+                          {isSwitchingThis ? (
+                            <span className="shrink-0 inline-flex items-center gap-1 text-[10.5px] text-accent">
+                              <RefreshCw className="w-3 h-3 animate-spin" />
+                              拉取切换中
+                            </span>
+                          ) : isCurrent ? (
+                            <span className="shrink-0 inline-flex items-center gap-1 text-[10.5px] text-violet-600 dark:text-violet-400">
+                              <Check className="w-3.5 h-3.5" />
+                              当前
+                            </span>
+                          ) : hasLocal ? (
+                            <span className="shrink-0 text-[10.5px] text-ink-muted">
+                              已有本地 · 切换
+                            </span>
+                          ) : (
+                            <span className="shrink-0 text-[10.5px] text-sky-600 dark:text-sky-400">
+                              拉取并切换
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };
