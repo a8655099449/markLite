@@ -2,6 +2,11 @@
 
 Key feature iterations, performance optimizations, and bug fixes across MarkLite Desktop and Web releases.
 
+## v0.8.9 (2026-12-31)
+
+### Added & Improved
+- perf(image-viewer,svgz): [L2] 优化超大 .svgz 流式解压、内嵌超大图降采样与画布展开预览 (53217b6)
+
 ## v0.8.8 (2026-12-30)
 
 ### Added & Improved
