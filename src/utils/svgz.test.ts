@@ -11,6 +11,7 @@ import {
 import {
   isGzipBytes,
   isSvgzFileName,
+  loadSvgzStreamForDisplay,
   normalizeImageBytesForDisplay,
   normalizeImageDataUrlForDisplay,
 } from './svgz';
@@ -62,4 +63,47 @@ test('normalizeImageDataUrlForDisplay decompresses gzipped svg data URLs for Mar
   assert.ok(normalized.startsWith('data:image/svg+xml;base64,'));
   const decoded = Buffer.from(normalized.slice('data:image/svg+xml;base64,'.length), 'base64').toString('utf8');
   assert.equal(decoded, SAMPLE_SVG);
+});
+
+test('loadSvgzStreamForDisplay streams gzip SVG, preserves UTF-8, and downsamples oversized embedded bitmaps across chunk boundaries', async () => {
+  const bigFakePngBytes = new Uint8Array(6000);
+  for (let i = 0; i < bigFakePngBytes.length; i++) bigFakePngBytes[i] = i & 0xff;
+  const bigBase64 = Buffer.from(bigFakePngBytes).toString('base64');
+  const smallBase64 = Buffer.from(new Uint8Array([1, 2, 3, 4])).toString('base64');
+
+  const rawSvg =
+    `<?xml version="1.0" encoding="UTF-8"?>` +
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">` +
+    `<g id="中文图层"><image href="data:image/png;base64,${bigBase64}"/><image href="data:image/png;base64,${smallBase64}"/></g>` +
+    `</svg>`;
+  const compressed = gzipSync(strToU8(rawSvg));
+
+  // Feed in tiny 19-byte chunks to stress-test cross-chunk header & base64 boundaries
+  const chunkedStream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (let i = 0; i < compressed.length; i += 19) {
+        controller.enqueue(compressed.subarray(i, i + 19));
+      }
+      controller.close();
+    },
+  });
+
+  const result = await loadSvgzStreamForDisplay(chunkedStream, {
+    downsampleThresholdChars: 1024,
+    downsampler: async (bytes, mime) => {
+      assert.equal(mime, 'image/png');
+      assert.equal(bytes.byteLength, bigFakePngBytes.byteLength);
+      return { dataUrl: 'data:image/webp;base64,UklGRg==' };
+    },
+  });
+
+  assert.equal(result.wasSvgz, true);
+  assert.equal(result.embeddedImageCount, 2);
+  assert.equal(result.optimizedImageCount, 1);
+  assert.ok(result.savedBytes > 5000);
+
+  const outText = strFromU8(result.bytes);
+  assert.ok(outText.includes('id="中文图层"'), 'UTF-8 Chinese characters must remain intact');
+  assert.ok(outText.includes('href="data:image/webp;base64,UklGRg=="'), 'oversized bitmap replaced');
+  assert.ok(outText.includes(`href="data:image/png;base64,${smallBase64}"`), 'small bitmap preserved verbatim');
 });

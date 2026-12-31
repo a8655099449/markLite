@@ -175,7 +175,28 @@ fn read_bytes_for_doc(path: &Path) -> std::io::Result<Vec<u8>> {
         }
         return Ok(Vec::new());
     }
-    if matches!(doc_kind, "docx" | "pdf" | "image" | "epub" | "sheet" | "zip" | "har") {
+    if doc_kind == "image" {
+        let meta = fs::metadata(path)?;
+        if !meta.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "目标不是有效文件",
+            ));
+        }
+        let is_svgz = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.eq_ignore_ascii_case("svgz"))
+            .unwrap_or(false);
+        // Large images (> 4MB) and all .svgz files bypass Base64 IPC encoding so
+        // ImageViewer streams them directly from disk via Tauri asset:// protocol.
+        const MAX_INLINE_IMAGE_IPC_BYTES: u64 = 4 * 1024 * 1024;
+        if is_svgz || meta.len() > MAX_INLINE_IMAGE_IPC_BYTES {
+            return Ok(Vec::new());
+        }
+        return fs::read(path);
+    }
+    if matches!(doc_kind, "docx" | "pdf" | "epub" | "sheet" | "zip" | "har") {
         return fs::read(path);
     }
     let file = fs::File::open(path)?;
@@ -5133,6 +5154,16 @@ fn build_local_file_payload(display_path: String, path: &Path, bytes: Vec<u8>) -
             doc_kind: Some("har".to_string()),
             encoding: Some("RAW_BYTES".to_string()),
             base64_data: Some(encode_base64(&bytes)),
+        };
+    }
+    if doc_kind == "image" && bytes.is_empty() {
+        return LocalFilePayload {
+            path: display_path,
+            name,
+            content: String::new(),
+            doc_kind: Some("image".to_string()),
+            encoding: None,
+            base64_data: None,
         };
     }
     if matches!(doc_kind, "docx" | "pdf" | "image" | "epub" | "dxf" | "sheet" | "zip") {

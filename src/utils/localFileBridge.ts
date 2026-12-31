@@ -21,7 +21,7 @@ import {
   isZipBundleFileName,
   stripDocExtension,
 } from './docType';
-import { normalizeImageDataUrlForDisplay } from './svgz';
+import { isSvgzFileName, normalizeImageDataUrlForDisplay } from './svgz';
 import { decodeTextBufferWithEncoding } from './encodingDetect';
 import {
   buildXlsxBytes,
@@ -669,6 +669,18 @@ export async function openLocalMarkdownViaPicker(): Promise<OpenedLocalFile | 'u
           name: stripDocExtension(file.name),
           content: '',
           docKind: 'app',
+          browserFile: file,
+        };
+      }
+      if (
+        detectDocKindFromName(file.name) === 'image' &&
+        (isSvgzFileName(file.name) || file.size > 8 * 1024 * 1024)
+      ) {
+        return {
+          path: file.name,
+          name: stripDocExtension(file.name),
+          content: '',
+          docKind: 'image',
           browserFile: file,
         };
       }
@@ -2710,7 +2722,8 @@ export async function openWorkspaceFileHandle(
     const stemName = stripDocExtension(maybeEntry.name);
 
     if (maybeEntry.fullPath) {
-      if (detectDocKindFromName(maybeEntry.fullPath) === 'app') {
+      const detectedKind = detectDocKindFromName(maybeEntry.fullPath);
+      if (detectedKind === 'app') {
         const size = await getLocalFileSizeNative(maybeEntry.fullPath);
         if (size === null) return null;
         return {
@@ -2719,6 +2732,18 @@ export async function openWorkspaceFileHandle(
           content: '',
           docKind: 'app',
         };
+      }
+      if (detectedKind === 'image') {
+        const size = await getLocalFileSizeNative(maybeEntry.fullPath);
+        if (size === null) return null;
+        if (isSvgzFileName(maybeEntry.fullPath) || size > 4 * 1024 * 1024) {
+          return {
+            path: maybeEntry.fullPath,
+            name: stemName,
+            content: '',
+            docKind: 'image',
+          };
+        }
       }
       const rawBytes = await readLocalBinaryFile(maybeEntry.fullPath);
       if (!rawBytes) return null;
@@ -2734,6 +2759,20 @@ export async function openWorkspaceFileHandle(
         name: stripDocExtension(file.name),
         content: '',
         docKind: 'app',
+        browserFile: file,
+        browserRootHandle: maybeEntry.rootDirHandle,
+        docRelDir: maybeEntry.relativeDir || '',
+      };
+    }
+    if (
+      detectDocKindFromName(file.name) === 'image' &&
+      (isSvgzFileName(file.name) || file.size > 8 * 1024 * 1024)
+    ) {
+      return {
+        path: maybeEntry.relativePath || fileHandle.name || file.name,
+        name: stripDocExtension(file.name),
+        content: '',
+        docKind: 'image',
         browserFile: file,
         browserRootHandle: maybeEntry.rootDirHandle,
         docRelDir: maybeEntry.relativeDir || '',
@@ -3338,6 +3377,19 @@ export async function openDiskFileByPathNative(
       content: '',
       docKind: 'app',
     };
+  }
+
+  if (kind === 'image') {
+    const size = await getLocalFileSizeNative(filePath);
+    if (size === null) return null;
+    if (isSvgzFileName(filePath) || size > 4 * 1024 * 1024) {
+      return {
+        path: filePath,
+        name: stem,
+        content: '',
+        docKind: 'image',
+      };
+    }
   }
 
   if (

@@ -23,9 +23,18 @@ import {
   ZoomIn,
   ZoomOut,
 } from './ThemedIcons';
-import { loadImageBytesForDoc, saveImageBytesForDoc } from '../utils/docBinaryStore';
+import {
+  loadImageBytesForDoc,
+  loadImageFileForDoc,
+  saveImageBytesForDoc,
+} from '../utils/docBinaryStore';
 import { getMimeTypeFromImageName } from '../utils/docType';
-import { isSvgzFileName, normalizeImageBytesForDisplay } from '../utils/svgz';
+import {
+  buildExpandedCanvasSvgBytes,
+  isSvgzFileName,
+  loadSvgzStreamForDisplay,
+  normalizeImageBytesForDisplay,
+} from '../utils/svgz';
 import {
   compressImageLosslessSmart,
   compressImageVisuallyLossless,
@@ -121,6 +130,18 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
   const [historyIdx, setHistoryIdx] = useState<number>(-1);
   const [hasUnsavedEdit, setHasUnsavedEdit] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
+  const [loadingStatusMsg, setLoadingStatusMsg] = useState<string | null>(null);
+  const [svgzInfo, setSvgzInfo] = useState<{
+    decompressedBytes: number;
+    optimizedBytes: number;
+    optimizedImageCount: number;
+    embeddedImageCount: number;
+    expandedCanvas: boolean;
+    originalSvgBytes: Uint8Array;
+    expandedSvgBytes: Uint8Array | null;
+    origViewBox?: string | null;
+    expandedViewBox?: string;
+  } | null>(null);
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -215,11 +236,14 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
     };
   }, [previewPendingResult]);
 
-  // Load initial image bytes from cache or disk fallback
+  // Load initial image bytes from cache or disk fallback (streaming for .svgz & large images)
   useEffect(() => {
     let disposed = false;
+    const abortCtrl = new AbortController();
 
     setLoading(true);
+    setLoadingStatusMsg(null);
+    setSvgzInfo(null);
     setErrorMsg(null);
     setFastAssetFailed(false);
     setHistory([]);
@@ -238,13 +262,126 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
 
     const load = async () => {
       try {
+        const isSvgzTarget = isSvgzFileName(filePath || title);
+        const browserFile = loadImageFileForDoc(docId);
+
+        // Fast streaming path for `.svgz` (avoids IPC Base64 explosion, V8 string limits, and Chromium 10MB XML attribute limits)
+        if (isSvgzTarget) {
+          let stream: ReadableStream<Uint8Array> | null = null;
+          if (browserFile && typeof browserFile.stream === 'function') {
+            stream = browserFile.stream();
+          } else if (isNative && filePath) {
+            const assetUrl = convertFileSrcNative(filePath);
+            if (assetUrl) {
+              try {
+                const resp = await fetch(assetUrl, { signal: abortCtrl.signal });
+                if (resp.ok && resp.body) {
+                  stream = resp.body;
+                }
+              } catch (fetchErr) {
+                if (abortCtrl.signal.aborted) return;
+                console.warn('[ImageViewer] asset:// stream fallback:', fetchErr);
+              }
+            }
+          }
+
+          if (!stream) {
+            let stored = await loadImageBytesForDoc(docId);
+            if (!stored && filePath) {
+              const diskBytes = await readLocalBinaryFile(filePath);
+              if (diskBytes) {
+                stored = { bytes: diskBytes, mimeType: 'image/svg+xml' };
+              }
+            }
+            if (stored) {
+              stream = new Blob([stored.bytes.buffer as ArrayBuffer]).stream();
+            }
+          }
+
+          if (!stream) {
+            throw new Error(
+              tr(
+                '未在当前会话缓存中找到图片数据，请重新从本地打开该图片文件',
+                'Image data not found in current session cache; please reopen the image file from disk'
+              )
+            );
+          }
+
+          setLoadingStatusMsg(tr('正在流式解压 SVGZ 文件...', 'Streaming & decompressing SVGZ...'));
+          const streamResult = await loadSvgzStreamForDisplay(stream, {
+            signal: abortCtrl.signal,
+            onProgress: (p) => {
+              if (disposed) return;
+              const mb = (p.decompressedBytes / (1024 * 1024)).toFixed(1);
+              if (p.optimizedImageCount > 0) {
+                setLoadingStatusMsg(
+                  tr(
+                    `正在流式解析超大 SVGZ（已解压 ${mb} MB，已智能瘦身 ${p.optimizedImageCount} 张超大内嵌图）...`,
+                    `Streaming large SVGZ (${mb} MB decompressed, optimized ${p.optimizedImageCount} oversized embedded images)...`
+                  )
+                );
+              } else {
+                setLoadingStatusMsg(
+                  tr(
+                    `正在流式解压 SVGZ（已读取 ${mb} MB）...`,
+                    `Decompressing SVGZ stream (${mb} MB)...`
+                  )
+                );
+              }
+            },
+          });
+
+          if (disposed) return;
+          const finalBytes = streamResult.bytes;
+          await saveImageBytesForDoc(docId, finalBytes, 'image/svg+xml');
+          if (disposed) return;
+
+          setHistory([{ bytes: finalBytes, mimeType: 'image/svg+xml' }]);
+          setHistoryIdx(0);
+          setSvgzInfo({
+            decompressedBytes: streamResult.decompressedBytes,
+            optimizedBytes: finalBytes.byteLength,
+            optimizedImageCount: streamResult.optimizedImageCount,
+            embeddedImageCount: streamResult.embeddedImageCount,
+            expandedCanvas: false,
+            originalSvgBytes: finalBytes,
+            expandedSvgBytes: null,
+          });
+          return;
+        }
+
         let stored = await loadImageBytesForDoc(docId);
+        if (!stored && browserFile) {
+          const bytes = new Uint8Array(await browserFile.arrayBuffer());
+          const mime = getMimeTypeFromImageName(browserFile.name);
+          await saveImageBytesForDoc(docId, bytes, mime);
+          stored = { bytes, mimeType: mime };
+        }
         if (!stored && filePath) {
-          const diskBytes = await readLocalBinaryFile(filePath);
-          if (diskBytes) {
-            const mime = getMimeTypeFromImageName(filePath);
-            await saveImageBytesForDoc(docId, diskBytes, mime);
-            stored = { bytes: diskBytes, mimeType: mime };
+          // Prefer asset:// stream for large local images so we skip IPC binary transfer
+          if (isNative) {
+            const assetUrl = convertFileSrcNative(filePath);
+            if (assetUrl) {
+              try {
+                const resp = await fetch(assetUrl, { signal: abortCtrl.signal });
+                if (resp.ok) {
+                  const buf = new Uint8Array(await resp.arrayBuffer());
+                  const mime = getMimeTypeFromImageName(filePath);
+                  await saveImageBytesForDoc(docId, buf, mime);
+                  stored = { bytes: buf, mimeType: mime };
+                }
+              } catch {
+                if (abortCtrl.signal.aborted) return;
+              }
+            }
+          }
+          if (!stored) {
+            const diskBytes = await readLocalBinaryFile(filePath);
+            if (diskBytes) {
+              const mime = getMimeTypeFromImageName(filePath);
+              await saveImageBytesForDoc(docId, diskBytes, mime);
+              stored = { bytes: diskBytes, mimeType: mime };
+            }
           }
         }
         if (!stored) {
@@ -264,13 +401,17 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
         setHistory([{ bytes: normalized.bytes, mimeType: normalized.mimeType }]);
         setHistoryIdx(0);
       } catch (err) {
+        if (abortCtrl.signal.aborted) return;
         if (!disposed) {
           setErrorMsg(
             err instanceof Error ? err.message : tr('图片加载失败', 'Failed to load image')
           );
         }
       } finally {
-        if (!disposed) setLoading(false);
+        if (!disposed) {
+          setLoading(false);
+          setLoadingStatusMsg(null);
+        }
       }
     };
 
@@ -278,8 +419,9 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
 
     return () => {
       disposed = true;
+      abortCtrl.abort();
     };
-  }, [docId, filePath, tr]);
+  }, [docId, filePath, isNative, title, tr]);
 
   const pushEditedEntry = useCallback(
     (nextBytes: Uint8Array, nextMime: string) => {
@@ -1268,6 +1410,76 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
         </div>
       )}
 
+      {/* SVGZ Smart Optimization / Canvas Expand Notice Bar */}
+      {svgzInfo && (svgzInfo.optimizedImageCount > 0 || svgzInfo.expandedCanvas) && (
+        <div className="no-print px-4 py-1.5 border-b border-hairline bg-surface/90 flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-secondary shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="px-1.5 py-0.5 rounded bg-accent/15 text-accent font-medium shrink-0">
+              SVGZ 智能预览
+            </span>
+            <span className="truncate">
+              {svgzInfo.optimizedImageCount > 0
+                ? tr(
+                    `解压原体积 ${formatBytes(svgzInfo.decompressedBytes)} → 预览 ${formatBytes(svgzInfo.optimizedBytes)}（已降采样 ${svgzInfo.optimizedImageCount}/${svgzInfo.embeddedImageCount} 张超大内嵌位图，突破浏览器 10MB XML 上限）`,
+                    `Decompressed ${formatBytes(svgzInfo.decompressedBytes)} -> Preview ${formatBytes(svgzInfo.optimizedBytes)} (downsampled ${svgzInfo.optimizedImageCount}/${svgzInfo.embeddedImageCount} oversized embedded images)`
+                  )
+                : tr('已展开全部图层画布视图', 'Showing expanded full-canvas view')}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (!svgzInfo) return;
+                if (svgzInfo.expandedCanvas) {
+                  setHistory([{ bytes: svgzInfo.originalSvgBytes, mimeType: 'image/svg+xml' }]);
+                  setHistoryIdx(0);
+                  setFitMode(true);
+                  setSvgzInfo({ ...svgzInfo, expandedCanvas: false });
+                  return;
+                }
+                const cached = svgzInfo.expandedSvgBytes;
+                if (cached) {
+                  setHistory([{ bytes: cached, mimeType: 'image/svg+xml' }]);
+                  setHistoryIdx(0);
+                  setFitMode(true);
+                  setSvgzInfo({ ...svgzInfo, expandedCanvas: true });
+                  return;
+                }
+                const expanded = buildExpandedCanvasSvgBytes(svgzInfo.originalSvgBytes);
+                if (!expanded) {
+                  onNotify?.(
+                    tr('当前 SVG 已完整显示全部图层内容', 'All SVG layers are already visible')
+                  );
+                  return;
+                }
+                setHistory([{ bytes: expanded.bytes, mimeType: 'image/svg+xml' }]);
+                setHistoryIdx(0);
+                setFitMode(true);
+                setSvgzInfo({
+                  ...svgzInfo,
+                  expandedCanvas: true,
+                  expandedSvgBytes: expanded.bytes,
+                  origViewBox: expanded.origViewBox,
+                  expandedViewBox: expanded.expandedViewBox,
+                });
+                onNotify?.(
+                  tr(
+                    `已展开全部画布内容（viewBox: ${expanded.expandedViewBox}）`,
+                    `Expanded full canvas (viewBox: ${expanded.expandedViewBox})`
+                  )
+                );
+              }}
+              className="px-2 py-0.5 rounded-md border border-hairline bg-canvas text-ink hover:bg-subtle transition-colors cursor-pointer"
+            >
+              {svgzInfo.expandedCanvas
+                ? tr('恢复原画板裁切', 'Restore Original Artboard')
+                : tr('展开全部图层画布', 'Expand All Layers')}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Contextual Sub-Bar: 2. Crop */}
       {activeTool === 'crop' && (
         <div className="no-print px-4 py-2 border-b border-hairline bg-surface/95 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
@@ -1509,8 +1721,8 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
         }}
       >
         {loading && !showFastStage && (
-          <div className="absolute inset-0 flex items-center justify-center text-xs text-ink-muted">
-            {tr('正在加载图片...', 'Loading image...')}
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-xs text-ink-muted">
+            <div>{loadingStatusMsg || tr('正在加载图片...', 'Loading image...')}</div>
           </div>
         )}
         {!loading && errorMsg && (

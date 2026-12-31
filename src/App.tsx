@@ -136,6 +136,7 @@ import {
   saveDxfBytesForDoc,
   saveEpubBytesForDoc,
   saveImageBytesForDoc,
+  saveImageFileForDoc,
   savePdfBytesForDoc,
 } from './utils/docBinaryStore';
 import {
@@ -3980,6 +3981,7 @@ export default function App() {
         let preserved: { preservedEntries: Record<string, Uint8Array> } | undefined;
         let pdfBytes: Uint8Array | undefined;
         let imageBytes: Uint8Array | undefined;
+        let imageFile: File | undefined;
         let epubBytes: Uint8Array | undefined;
         let appBytes: Uint8Array | undefined;
         let appFile: File | undefined;
@@ -3992,9 +3994,10 @@ export default function App() {
         } else if (docKind === 'pdf' && rawPayload.binaryBytes) {
           payload = { ...payload, content: rawPayload.content || '' };
           pdfBytes = rawPayload.binaryBytes;
-        } else if (docKind === 'image' && rawPayload.binaryBytes) {
+        } else if (docKind === 'image') {
           payload = { ...payload, content: '' };
           imageBytes = rawPayload.binaryBytes;
+          imageFile = rawPayload.browserFile;
         } else if (docKind === 'epub' && rawPayload.binaryBytes) {
           payload = { ...payload, content: '' };
           epubBytes = rawPayload.binaryBytes;
@@ -4096,6 +4099,9 @@ export default function App() {
         }
         if (preserved) {
           void saveDocxPreservedContext(targetDocId, preserved);
+        }
+        if (imageFile) {
+          saveImageFileForDoc(targetDocId, imageFile);
         }
         if (imageBytes) {
           const mime = getMimeTypeFromImageName(payload.path || payload.name);

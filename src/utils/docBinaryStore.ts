@@ -90,6 +90,7 @@ const memoryAppPackageBytes = new LruBinaryCache<Uint8Array>(2);
 const memoryAppPackageFiles = new LruBinaryCache<File>(4);
 const memoryDxfBytes = new LruBinaryCache<Uint8Array>(MAX_IN_MEMORY_BINARIES_PER_KIND);
 const memoryImageBytes = new LruBinaryCache<StoredImageBinary>(MAX_IN_MEMORY_BINARIES_PER_KIND);
+const memoryImageFiles = new LruBinaryCache<File>(4);
 const memoryDocxPreserved = new LruBinaryCache<DocxPreservedContext>(MAX_IN_MEMORY_BINARIES_PER_KIND);
 const memoryProgressCache = new Map<string, ReadingProgressRecord>();
 
@@ -237,6 +238,14 @@ export async function loadDocxPreservedContext(
   return null;
 }
 
+export function saveImageFileForDoc(docId: string, file: File): void {
+  memoryImageFiles.set(docId, file);
+}
+
+export function loadImageFileForDoc(docId: string): File | null {
+  return memoryImageFiles.get(docId) ?? null;
+}
+
 export async function saveImageBytesForDoc(
   docId: string,
   bytes: Uint8Array,
@@ -244,7 +253,10 @@ export async function saveImageBytesForDoc(
 ): Promise<void> {
   const entry = { bytes, mimeType };
   memoryImageBytes.set(docId, entry);
-  await putRecord(docId, { kind: 'image', imageBytes: bytes, mimeType });
+  // Avoid stalling UI or overflowing IndexedDB quota for large images (> 24MB)
+  if (bytes.byteLength <= 24 * 1024 * 1024) {
+    await putRecord(docId, { kind: 'image', imageBytes: bytes, mimeType });
+  }
 }
 
 export async function loadImageBytesForDoc(
